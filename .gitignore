@@ -1,0 +1,10 @@
+node_modules/
+dist/
+target/
+src-tauri/target/
+packaging/arch/src/
+packaging/arch/pkg/
+packaging/arch/*.tar.gz
+packaging/arch/*.pkg.tar.*
+.DS_Store
+*.log

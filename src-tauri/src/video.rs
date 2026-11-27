@@ -1,0 +1,765 @@
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::thread::JoinHandle;
+
+use chromoth_core::{encode_png_bytes, AudioFrameEnvelope, ImageFrame};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone)]
+pub struct DecodedVideo {
+    pub fps: f32,
+    pub frames: Vec<ImageFrame>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimationExportFormat {
+    Mp4,
+    Webm,
+    Gif,
+    PngSequence,
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeOutput {
+    streams: Option<Vec<FfprobeStream>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeStream {
+    width: Option<u32>,
+    height: Option<u32>,
+    r_frame_rate: Option<String>,
+    avg_frame_rate: Option<String>,
+    tags: Option<FfprobeTags>,
+    side_data_list: Option<Vec<FfprobeSideData>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeTags {
+    rotate: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeSideData {
+    rotation: Option<f64>,
+}
+
+fn ffmpeg_file_arg(path: &Path) -> OsString {
+    let mut arg = OsString::from("file:");
+    arg.push(path.as_os_str());
+    arg
+}
+
+fn spawn_stderr_drain(stderr: Option<std::process::ChildStderr>) -> JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(s) = stderr {
+            let _ = s.take(256 * 1024).read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).trim().to_string()
+    })
+}
+
+fn parse_rate(s: &str) -> Option<f32> {
+    let (num, den) = s.split_once('/')?;
+    let n: f32 = num.parse().ok()?;
+    let d: f32 = den.parse().ok()?;
+    if d > 0.0 && n > 0.0 {
+        Some((n / d).clamp(1.0, 120.0))
+    } else {
+        None
+    }
+}
+
+fn probe_video_stream(path: &Path) -> Result<(u32, u32, f32), String> {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,r_frame_rate,avg_frame_rate:stream_tags=rotate:stream_side_data=rotation",
+            "-of",
+            "json",
+        ])
+        .arg(ffmpeg_file_arg(path))
+        .output()
+        .map_err(|e| format!("ffprobe not available ({e}). Install ffmpeg to import videos."))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("ffprobe failed: {stderr}"));
+    }
+
+    let parsed: FfprobeOutput = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("Failed to parse ffprobe output: {e}"))?;
+    let stream = parsed
+        .streams
+        .and_then(|s| s.into_iter().next())
+        .ok_or_else(|| "No video stream found in file".to_string())?;
+
+    let mut width = stream.width.ok_or("Missing video width")?;
+    let mut height = stream.height.ok_or("Missing video height")?;
+
+    // Respect display-matrix / metadata rotation so portrait phone videos aren't squashed
+    let rot_deg = stream
+        .side_data_list
+        .as_deref()
+        .and_then(|list| list.iter().find_map(|sd| sd.rotation))
+        .or_else(|| {
+            stream
+                .tags
+                .as_ref()
+                .and_then(|t| t.rotate.as_deref())
+                .and_then(|r| r.parse::<f64>().ok())
+        })
+        .unwrap_or(0.0);
+    let quarter_turns = (rot_deg.round() as i64).rem_euclid(180);
+    if quarter_turns == 90 {
+        std::mem::swap(&mut width, &mut height);
+    }
+
+    let fps = stream
+        .avg_frame_rate
+        .as_deref()
+        .and_then(parse_rate)
+        .or_else(|| stream.r_frame_rate.as_deref().and_then(parse_rate))
+        .unwrap_or(24.0);
+
+    Ok((width, height, fps))
+}
+
+/// Maximum resident decoded RGBA bytes for video imports (prevents OOM on huge clips).
+const MAX_VIDEO_DECODE_BYTES_DEFAULT: usize = 512 * 1024 * 1024; // 512 MiB
+const MAX_VIDEO_DECODE_BYTES_EXPERT: usize = 1536 * 1024 * 1024; // 1.5 GiB
+
+/// Decodes video frames into RGBA8 frames via piped `ffmpeg` with concurrent stderr draining.
+/// Enforces both frame-count and resident-memory byte budgets unless overridden safely.
+pub fn decode_video_frames(path: &Path, expert_mode: bool) -> Result<DecodedVideo, String> {
+    let (src_w, src_h, fps) = probe_video_stream(path)?;
+    let max_dim: u32 = if expert_mode { 1920 } else { 960 };
+    let max_frames_cfg: usize = if expert_mode { 1200 } else { 240 };
+    let byte_budget: usize = if expert_mode {
+        MAX_VIDEO_DECODE_BYTES_EXPERT
+    } else {
+        MAX_VIDEO_DECODE_BYTES_DEFAULT
+    };
+
+    let (out_w, out_h) = if src_w.max(src_h) > max_dim {
+        let ratio = max_dim as f32 / src_w.max(src_h) as f32;
+        let nw = (((src_w as f32 * ratio).round() as u32) / 2 * 2).max(2);
+        let nh = (((src_h as f32 * ratio).round() as u32) / 2 * 2).max(2);
+        (nw, nh)
+    } else {
+        (src_w, src_h)
+    };
+
+    let frame_bytes = (out_w as usize)
+        .checked_mul(out_h as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| format!("Video dimensions {out_w}x{out_h} overflow buffer size"))?;
+    if frame_bytes == 0 || frame_bytes > byte_budget {
+        return Err(format!(
+            "Single decoded frame ({out_w}x{out_h}, {:.1} MiB) exceeds memory budget ({:.0} MiB)",
+            frame_bytes as f64 / (1024.0 * 1024.0),
+            byte_budget as f64 / (1024.0 * 1024.0),
+        ));
+    }
+    let max_frames = (byte_budget / frame_bytes).max(1).min(max_frames_cfg);
+
+    let vf = format!("scale={out_w}:{out_h}:flags=bilinear");
+    let mut child = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(ffmpeg_file_arg(path))
+        .args([
+            "-vf",
+            &vf,
+            "-frames:v",
+            &(max_frames + 1).to_string(),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn ffmpeg: {e}"))?;
+
+    let stderr_handle = spawn_stderr_drain(child.stderr.take());
+    let mut stdout = match child.stdout.take() {
+        Some(s) => s,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_handle.join();
+            return Err("Failed to capture ffmpeg stdout".into());
+        }
+    };
+
+    let mut frames = Vec::new();
+    let mut truncated = false;
+    let mut read_err: Option<String> = None;
+    let mut partial_trailing_bytes = 0usize;
+
+    loop {
+        let mut buf = vec![0u8; frame_bytes];
+        let mut read_so_far = 0usize;
+        while read_so_far < frame_bytes {
+            match stdout.read(&mut buf[read_so_far..]) {
+                Ok(0) => break,
+                Ok(n) => read_so_far += n,
+                Err(e) => {
+                    read_err = Some(format!("Error reading video frame: {e}"));
+                    break;
+                }
+            }
+        }
+        if read_err.is_some() {
+            break;
+        }
+        if read_so_far < frame_bytes {
+            partial_trailing_bytes = read_so_far;
+            break;
+        }
+        if frames.len() >= max_frames {
+            truncated = true;
+            break;
+        }
+        match ImageFrame::new(out_w, out_h, buf) {
+            Ok(frame) => frames.push(frame),
+            Err(e) => {
+                read_err = Some(e.to_string());
+                break;
+            }
+        }
+    }
+
+    drop(stdout);
+    if truncated || read_err.is_some() {
+        let _ = child.kill();
+    }
+    let exit_status = child.wait().ok();
+    let stderr_msg = stderr_handle.join().unwrap_or_default();
+
+    if let Some(err) = read_err {
+        return Err(if stderr_msg.is_empty() {
+            err
+        } else {
+            format!("{err} (ffmpeg: {stderr_msg})")
+        });
+    }
+
+    // When we did not intentionally stop at the frame/memory cap, verify clean EOF & exit status
+    if !truncated {
+        if partial_trailing_bytes > 0 {
+            return Err(format!(
+                "Video stream ended mid-frame after {} frame(s) ({partial_trailing_bytes}/{frame_bytes} bytes){}",
+                frames.len(),
+                if stderr_msg.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {stderr_msg}")
+                }
+            ));
+        }
+        if !exit_status.is_some_and(|s| s.success()) {
+            return Err(if stderr_msg.is_empty() {
+                format!(
+                    "Video decoder exited with error after {} frame(s)",
+                    frames.len()
+                )
+            } else {
+                format!("Video decode failed: {stderr_msg}")
+            });
+        }
+    }
+
+    if frames.is_empty() {
+        return Err(if stderr_msg.is_empty() {
+            "No frames could be decoded from video".into()
+        } else {
+            format!("Video decode failed: {stderr_msg}")
+        });
+    }
+
+    Ok(DecodedVideo {
+        fps,
+        frames,
+        truncated,
+    })
+}
+
+/// Extracts per-frame `{ bass, mid, treble, rms }` audio reactivity envelopes via piped `ffmpeg` PCM.
+pub fn extract_audio_envelopes(
+    path: &Path,
+    fps: f32,
+    max_frames: usize,
+) -> Result<Vec<AudioFrameEnvelope>, String> {
+    let sample_rate = 22050.0f32;
+    let fps_safe = fps.clamp(1.0, 120.0);
+    let max_secs = ((max_frames.max(24) as f32 / fps_safe) + 1.0).min(120.0);
+    let dur_str = format!("{max_secs:.2}");
+
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(ffmpeg_file_arg(path))
+        .args([
+            "-vn",
+            "-t",
+            &dur_str,
+            "-ac",
+            "1",
+            "-ar",
+            "22050",
+            "-f",
+            "f32le",
+            "-",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("Failed to spawn ffmpeg for audio extraction: {e}"))?;
+
+    if !output.status.success() || output.stdout.len() < 16 {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(if stderr.trim().is_empty() {
+            "No audio stream found in media file".into()
+        } else {
+            format!("Audio extraction failed: {}", stderr.trim())
+        });
+    }
+
+    let samples: Vec<f32> = output
+        .stdout
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect();
+
+    let spf = ((sample_rate / fps_safe).round() as usize).max(64);
+    let num_frames = (samples.len() / spf).min(max_frames.max(1));
+    if num_frames == 0 {
+        return Err("Audio stream too short".into());
+    }
+
+    let dt = 1.0 / sample_rate;
+    let rc_low = 1.0 / (std::f32::consts::TAU * 220.0);
+    let a_low = dt / (rc_low + dt);
+    let rc_mid = 1.0 / (std::f32::consts::TAU * 2400.0);
+    let a_mid = dt / (rc_mid + dt);
+
+    let mut lp_low = 0.0f32;
+    let mut lp_mid = 0.0f32;
+    let mut envs = Vec::with_capacity(num_frames);
+
+    let mut max_b = 1e-5f32;
+    let mut max_m = 1e-5f32;
+    let mut max_t = 1e-5f32;
+    let mut max_r = 1e-5f32;
+
+    for f in 0..num_frames {
+        let start = f * spf;
+        let end = (start + spf).min(samples.len());
+        let mut sb = 0.0f64;
+        let mut sm = 0.0f64;
+        let mut st = 0.0f64;
+        let mut sr = 0.0f64;
+        let count = (end - start).max(1) as f64;
+
+        for &x in &samples[start..end] {
+            lp_low += a_low * (x - lp_low);
+            lp_mid += a_mid * (x - lp_mid);
+            let bass = lp_low;
+            let mid = lp_mid - lp_low;
+            let treble = x - lp_mid;
+            sb += (bass * bass) as f64;
+            sm += (mid * mid) as f64;
+            st += (treble * treble) as f64;
+            sr += (x * x) as f64;
+        }
+
+        let b = (sb / count).sqrt() as f32;
+        let m = (sm / count).sqrt() as f32;
+        let t = (st / count).sqrt() as f32;
+        let r = (sr / count).sqrt() as f32;
+
+        max_b = max_b.max(b);
+        max_m = max_m.max(m);
+        max_t = max_t.max(t);
+        max_r = max_r.max(r);
+        envs.push(AudioFrameEnvelope {
+            bass: b,
+            mid: m,
+            treble: t,
+            rms: r,
+        });
+    }
+
+    for e in &mut envs {
+        e.bass = (e.bass / max_b).clamp(0.0, 1.0);
+        e.mid = (e.mid / max_m).clamp(0.0, 1.0);
+        e.treble = (e.treble / max_t).clamp(0.0, 1.0);
+        e.rms = (e.rms / max_r).clamp(0.0, 1.0);
+    }
+
+    Ok(envs)
+}
+
+/// Streaming animation encoder that pipes rendered RGBA frames directly into ffmpeg or a staged PNG sequence
+/// without buffering the entire clip in RAM, with concurrent stderr draining, unrelated-file preservation,
+/// and zombie-free cleanup on abort or drop.
+pub enum AnimationStreamEncoder {
+    PngSequence {
+        out_dir: PathBuf,
+        staging_dir: PathBuf,
+        staged_names: Vec<String>,
+        next_idx: usize,
+        total_bytes: u64,
+        committed: bool,
+    },
+    Ffmpeg {
+        out_path: PathBuf,
+        child: Child,
+        stdin: Option<ChildStdin>,
+        stderr_handle: Option<JoinHandle<String>>,
+    },
+}
+
+impl AnimationStreamEncoder {
+    pub fn start(
+        width: u32,
+        height: u32,
+        fps: f32,
+        out_path: &Path,
+        format: AnimationExportFormat,
+    ) -> Result<Self, String> {
+        if format == AnimationExportFormat::PngSequence {
+            std::fs::create_dir_all(out_path)
+                .map_err(|e| format!("Failed to create PNG sequence folder: {e}"))?;
+            // Stage frames inside a unique temporary subfolder so unrelated files (e.g. frame_reference.png)
+            // are NEVER deleted and cancelling mid-export leaves the destination folder completely untouched.
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let staging_dir = out_path.join(format!(
+                ".chromoth_seq_{}_{}",
+                std::process::id(),
+                ts
+            ));
+            std::fs::create_dir_all(&staging_dir)
+                .map_err(|e| format!("Failed to create PNG staging folder: {e}"))?;
+            return Ok(Self::PngSequence {
+                out_dir: out_path.to_path_buf(),
+                staging_dir,
+                staged_names: Vec::new(),
+                next_idx: 1,
+                total_bytes: 0,
+                committed: false,
+            });
+        }
+
+        let fps_str = format!("{:.3}", fps.clamp(1.0, 120.0));
+        let even_w = width + (width % 2);
+        let even_h = height + (height % 2);
+        let size_arg = format!("{width}x{height}");
+
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-s",
+            &size_arg,
+            "-r",
+            &fps_str,
+            "-i",
+            "-",
+        ]);
+
+        match format {
+            AnimationExportFormat::Mp4 => {
+                let vf = format!("pad={even_w}:{even_h}:0:0:black");
+                cmd.args([
+                    "-vf",
+                    &vf,
+                    "-c:v",
+                    "libx264",
+                    "-crf",
+                    "16",
+                    "-preset",
+                    "medium",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-movflags",
+                    "+faststart",
+                ])
+                .arg(out_path);
+            }
+            AnimationExportFormat::Webm => {
+                let vf = format!("pad={even_w}:{even_h}:0:0:black");
+                cmd.args([
+                    "-vf",
+                    &vf,
+                    "-c:v",
+                    "libvpx-vp9",
+                    "-crf",
+                    "24",
+                    "-b:v",
+                    "0",
+                    "-pix_fmt",
+                    "yuv420p",
+                ])
+                .arg(out_path);
+            }
+            AnimationExportFormat::Gif => {
+                cmd.args([
+                    "-filter_complex",
+                    "[0:v] split [a][b];[a] palettegen=stats_mode=diff [p];[b][p] paletteuse=dither=none",
+                ])
+                .arg(out_path);
+            }
+            AnimationExportFormat::PngSequence => unreachable!(),
+        }
+
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Failed to spawn ffmpeg encoder: {e}"))?;
+
+        let stdin = child.stdin.take();
+        let stderr_handle = Some(spawn_stderr_drain(child.stderr.take()));
+
+        Ok(Self::Ffmpeg {
+            out_path: out_path.to_path_buf(),
+            child,
+            stdin,
+            stderr_handle,
+        })
+    }
+
+    pub fn write_frame(&mut self, frame: &ImageFrame) -> Result<(), String> {
+        match self {
+            Self::PngSequence {
+                staging_dir,
+                staged_names,
+                next_idx,
+                total_bytes,
+                ..
+            } => {
+                let png = encode_png_bytes(frame).map_err(|e| e.to_string())?;
+                let file_name = format!("frame_{:04}.png", *next_idx);
+                let file_path = staging_dir.join(&file_name);
+                std::fs::write(&file_path, &png)
+                    .map_err(|e| format!("Failed to write frame PNG: {e}"))?;
+                staged_names.push(file_name);
+                *next_idx += 1;
+                *total_bytes += png.len() as u64;
+                Ok(())
+            }
+            Self::Ffmpeg {
+                child,
+                stdin,
+                stderr_handle,
+                ..
+            } => {
+                if let Some(pipe) = stdin.as_mut() {
+                    if let Err(e) = pipe.write_all(&frame.rgba) {
+                        drop(stdin.take());
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let stderr = stderr_handle
+                            .take()
+                            .and_then(|h| h.join().ok())
+                            .unwrap_or_default();
+                        return Err(if stderr.is_empty() {
+                            format!("Failed writing frame to ffmpeg: {e}")
+                        } else {
+                            format!("ffmpeg export failed: {stderr}")
+                        });
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn abort(mut self) {
+        match &mut self {
+            Self::PngSequence {
+                staging_dir,
+                committed,
+                ..
+            } => {
+                *committed = true; // Handled here
+                let _ = std::fs::remove_dir_all(staging_dir);
+            }
+            Self::Ffmpeg {
+                child,
+                stdin,
+                stderr_handle,
+                ..
+            } => {
+                drop(stdin.take());
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = stderr_handle.take() {
+                    let _ = h.join();
+                }
+            }
+        }
+    }
+
+    pub fn finish(mut self) -> Result<u64, String> {
+        match &mut self {
+            Self::PngSequence {
+                out_dir,
+                staging_dir,
+                staged_names,
+                total_bytes,
+                committed,
+                ..
+            } => {
+                for name in staged_names.iter() {
+                    let src = staging_dir.join(name);
+                    let dst = out_dir.join(name);
+                    std::fs::rename(&src, &dst)
+                        .map_err(|e| format!("Failed to commit staged frame {name}: {e}"))?;
+                }
+                let _ = std::fs::remove_dir_all(staging_dir);
+                *committed = true;
+                Ok(*total_bytes)
+            }
+            Self::Ffmpeg {
+                out_path,
+                child,
+                stdin,
+                stderr_handle,
+            } => {
+                drop(stdin.take());
+                let status = child
+                    .wait()
+                    .map_err(|e| format!("ffmpeg wait error: {e}"))?;
+                let stderr = stderr_handle
+                    .take()
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
+                if !status.success() {
+                    return Err(if stderr.is_empty() {
+                        format!("ffmpeg export exited with status {status}")
+                    } else {
+                        format!("ffmpeg export failed: {stderr}")
+                    });
+                }
+                let meta = std::fs::metadata(out_path).map_err(|e| e.to_string())?;
+                Ok(meta.len())
+            }
+        }
+    }
+}
+
+impl Drop for AnimationStreamEncoder {
+    fn drop(&mut self) {
+        match self {
+            Self::PngSequence {
+                staging_dir,
+                committed,
+                ..
+            } => {
+                if !*committed {
+                    let _ = std::fs::remove_dir_all(staging_dir);
+                }
+            }
+            Self::Ffmpeg {
+                child,
+                stdin,
+                stderr_handle,
+                ..
+            } => {
+                drop(stdin.take());
+                if child.try_wait().ok().flatten().is_none() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                if let Some(h) = stderr_handle.take() {
+                    let _ = h.join();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chromoth_core::generate_sample_image;
+
+    #[test]
+    fn png_sequence_preserves_unrelated_files_and_stages_cleanly_on_abort() {
+        let dir = std::env::temp_dir().join(format!(
+            "chromoth_png_seq_safety_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Seed an unrelated file that matches `frame_*.png` plus a prior frame_0001.png
+        let ref_file = dir.join("frame_reference.png");
+        let existing_f1 = dir.join("frame_0001.png");
+        std::fs::write(&ref_file, b"USER_REFERENCE_BYTES").unwrap();
+        std::fs::write(&existing_f1, b"PRIOR_FRAME_ONE").unwrap();
+
+        let frame = generate_sample_image(32, 24);
+
+        // 1. Start and ABORT after writing frame 1 -> prior files AND frame_reference.png stay untouched
+        let mut enc = AnimationStreamEncoder::start(
+            32,
+            24,
+            24.0,
+            &dir,
+            AnimationExportFormat::PngSequence,
+        )
+        .unwrap();
+        enc.write_frame(&frame).unwrap();
+        enc.abort();
+
+        assert_eq!(std::fs::read(&ref_file).unwrap(), b"USER_REFERENCE_BYTES");
+        assert_eq!(std::fs::read(&existing_f1).unwrap(), b"PRIOR_FRAME_ONE");
+        let leftover_staging = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().starts_with(".chromoth_seq_"));
+        assert!(!leftover_staging, "staging directory must be cleaned up on abort");
+
+        // 2. Start and FINISH -> frame_0001.png committed, frame_reference.png STILL preserved!
+        let mut enc2 = AnimationStreamEncoder::start(
+            32,
+            24,
+            24.0,
+            &dir,
+            AnimationExportFormat::PngSequence,
+        )
+        .unwrap();
+        enc2.write_frame(&frame).unwrap();
+        enc2.write_frame(&frame).unwrap();
+        let bytes = enc2.finish().unwrap();
+        assert!(bytes > 0);
+        assert_eq!(std::fs::read(&ref_file).unwrap(), b"USER_REFERENCE_BYTES");
+        assert!(dir.join("frame_0001.png").exists());
+        assert!(dir.join("frame_0002.png").exists());
+        assert_ne!(std::fs::read(&existing_f1).unwrap(), b"PRIOR_FRAME_ONE");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

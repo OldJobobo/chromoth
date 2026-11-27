@@ -1,0 +1,190 @@
+use chromoth_core::{
+    build_effect_layer, builtin_presets, engine_schema_json, generate_sample_image, render_frame,
+    render_frame_at_time, render_generator_frame, DisplacementMode, EffectLayer, EffectParams,
+    GeneratorConfig, GeneratorKind, ImageFrame, KineticTypeLayout, PipelineConfig, ThermalPalette,
+};
+use serde_json::json;
+
+#[test]
+fn blob_track_hud_tracks_subjects_and_handles_black_frames() {
+    let sample = generate_sample_image(160, 120);
+    let layer = build_effect_layer(
+        "blob_track",
+        "fx_blob".into(),
+        Some(&json!({ "threshold": 0.45, "maxBlobs": 8 })),
+    )
+    .expect("build blob_track");
+
+    let mut cfg = PipelineConfig::default();
+    let base = render_frame(&sample, &cfg, None).unwrap();
+    cfg.effect_stack = vec![layer];
+    let tracked = render_frame(&sample, &cfg, None).unwrap();
+    assert_ne!(base.frame.rgba, tracked.frame.rgba);
+
+    // Empty pure-black frame yields zero blobs and stays pure #000000
+    let black = ImageFrame::new(64, 64, vec![0, 0, 0, 255].repeat(64 * 64)).unwrap();
+    cfg.color.palette_id = "pure_bw".into();
+    let tracked_black = render_frame(&black, &cfg, None).unwrap();
+    assert!(tracked_black
+        .frame
+        .rgba
+        .chunks_exact(4)
+        .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0));
+}
+
+#[test]
+fn displacement_renders_all_four_modes_and_animates() {
+    let sample = generate_sample_image(128, 96);
+    for mode in [
+        DisplacementMode::FlutedGlass,
+        DisplacementMode::Liquid,
+        DisplacementMode::Ripple,
+        DisplacementMode::Kaleidoscope,
+    ] {
+        let mut cfg = PipelineConfig::default();
+        cfg.effect_stack = vec![EffectLayer {
+            id: "fx_disp".into(),
+            enabled: true,
+                        mix: 1.0,
+            params: EffectParams::Displacement {
+                mode,
+                strength: 0.65,
+                scale: 20.0,
+                angle: 15.0,
+                speed: 1.0,
+                refract_chroma: 0.5,
+            },
+        }];
+
+        let f0 = render_frame_at_time(&sample, &cfg, &[], 0, None).unwrap();
+        let f12 = render_frame_at_time(&sample, &cfg, &[], 12, None).unwrap();
+        assert_eq!(f0.frame.rgba.len(), 128 * 96 * 4);
+        assert_ne!(
+            f0.frame.rgba, f12.frame.rgba,
+            "Displacement mode {mode:?} should animate across frames"
+        );
+    }
+}
+
+#[test]
+fn thermal_and_low_poly_render_and_preserve_black_voids() {
+    let sample = generate_sample_image(128, 96);
+    let black = ImageFrame::new(64, 64, vec![0, 0, 0, 255].repeat(64 * 64)).unwrap();
+
+    for palette in [
+        ThermalPalette::FlirIron,
+        ThermalPalette::Infrared,
+        ThermalPalette::AcidChrome,
+        ThermalPalette::Solarize,
+        ThermalPalette::CobaltHeat,
+    ] {
+        let mut cfg = PipelineConfig::default();
+        cfg.color.palette_id = "pure_bw".into();
+        cfg.effect_stack = vec![EffectLayer {
+            id: "fx_th".into(),
+            enabled: true,
+                        mix: 1.0,
+            params: EffectParams::Thermal {
+                palette,
+                shift: 0.0,
+                contrast: 1.2,
+                contours: 0.4,
+                mix: 1.0,
+                preserve_black: true,
+            },
+        }];
+        let out = render_frame(&sample, &cfg, None).unwrap();
+        assert_eq!(out.frame.width, 128);
+
+        let black_out = render_frame(&black, &cfg, None).unwrap();
+        assert!(black_out
+            .frame
+            .rgba
+            .chunks_exact(4)
+            .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0));
+    }
+
+    let mut poly_cfg = PipelineConfig::default();
+    poly_cfg.effect_stack = vec![build_effect_layer("low_poly", "fx_lp".into(), None).unwrap()];
+    let poly_out = render_frame(&sample, &poly_cfg, None).unwrap();
+    assert_eq!(poly_out.frame.width, 128);
+    assert_eq!(poly_out.frame.height, 96);
+}
+
+#[test]
+fn procedural_and_kinetic_type_generators_synthesize_and_animate() {
+    // Test all 4 Kinetic Type layouts
+    for layout in [
+        KineticTypeLayout::Wave,
+        KineticTypeLayout::Ribbon,
+        KineticTypeLayout::RepeatGrid,
+        KineticTypeLayout::SwissPoster,
+    ] {
+        let gen_cfg = GeneratorConfig {
+            enabled: true,
+            kind: GeneratorKind::KineticType,
+            layout,
+            text: "CHROMOTH".into(),
+            subtext: "PHASE 4".into(),
+            scale: 1.0,
+            speed: 1.0,
+            distortion: 0.5,
+            angle: 8.0,
+            color_a: [240, 240, 240],
+            color_b: [208, 255, 68],
+            bg_color: [0, 0, 0],
+            seed: 42,
+        };
+        let f0 = render_generator_frame(160, 160, &gen_cfg, 0, 48);
+        let f12 = render_generator_frame(160, 160, &gen_cfg, 12, 48);
+        assert_eq!(f0.width, 160);
+        assert_eq!(f0.height, 160);
+        assert_ne!(f0.rgba, f12.rgba, "KineticType {layout:?} should animate");
+        assert!(
+            f0.rgba.chunks_exact(4).any(|px| px[0] > 100 || px[1] > 100),
+            "KineticType {layout:?} should draw visible glyphs"
+        );
+    }
+
+    // Test MeshGradient, SimplexNoise, OpticalMoire through full render_frame_at_time pipeline
+    let dummy = ImageFrame::new(128, 128, vec![0, 0, 0, 255].repeat(128 * 128)).unwrap();
+    for kind in [
+        GeneratorKind::MeshGradient,
+        GeneratorKind::SimplexNoise,
+        GeneratorKind::OpticalMoire,
+    ] {
+        let mut cfg = PipelineConfig::default();
+        cfg.generator.enabled = true;
+        cfg.generator.kind = kind;
+        let out0 = render_frame_at_time(&dummy, &cfg, &[], 0, None).unwrap();
+        let out12 = render_frame_at_time(&dummy, &cfg, &[], 12, None).unwrap();
+        assert_ne!(out0.frame.rgba, out12.frame.rgba);
+    }
+}
+
+#[test]
+fn phase4_presets_and_schema_are_valid() {
+    let schema = engine_schema_json();
+    let kinds = schema["effectKinds"].as_array().unwrap();
+    for k in ["blob_track", "displacement", "thermal", "low_poly"] {
+        assert!(kinds.iter().any(|v| v == k), "Missing effect kind {k}");
+    }
+    assert_eq!(schema["generatorKinds"].as_array().unwrap().len(), 4);
+    assert_eq!(schema["kineticTypeLayouts"].as_array().unwrap().len(), 4);
+
+    let sample = generate_sample_image(128, 96);
+    let presets = builtin_presets();
+    for id in [
+        "builtin_brutalist_cv_hud",
+        "builtin_fluted_thermal_glass",
+        "builtin_kinetic_swiss_poster",
+    ] {
+        let p = presets
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap_or_else(|| panic!("Missing preset {id}"));
+        let out = render_frame(&sample, &p.config, None).expect("preset render");
+        assert_eq!(out.frame.width, 128);
+        assert_eq!(out.frame.height, 96);
+    }
+}

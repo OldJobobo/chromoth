@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Chromoth
+GenericName=Print, Raster & Signal Studio
+Comment=Creative dithering, risograph, analog signal, pen plotter, kinetic type & video studio
+Exec=/usr/bin/chromoth-studio %f
+Icon=chromoth
+Terminal=false
+Type=Application
+Categories=Graphics;2DGraphics;RasterGraphics;
+Keywords=dither;risograph;halftone;pixel;ascii;plotter;vhs;glitch;video;
+StartupWMClass=chromoth-studio
+MimeType=image/png;image/jpeg;image/webp;image/bmp;image/gif;image/tiff;video/mp4;video/webm;video/quicktime;video/x-matroska;video/x-msvideo;

@@ -1,0 +1,1102 @@
+use serde::{Deserialize, Serialize};
+
+use crate::palette_io::slugify_id;
+use crate::types::{
+    AlgorithmConfig, AlgorithmId, AsciiConfig, ColorConfig, CompositorBlend, CompositorConfig,
+    CompositorMask, DisplacementMode, DitherError, EffectLayer, EffectModParam, EffectParams,
+    GeneratorConfig, GeneratorKind, KineticTypeLayout, LfoSync, LfoWaveform, Modulator,
+    ModulatorSource, ModulatorTarget, PipelineConfig, PixelSortAxis, PixelSortKey,
+    PlotterAlgorithm, PlotterConfig, PreAdjustConfig, QuantizeMode, RampBehavior, RenderMode,
+    RisoConfig, ShapeDistribution, ShapeShifterConfig, TemporalConfig, ThermalPalette,
+    TimelineConfig,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preset {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    #[serde(default)]
+    pub description: String,
+    pub config: PipelineConfig,
+    #[serde(default)]
+    pub builtin: bool,
+}
+
+pub fn export_preset_bytes(preset: &Preset) -> Result<Vec<u8>, DitherError> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ExportEnvelope<'a> {
+        format: &'static str,
+        version: u32,
+        id: &'a str,
+        name: &'a str,
+        category: &'a str,
+        description: &'a str,
+        config: &'a PipelineConfig,
+    }
+    let env = ExportEnvelope {
+        format: "chromoth_preset",
+        version: 2,
+        id: &preset.id,
+        name: &preset.name,
+        category: &preset.category,
+        description: &preset.description,
+        config: &preset.config,
+    };
+    serde_json::to_vec_pretty(&env).map_err(|e| DitherError::EncodeError(e.to_string()))
+}
+
+pub fn import_preset_bytes(filename: &str, bytes: &[u8]) -> Result<Preset, DitherError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|e| DitherError::PresetParseError(e.to_string()))?;
+    let val: serde_json::Value = serde_json::from_str(text)
+        .map_err(|e| DitherError::PresetParseError(format!("Invalid JSON: {e}")))?;
+
+    let stem = std::path::Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Imported Preset");
+
+    // Accept either a full Preset object OR a raw PipelineConfig JSON
+    if val.get("config").is_some() {
+        let mut preset: Preset = serde_json::from_value(val)
+            .map_err(|e| DitherError::PresetParseError(format!("Invalid preset schema: {e}")))?;
+        preset.builtin = false;
+        if preset.name.trim().is_empty() {
+            preset.name = stem.replace(['_', '-'], " ");
+        }
+        if preset.category.trim().is_empty() {
+            preset.category = "Imported".into();
+        }
+        if preset.id.trim().is_empty() {
+            preset.id = format!("preset_{}", slugify_id(&preset.name));
+        }
+        Ok(preset)
+    } else {
+        let config: PipelineConfig = serde_json::from_value(val)
+            .map_err(|e| DitherError::PresetParseError(format!("Invalid pipeline config: {e}")))?;
+        let name = stem.replace(['_', '-'], " ");
+        Ok(Preset {
+            id: format!("preset_{}", slugify_id(&name)),
+            name,
+            category: "Imported".into(),
+            description: "Imported pipeline preset".into(),
+            config,
+            builtin: false,
+        })
+    }
+}
+
+pub fn builtin_presets() -> Vec<Preset> {
+    vec![
+        Preset {
+            id: "builtin_mac_1bit".into(),
+            name: "Macintosh 1-Bit Crisp".into(),
+            category: "Classic".into(),
+            description: "High-contrast Atkinson error diffusion on obsidian/paper 1-bit tones.".into(),
+            config: PipelineConfig {
+                version: 1,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    brightness: 0.04,
+                    contrast: 0.18,
+                    gamma: 1.0,
+                    saturation: -1.0,
+                    invert: false,
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Atkinson,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "monochrome_1bit".into(),
+                    depth: 2,
+                    mode: QuantizeMode::LuminanceRamp,
+                    ..ColorConfig::default()
+                },
+                effect_stack: Vec::new(),
+                temporal: TemporalConfig::default(),
+                timeline: TimelineConfig::default(),
+                ascii: AsciiConfig::default(),
+                shape_shifter: ShapeShifterConfig::default(),
+                riso: RisoConfig::default(),
+                plotter: PlotterConfig::default(),
+                generator: GeneratorConfig::default(),
+                compositor: CompositorConfig::default(),
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_cmyk_print".into(),
+            name: "CMYK Newsprint Plate".into(),
+            category: "Print".into(),
+            description: "True 4-channel angled CMYK halftone screen separation on full-color images.".into(),
+            config: PipelineConfig {
+                version: 1,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.12,
+                    saturation: 0.2,
+                    ..PreAdjustConfig::default()
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::CmykHalftone,
+                    scale: 1,
+                    cell_size: 6.0,
+                    angle: 0.0,
+                    pattern_spread: 0.9,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "pure_bw".into(),
+                    depth: 4,
+                    mode: QuantizeMode::NearestOklab,
+                    ..ColorConfig::default()
+                },
+                effect_stack: Vec::new(),
+                temporal: TemporalConfig::default(),
+                timeline: TimelineConfig::default(),
+                ascii: AsciiConfig::default(),
+                shape_shifter: ShapeShifterConfig::default(),
+                riso: RisoConfig::default(),
+                plotter: PlotterConfig::default(),
+                generator: GeneratorConfig::default(),
+                compositor: CompositorConfig::default(),
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_cyber_modulation".into(),
+            name: "Cyber Rim Modulation".into(),
+            category: "Glitch".into(),
+            description: "Uniform Modulation X pulling rim highlights into glowing orange-red pixel strings.".into(),
+            config: PipelineConfig {
+                version: 1,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    brightness: -0.14,
+                    contrast: 0.32,
+                    gamma: 0.95,
+                    saturation: 0.0,
+                    invert: false,
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::UniformModulationX,
+                    scale: 2,
+                    glitch_amount: 0.72,
+                    glitch_frequency: 2.5,
+                    diffusion_strength: 1.15,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 5,
+                    mode: QuantizeMode::LuminanceRamp,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![
+                    EffectLayer {
+                        id: "fx_cyber_glow".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::EpsilonGlow {
+                            threshold: 0.68,
+                            intensity: 1.45,
+                            radius: 22.0,
+                            soft_knee: 0.08,
+                            tint: None,
+                        },
+                    },
+                    EffectLayer {
+                        id: "fx_cyber_ca".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::ChromaticAberration {
+                            offset_x: 2.0,
+                            offset_y: 0.0,
+                            radial: 0.15,
+                            mix: 0.75,
+                        },
+                    },
+                ],
+                temporal: TemporalConfig::default(),
+                timeline: TimelineConfig::default(),
+                ascii: AsciiConfig::default(),
+                shape_shifter: ShapeShifterConfig::default(),
+                riso: RisoConfig::default(),
+                plotter: PlotterConfig::default(),
+                generator: GeneratorConfig::default(),
+                compositor: CompositorConfig::default(),
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_beehive_broken".into(),
+            name: "Beehive Broken Bitmap".into(),
+            category: "Glitch".into(),
+            description: "Pushes Beehive Cell Size below grid resolution to intentionally fracture cells into dotted grids.".into(),
+            config: PipelineConfig {
+                version: 1,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    brightness: -0.12,
+                    contrast: 0.42,
+                    gamma: 1.0,
+                    saturation: -0.4,
+                    invert: false,
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Beehive,
+                    scale: 3,
+                    cell_size: 1.75,
+                    pattern_spread: 0.92,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "phosphor_lime".into(),
+                    depth: 4,
+                    mode: QuantizeMode::LuminanceRamp,
+                    ..ColorConfig::default()
+                },
+                effect_stack: Vec::new(),
+                temporal: TemporalConfig::default(),
+                timeline: TimelineConfig::default(),
+                ascii: AsciiConfig::default(),
+                shape_shifter: ShapeShifterConfig::default(),
+                riso: RisoConfig::default(),
+                plotter: PlotterConfig::default(),
+                generator: GeneratorConfig::default(),
+                compositor: CompositorConfig::default(),
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_modulation_lines".into(),
+            name: "Modulation Carrier Lines".into(),
+            category: "Glitch".into(),
+            description: "Frequency-modulated scanline engraving inspired by analog video synthesizers.".into(),
+            config: PipelineConfig {
+                version: 1,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.24,
+                    ..PreAdjustConfig::default()
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::ModulationLines,
+                    scale: 1,
+                    cell_size: 5.0,
+                    glitch_amount: 0.78,
+                    glitch_frequency: 3.4,
+                    angle: 0.0,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "phosphor_amber".into(),
+                    depth: 4,
+                    mode: QuantizeMode::LuminanceRamp,
+                    ..ColorConfig::default()
+                },
+                effect_stack: Vec::new(),
+                temporal: TemporalConfig::default(),
+                timeline: TimelineConfig::default(),
+                ascii: AsciiConfig::default(),
+                shape_shifter: ShapeShifterConfig::default(),
+                riso: RisoConfig::default(),
+                plotter: PlotterConfig::default(),
+                generator: GeneratorConfig::default(),
+                compositor: CompositorConfig::default(),
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_wave_signal".into(),
+            name: "Signal Wave Distortion".into(),
+            category: "Glitch".into(),
+            description: "Sinusoidal phase-warped Bayer threshold with retro cycle-glitch palette banding.".into(),
+            config: PipelineConfig {
+                version: 1,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.2,
+                    ..PreAdjustConfig::default()
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::WaveDither,
+                    scale: 2,
+                    glitch_amount: 0.68,
+                    glitch_frequency: 2.8,
+                    angle: 20.0,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "acid_thermal".into(),
+                    depth: 9,
+                    mode: QuantizeMode::LuminanceRamp,
+                    ramp_behavior: RampBehavior::CycleMismatch,
+                    ..ColorConfig::default()
+                },
+                effect_stack: Vec::new(),
+                temporal: TemporalConfig::default(),
+                timeline: TimelineConfig::default(),
+                ascii: AsciiConfig::default(),
+                shape_shifter: ShapeShifterConfig::default(),
+                riso: RisoConfig::default(),
+                plotter: PlotterConfig::default(),
+                generator: GeneratorConfig::default(),
+                compositor: CompositorConfig::default(),
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_riso_duotone".into(),
+            name: "Riso Crimson Overprint".into(),
+            category: "Print".into(),
+            description: "Dual-angle risograph ink screen separation with crisp crimson & dark ink dot clash.".into(),
+            config: PipelineConfig {
+                version: 1,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.16,
+                    ..PreAdjustConfig::default()
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::RisoDuotone,
+                    scale: 1,
+                    cell_size: 5.5,
+                    angle: 30.0,
+                    pattern_spread: 0.9,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "riso_crimson".into(),
+                    depth: 3,
+                    mode: QuantizeMode::LuminanceRamp,
+                    ..ColorConfig::default()
+                },
+                effect_stack: Vec::new(),
+                temporal: TemporalConfig::default(),
+                timeline: TimelineConfig::default(),
+                ascii: AsciiConfig::default(),
+                shape_shifter: ShapeShifterConfig::default(),
+                riso: RisoConfig::default(),
+                plotter: PlotterConfig::default(),
+                generator: GeneratorConfig::default(),
+                compositor: CompositorConfig::default(),
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_spiral_banknote".into(),
+            name: "Spiral Engraving Plate".into(),
+            category: "Special".into(),
+            description: "Continuous Archimedean spiral engraving modulated by local luminance.".into(),
+            config: PipelineConfig {
+                version: 1,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.22,
+                    ..PreAdjustConfig::default()
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::SpiralHalftone,
+                    scale: 1,
+                    cell_size: 6.0,
+                    glitch_frequency: 2.0,
+                    pattern_spread: 0.9,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "parchment_codex".into(),
+                    depth: 4,
+                    mode: QuantizeMode::LuminanceRamp,
+                    ..ColorConfig::default()
+                },
+                effect_stack: Vec::new(),
+                temporal: TemporalConfig::default(),
+                timeline: TimelineConfig::default(),
+                ascii: AsciiConfig::default(),
+                shape_shifter: ShapeShifterConfig::default(),
+                riso: RisoConfig::default(),
+                plotter: PlotterConfig::default(),
+                generator: GeneratorConfig::default(),
+                compositor: CompositorConfig::default(),
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_crt_aperture".into(),
+            name: "CRT Aperture Grille".into(),
+            category: "Special".into(),
+            description: "Subpixel RGB phosphor slot-mask with authentic glowing scanline separation.".into(),
+            config: PipelineConfig {
+                version: 1,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    brightness: 0.08,
+                    contrast: 0.14,
+                    saturation: 0.25,
+                    ..PreAdjustConfig::default()
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::CrtPhosphorMask,
+                    scale: 1,
+                    cell_size: 4.0,
+                    glitch_amount: 0.65,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "pico_studio".into(),
+                    depth: 8,
+                    mode: QuantizeMode::NearestOklab,
+                    ..ColorConfig::default()
+                },
+                effect_stack: Vec::new(),
+                temporal: TemporalConfig::default(),
+                timeline: TimelineConfig::default(),
+                ascii: AsciiConfig::default(),
+                shape_shifter: ShapeShifterConfig::default(),
+                riso: RisoConfig::default(),
+                plotter: PlotterConfig::default(),
+                generator: GeneratorConfig::default(),
+                compositor: CompositorConfig::default(),
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_xerox_zine".into(),
+            name: "Xerox Zine Photocopy".into(),
+            category: "Print".into(),
+            description: "Gritty photocopy noise grain with bold crimson/black zine contrast.".into(),
+            config: PipelineConfig {
+                version: 1,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.45,
+                    gamma: 0.9,
+                    ..PreAdjustConfig::default()
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::XeroxGrain,
+                    scale: 2,
+                    pattern_spread: 0.72,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "xerox_punk".into(),
+                    depth: 3,
+                    mode: QuantizeMode::LuminanceRamp,
+                    ..ColorConfig::default()
+                },
+                effect_stack: Vec::new(),
+                temporal: TemporalConfig::default(),
+                timeline: TimelineConfig::default(),
+                ascii: AsciiConfig::default(),
+                shape_shifter: ShapeShifterConfig::default(),
+                riso: RisoConfig::default(),
+                plotter: PlotterConfig::default(),
+                generator: GeneratorConfig::default(),
+                compositor: CompositorConfig::default(),
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_chromoth_riso_3drum".into(),
+            name: "3-Drum Risograph Poster".into(),
+            category: "Print".into(),
+            description: "Fluorescent Pink, Federal Blue & Sunflower soy inks with physical drum misregistration on warm cotton stock.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Risograph,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.14,
+                    saturation: 0.18,
+                    ..PreAdjustConfig::default()
+                },
+                riso: RisoConfig {
+                    sync_palette: false,
+                    ..RisoConfig::default()
+                },
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_trash_press".into(),
+            name: "Trash Press Ink Bleed".into(),
+            category: "Print".into(),
+            description: "1-bit Atkinson dither melted through heavy organic ink pooling and paper-fiber distress.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.28,
+                    saturation: -1.0,
+                    ..PreAdjustConfig::default()
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Atkinson,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "monochrome_1bit".into(),
+                    depth: 2,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![
+                    EffectLayer {
+                        id: "fx_trash_bleed".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::InkBleed {
+                            strength: 0.72,
+                            spread: 5.0,
+                            roughness: 0.62,
+                            threshold: 0.48,
+                            pooling: 0.58,
+                            boil: 0.45,
+                            step_frames: 2,
+                        },
+                    },
+                    EffectLayer {
+                        id: "fx_trash_paper".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::StressRelief {
+                            strength: 0.35,
+                            scale: 6.0,
+                            grain: 0.42,
+                        },
+                    },
+                ],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_zine_copyscan".into(),
+            name: "Zine Copyscan Crushed".into(),
+            category: "Print".into(),
+            description: "Photocopier toner crush, vertical roller streaks, and subtle edge-masked screen blend.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.24,
+                    ..PreAdjustConfig::default()
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::HalftoneDots,
+                    scale: 1,
+                    cell_size: 5.0,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "xerox_punk".into(),
+                    depth: 3,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_zine_copyscan".into(),
+                    enabled: true,
+                        mix: 1.0,
+                    params: EffectParams::Copyscan {
+                        contrast: 0.74,
+                        toner_noise: 0.5,
+                        streaks: 0.42,
+                        vignette: 0.45,
+                        speckle: 0.38,
+                        flicker: 0.5,
+                        step_frames: 2,
+                    },
+                }],
+                compositor: CompositorConfig {
+                    blend: CompositorBlend::Normal,
+                    opacity: 0.94,
+                    mask: CompositorMask::None,
+                    ..CompositorConfig::default()
+                },
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_zx_spectrum_clash".into(),
+            name: "ZX Spectrum 8×8 Clash".into(),
+            category: "Hardware".into(),
+            description: "Authentic 8×8 Sinclair attribute blocks limited to two colors per cell with ordered sub-dither.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.16,
+                    saturation: 0.25,
+                    ..PreAdjustConfig::default()
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::ZxSpectrumClash,
+                    scale: 2,
+                    pattern_spread: 0.72,
+                    glitch_amount: 0.45,
+                    ..AlgorithmConfig::default()
+                },
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_gameboy_dmg".into(),
+            name: "Game Boy DMG Pocket".into(),
+            category: "Hardware".into(),
+            description: "4-shade reflective olive-green dot matrix with physical LCD pixel gaps and subtle crystal drop-shadow.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.22,
+                    ..PreAdjustConfig::default()
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::GameBoyDmg,
+                    scale: 1,
+                    cell_size: 4.0,
+                    pattern_spread: 0.82,
+                    glitch_amount: 0.6,
+                    ..AlgorithmConfig::default()
+                },
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_ntsc_vhs_broadcast".into(),
+            name: "Late-Night VHS Broadcast".into(),
+            category: "Analog".into(),
+            description: "Apple II / composite analog NTSC signal with YIQ chroma bleed, 3.58MHz dot crawl, head-switching bar, and curved CRT.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.18,
+                    saturation: 0.12,
+                    ..PreAdjustConfig::default()
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Bayer4x4,
+                    scale: 2,
+                    pattern_spread: 0.65,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 8,
+                    mode: QuantizeMode::NearestOklab,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_ntsc_broadcast".into(),
+                    enabled: true,
+                        mix: 1.0,
+                    params: EffectParams::NtscVhs {
+                        chroma_bleed: 0.62,
+                        luma_ring: 0.44,
+                        dot_crawl: 0.42,
+                        tape_jitter: 0.34,
+                        head_switch: 0.48,
+                        snow: 0.24,
+                        crt_curve: 0.42,
+                        step_frames: 1,
+                    },
+                }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_plotter_flow_gold".into(),
+            name: "Obsidian Flow Plotter".into(),
+            category: "Plotter".into(),
+            description: "Sobel contour-following RK2 pen-plotter streamlines rendered in gilded ink over pure black.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Plotter,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.2,
+                    ..PreAdjustConfig::default()
+                },
+                plotter: PlotterConfig {
+                    algorithm: PlotterAlgorithm::FlowField,
+                    spacing: 6.5,
+                    min_stroke: 0.7,
+                    max_stroke: 2.6,
+                    angle: 15.0,
+                    curvature: 0.72,
+                    iterations: 6,
+                    threshold: 0.08,
+                    invert_tone: true,
+                    use_source_color: true,
+                    ink_color: [242, 206, 120],
+                    bg_color: Some([0, 0, 0]),
+                    draw_progress: 1.0,
+                },
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_plotter_stipple".into(),
+            name: "Voronoi Pen Stipple".into(),
+            category: "Plotter".into(),
+            description: "Weighted Lloyd-relaxed Voronoi stippling in deep India ink on warm archival paper.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Plotter,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.18,
+                    ..PreAdjustConfig::default()
+                },
+                plotter: PlotterConfig {
+                    algorithm: PlotterAlgorithm::VoronoiStipple,
+                    spacing: 8.5,
+                    min_stroke: 0.7,
+                    max_stroke: 3.8,
+                    angle: 0.0,
+                    curvature: 0.4,
+                    iterations: 5,
+                    threshold: 0.12,
+                    invert_tone: false,
+                    use_source_color: false,
+                    ink_color: [18, 18, 22],
+                    bg_color: Some([246, 241, 230]),
+                    draw_progress: 1.0,
+                },
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_vectoraster_radial".into(),
+            name: "Vectoraster Radial Warp".into(),
+            category: "Vector".into(),
+            description: "Concentric warped radial shape grid with continuous luminance scaling and contour-aligned rotation.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::ShapeShifter,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.22,
+                    ..PreAdjustConfig::default()
+                },
+                shape_shifter: ShapeShifterConfig {
+                    cell_size: 11,
+                    distribution: ShapeDistribution::Radial,
+                    warp_amount: 0.42,
+                    warp_frequency: 2.2,
+                    luma_scale: true,
+                    edge_rotate: true,
+                    bg_color: Some([0, 0, 0]),
+                    ..ShapeShifterConfig::default()
+                },
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_brutalist_cv_hud".into(),
+            name: "Brutalist CV Blob HUD".into(),
+            category: "FX Lab".into(),
+            description: "High-contrast Floyd-Steinberg dither with live connected-component bounding boxes, telemetry & constellation lines.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.22,
+                    ..PreAdjustConfig::default()
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::FloydSteinberg,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "monochrome_1bit".into(),
+                    depth: 2,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_blob_hud".into(),
+                    enabled: true,
+                        mix: 1.0,
+                    params: EffectParams::BlobTrack {
+                        threshold: 0.42,
+                        min_area: 0.004,
+                        max_blobs: 12,
+                        show_boxes: true,
+                        show_labels: true,
+                        connect_lines: true,
+                        color: [208, 255, 68],
+                        opacity: 0.94,
+                    },
+                }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_fluted_thermal_glass".into(),
+            name: "Fluted Thermal Glass".into(),
+            category: "FX Lab".into(),
+            description: "FLIR Ironbow false-color thermography refracted through prismatic vertical reeded glass.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Bayer8x8,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 12,
+                    mode: QuantizeMode::NearestOklab,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![
+                    EffectLayer {
+                        id: "fx_flir_heat".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::Thermal {
+                            palette: ThermalPalette::FlirIron,
+                            shift: 0.0,
+                            contrast: 1.2,
+                            contours: 0.35,
+                            mix: 1.0,
+                            preserve_black: true,
+                        },
+                    },
+                    EffectLayer {
+                        id: "fx_fluted_prism".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::Displacement {
+                            mode: DisplacementMode::FlutedGlass,
+                            strength: 0.58,
+                            scale: 26.0,
+                            angle: 0.0,
+                            speed: 1.0,
+                            refract_chroma: 0.55,
+                        },
+                    },
+                ],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_kinetic_swiss_poster".into(),
+            name: "Kinetic Swiss Poster".into(),
+            category: "Generator".into(),
+            description: "Standalone live kinetic typography poster synthesized directly in Chromoth with zero input file required.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Bayer4x4,
+                    scale: 2,
+                    pattern_spread: 0.68,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 8,
+                    mode: QuantizeMode::NearestOklab,
+                    ..ColorConfig::default()
+                },
+                generator: GeneratorConfig {
+                    enabled: true,
+                    kind: GeneratorKind::KineticType,
+                    layout: KineticTypeLayout::SwissPoster,
+                    text: "CHROMOTH".into(),
+                    subtext: "SIGNAL LAB 04".into(),
+                    scale: 1.0,
+                    speed: 1.0,
+                    distortion: 0.45,
+                    angle: 0.0,
+                    color_a: [244, 244, 240],
+                    color_b: [208, 255, 68],
+                    bg_color: [0, 0, 0],
+                    seed: 42,
+                },
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_masked_pixel_sort".into(),
+            name: "Masked Pixel Sort Melt".into(),
+            category: "Time FX".into(),
+            description: "Threshold-masked vertical luminance pixel sorting with smooth drifting streaks over clean black voids.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::FloydSteinberg,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 12,
+                    mode: QuantizeMode::NearestOklab,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_psort".into(),
+                    enabled: true,
+                        mix: 1.0,
+                    params: EffectParams::PixelSort {
+                        axis: PixelSortAxis::Vertical,
+                        sort_by: PixelSortKey::Luminance,
+                        low_threshold: 0.24,
+                        high_threshold: 0.88,
+                        reverse: false,
+                        span_break: 0.18,
+                        drift_speed: 1.0,
+                        mix: 1.0,
+                    },
+                }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_lfo_breathing_thermal".into(),
+            name: "LFO Breathing Thermal".into(),
+            category: "Time FX".into(),
+            description: "Sine LFO patched directly into Thermal temperature shift and Fluted Glass strength for a living seamless loop.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Bayer8x8,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 16,
+                    mode: QuantizeMode::NearestOklab,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![
+                    EffectLayer {
+                        id: "fx_lfo_th".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::Thermal {
+                            palette: ThermalPalette::FlirIron,
+                            shift: 0.0,
+                            contrast: 1.25,
+                            contours: 0.4,
+                            mix: 1.0,
+                            preserve_black: true,
+                        },
+                    },
+                    EffectLayer {
+                        id: "fx_lfo_disp".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::Displacement {
+                            mode: DisplacementMode::Ripple,
+                            strength: 0.4,
+                            scale: 28.0,
+                            angle: 0.0,
+                            speed: 1.0,
+                            refract_chroma: 0.5,
+                        },
+                    },
+                ],
+                timeline: TimelineConfig {
+                    modulators: vec![
+                        Modulator {
+                            id: "mod_thermal_shift".into(),
+                            enabled: true,
+                            source: ModulatorSource::Lfo {
+                                waveform: LfoWaveform::Sine,
+                                sync: LfoSync::LoopCycles,
+                                rate: 1.0,
+                                bpm: 120.0,
+                                phase: 0.0,
+                            },
+                            target: ModulatorTarget::EffectParam {
+                                layer_index: 0,
+                                param: EffectModParam::Primary,
+                            },
+                            depth: 0.45,
+                            bias: 0.0,
+                        },
+                        Modulator {
+                            id: "mod_ripple_str".into(),
+                            enabled: true,
+                            source: ModulatorSource::Lfo {
+                                waveform: LfoWaveform::Triangle,
+                                sync: LfoSync::LoopCycles,
+                                rate: 2.0,
+                                bpm: 120.0,
+                                phase: 0.25,
+                            },
+                            target: ModulatorTarget::EffectParam {
+                                layer_index: 1,
+                                param: EffectModParam::Primary,
+                            },
+                            depth: 0.35,
+                            bias: 0.0,
+                        },
+                    ],
+                    ..TimelineConfig::default()
+                },
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_optical_feedback_tunnel".into(),
+            name: "Optical Feedback Tunnel".into(),
+            category: "Time FX".into(),
+            description: "Recursive video feedback loop with inward zoom, gentle spin, and prismatic hue drift.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Atkinson,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 8,
+                    mode: QuantizeMode::NearestOklab,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_feedback".into(),
+                    enabled: true,
+                        mix: 1.0,
+                    params: EffectParams::FeedbackLoop {
+                        decay: 0.78,
+                        zoom: 0.04,
+                        rotation: 3.0,
+                        hue_drift: 0.35,
+                        blend: CompositorBlend::Screen,
+                    },
+                }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+    ]
+}

@@ -1,0 +1,1966 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { AnimationExportModal } from "./components/AnimationExportModal";
+import { BatchModal } from "./components/BatchModal";
+import { ExportModal } from "./components/ExportModal";
+import {
+  PaletteStudioModal,
+  type PaletteStudioTab,
+} from "./components/PaletteStudioModal";
+import { PresetsModal } from "./components/PresetsModal";
+import { RackDock } from "./components/RackDock";
+import { SignalChainBar } from "./components/SignalChainBar";
+import { TimelineDock } from "./components/TimelineDock";
+import { Viewport } from "./components/Viewport";
+import { effectiveLoopBlend, snapConfigToSeamlessLoop } from "./lib/loopUtils";
+import {
+  cancelAnimationExport,
+  clearAudioTrack,
+  clearStartupFile,
+  copyRenderedToClipboard,
+  deleteUserPalette,
+  deleteUserPreset,
+  exportAnimation,
+  exportAsciiTxtWithDialog,
+  exportRenderedImage,
+  exportSvgWithDialog,
+  getMetadata,
+  getStartupFile,
+  importCustomShapeDialog,
+  loadGeneratorCanvas,
+  loadImageBytes,
+  loadImagePath,
+  loadSampleImage,
+  loadVideoPath,
+  openAudioDialog,
+  openImageDialog,
+  openImportPaletteDialog,
+  openImportPresetDialog,
+  openProjectPath,
+  openProjectWithDialog,
+  openVideoDialog,
+  pasteClipboardImage,
+  pickAnimationExportPath,
+  pickExportPath,
+  renderPreview,
+  saveProjectWithDialog,
+  saveUserPalette,
+  saveUserPreset,
+  syncPlayhead,
+  syncUiState,
+} from "./lib/tauriBridge";
+import type {
+  AgentSyncPayload,
+  AlgorithmDescriptor,
+  AnimationExportFormat,
+  AnimationExportProgress,
+  AsciiCharset,
+  AudioTrackInfo,
+  EffectKind,
+  EffectParams,
+  ExportFormat,
+  LastAnimExport,
+  Palette,
+  PipelineConfig,
+  Preset,
+  RenderPreviewResponse,
+  RgbTriple,
+  RisoInkSpec,
+  SourceInfo,
+  SvgExportMode,
+} from "./types";
+
+function createDefaultEffectParams(kind: EffectKind): EffectParams {
+  switch (kind) {
+    case "pixel_disintegrate":
+      return {
+        kind: "pixel_disintegrate",
+        amount: 0.65,
+        distance: 26,
+        angle: 270,
+        turbulence: 0.45,
+        threshold: 0.12,
+        speed: 1.0,
+        stepFrames: 2,
+      };
+    case "corona_pulse":
+      return {
+        kind: "corona_pulse",
+        intensity: 1.15,
+        radius: 28,
+        threshold: 0.58,
+        rings: 3,
+        speed: 1.0,
+        tint: [255, 162, 68],
+      };
+    case "scanline_melt":
+      return {
+        kind: "scanline_melt",
+        amount: 0.42,
+        wavelength: 18,
+        speed: 1.0,
+        scanGlow: 0.35,
+        chromaSplit: 3,
+        stepFrames: 2,
+      };
+    case "echo_trail":
+      return {
+        kind: "echo_trail",
+        amount: 0.58,
+        distance: 32,
+        angle: 270,
+        taps: 5,
+        speed: 1.0,
+        chromaShift: 0.65,
+      };
+    case "ascii_overlay":
+      return {
+        kind: "ascii_overlay",
+        charsetId: "classic_code",
+        cellSize: 12,
+        opacity: 0.85,
+        minLum: 0.08,
+        maxLum: 0.96,
+        speed: 1.0,
+        tint: null,
+      };
+    case "epsilon_glow":
+      return {
+        kind: "epsilon_glow",
+        threshold: 0.72,
+        intensity: 1.35,
+        radius: 18,
+        softKnee: 0.08,
+        tint: null,
+      };
+    case "chromatic_aberration":
+      return {
+        kind: "chromatic_aberration",
+        offsetX: 3,
+        offsetY: 0,
+        radial: 0.2,
+        mix: 0.85,
+      };
+    case "jpeg_glitch":
+      return {
+        kind: "jpeg_glitch",
+        amount: 0.55,
+        corrupt: 0.25,
+        chromaBleed: 0.65,
+      };
+    case "blur":
+      return { kind: "blur", radius: 3, mix: 0.6 };
+    case "sharpen":
+      return { kind: "sharpen", amount: 1.0, radius: 1.5 };
+    case "tint":
+      return {
+        kind: "tint",
+        color: [200, 255, 61],
+        opacity: 0.35,
+        blend: "overlay",
+      };
+    case "lick":
+      return { kind: "lick", strength: 0.5, length: 12, angle: 30 };
+    case "stress_relief":
+      return { kind: "stress_relief", strength: 0.45, scale: 5, grain: 0.35 };
+    case "ink_bleed":
+      return {
+        kind: "ink_bleed",
+        strength: 0.62,
+        spread: 4.5,
+        roughness: 0.55,
+        threshold: 0.48,
+        pooling: 0.5,
+        boil: 0.45,
+        stepFrames: 2,
+      };
+    case "copyscan":
+      return {
+        kind: "copyscan",
+        contrast: 0.68,
+        tonerNoise: 0.45,
+        streaks: 0.35,
+        vignette: 0.4,
+        speckle: 0.32,
+        flicker: 0.45,
+        stepFrames: 2,
+      };
+    case "ntsc_vhs":
+      return {
+        kind: "ntsc_vhs",
+        chromaBleed: 0.55,
+        lumaRing: 0.38,
+        dotCrawl: 0.35,
+        tapeJitter: 0.3,
+        headSwitch: 0.42,
+        snow: 0.22,
+        crtCurve: 0.25,
+        stepFrames: 1,
+      };
+    case "blob_track":
+      return {
+        kind: "blob_track",
+        threshold: 0.42,
+        minArea: 0.004,
+        maxBlobs: 12,
+        showBoxes: true,
+        showLabels: true,
+        connectLines: true,
+        color: [208, 255, 68],
+        opacity: 0.92,
+      };
+    case "displacement":
+      return {
+        kind: "displacement",
+        mode: "fluted_glass",
+        strength: 0.55,
+        scale: 24,
+        angle: 0,
+        speed: 1.0,
+        refractChroma: 0.45,
+      };
+    case "thermal":
+      return {
+        kind: "thermal",
+        palette: "flir_iron",
+        shift: 0,
+        contrast: 1.15,
+        contours: 0.35,
+        mix: 1.0,
+        preserveBlack: true,
+      };
+    case "low_poly":
+      return {
+        kind: "low_poly",
+        cellSize: 26,
+        jitter: 0.85,
+        edgeWeight: 0.65,
+        wireframe: 0.35,
+        wireColor: null,
+        mix: 1.0,
+      };
+    case "pixel_sort":
+      return {
+        kind: "pixel_sort",
+        axis: "horizontal",
+        sortBy: "luminance",
+        lowThreshold: 0.22,
+        highThreshold: 0.82,
+        reverse: false,
+        spanBreak: 0.2,
+        driftSpeed: 1.0,
+        mix: 1.0,
+      };
+    case "slit_scan":
+      return {
+        kind: "slit_scan",
+        mode: "sine_wave",
+        timeDepth: 0.72,
+        frequency: 2.0,
+        speed: 1.0,
+        mix: 1.0,
+      };
+    case "datamosh":
+      return {
+        kind: "datamosh",
+        amount: 0.65,
+        blockSize: 16,
+        decay: 0.82,
+        refreshInterval: 24,
+        chromaSmear: 0.45,
+      };
+    case "feedback_loop":
+      return {
+        kind: "feedback_loop",
+        decay: 0.76,
+        zoom: 0.035,
+        rotation: 2.5,
+        hueDrift: 0.28,
+        blend: "screen",
+      };
+  }
+}
+
+const FALLBACK_CONFIG: PipelineConfig = {
+  version: 2,
+  mode: "dither",
+  preAdjust: {
+    brightness: 0,
+    contrast: 0,
+    gamma: 1,
+    saturation: 0,
+    invert: false,
+  },
+  algorithm: {
+    id: "floyd_steinberg",
+    scale: 2,
+    cellSize: 4,
+    threshold: 0,
+    diffusionStrength: 1,
+    serpentine: true,
+    patternSpread: 0.85,
+    glitchAmount: 0.55,
+    glitchFrequency: 2.0,
+    angle: 45,
+  },
+  color: {
+    paletteId: "monochrome_1bit",
+    customColors: null,
+    depth: 2,
+    mode: "luminance_ramp",
+    rampBehavior: "interpolate",
+    reverseRamp: false,
+    preserveAlpha: true,
+  },
+  effectStack: [],
+  temporal: {
+    enabled: false,
+    pattern: "blue_noise_shift",
+    amount: 0.25,
+    speed: 1.0,
+    seed: 42,
+  },
+  timeline: {
+    fps: 24,
+    totalFrames: 48,
+    trimStart: 0,
+    trimEnd: 47,
+    tracks: [],
+  },
+  ascii: {
+    charsetId: "classic_standard",
+    customChars: "",
+    cellSize: 10,
+    depth: 10,
+    charOffset: 0,
+    singleColor: null,
+    bgColor: [10, 11, 14],
+    neoGlow: {
+      enabled: false,
+      direction: 90,
+      length: 0.25,
+      brightness: 1.5,
+      baseVisibility: 0.35,
+      speed: 1.0,
+      color: [120, 255, 130],
+    },
+  },
+  shapeShifter: {
+    cellSize: 12,
+    distribution: "grid",
+    jitter: 0.35,
+    bgColor: [10, 11, 14],
+    warpAmount: 0.35,
+    warpFrequency: 2.0,
+    lumaScale: false,
+    edgeRotate: false,
+    bands: [
+      { id: "band_1", minLum: 0, maxLum: 0.33, shape: "dot", customShapeId: null, size: 0.45, rotation: 0, weight: 1, color: null },
+      { id: "band_2", minLum: 0.33, maxLum: 0.67, shape: "diamond", customShapeId: null, size: 0.8, rotation: 0, weight: 1, color: null },
+      { id: "band_3", minLum: 0.67, maxLum: 1, shape: "square", customShapeId: null, size: 0.95, rotation: 0, weight: 1, color: null },
+    ],
+    customShapes: [],
+  },
+  plotter: {
+    algorithm: "line_raster",
+    spacing: 7.0,
+    minStroke: 0.6,
+    maxStroke: 3.4,
+    angle: 0,
+    curvature: 0.45,
+    iterations: 4,
+    threshold: 0.08,
+    invertTone: false,
+    useSourceColor: false,
+    inkColor: [22, 22, 26],
+    bgColor: [246, 242, 232],
+    drawProgress: 1.0,
+  },
+  generator: {
+    enabled: false,
+    kind: "kinetic_type",
+    layout: "wave",
+    text: "CHROMOTH",
+    subtext: "SIGNAL LAB 04",
+    scale: 1.0,
+    speed: 1.0,
+    distortion: 0.45,
+    angle: 12,
+    colorA: [244, 244, 240],
+    colorB: [208, 255, 68],
+    bgColor: [0, 0, 0],
+    seed: 42,
+  },
+  riso: {
+    paperStock: "warm_cream",
+    customPaper: null,
+    paperGrain: 0.35,
+    cellSize: 5.0,
+    overprint: 0.88,
+    separation: "auto_spot",
+    misregDrift: 0.0,
+    stepFrames: 2,
+    syncPalette: true,
+    drums: [
+      {
+        id: "drum_1",
+        inkId: "fluorescent_pink",
+        name: "Fluorescent Pink",
+        color: [255, 72, 176],
+        enabled: true,
+        density: 1.05,
+        angle: 15,
+        offsetX: 1.5,
+        offsetY: -1.0,
+        screen: "stochastic_grain",
+      },
+      {
+        id: "drum_2",
+        inkId: "federal_blue",
+        name: "Federal Blue",
+        color: [61, 85, 136],
+        enabled: true,
+        density: 1.05,
+        angle: 75,
+        offsetX: -1.5,
+        offsetY: 1.0,
+        screen: "stochastic_grain",
+      },
+      {
+        id: "drum_3",
+        inkId: "sunflower",
+        name: "Sunflower",
+        color: [255, 181, 17],
+        enabled: true,
+        density: 0.95,
+        angle: 45,
+        offsetX: 0.5,
+        offsetY: 1.5,
+        screen: "stochastic_grain",
+      },
+    ],
+  },
+  compositor: {
+    blend: "normal",
+    opacity: 1.0,
+    mask: "none",
+    maskThreshold: 0.45,
+    maskSoftness: 0.18,
+    invertMask: false,
+  },
+};
+
+export function App() {
+  const [algorithms, setAlgorithms] = useState<AlgorithmDescriptor[]>([]);
+  const [asciiCharsets, setAsciiCharsets] = useState<AsciiCharset[]>([]);
+  const [risoInks, setRisoInks] = useState<RisoInkSpec[]>([]);
+  const [palettes, setPalettes] = useState<Palette[]>([]);
+  const [presets, setPresets] = useState<Preset[]>([]);
+  const [config, setConfig] = useState<PipelineConfig>(FALLBACK_CONFIG);
+  const [source, setSource] = useState<SourceInfo | null>(null);
+  const [preview, setPreview] = useState<RenderPreviewResponse | null>(null);
+
+  const [isRendering, setIsRendering] = useState(false);
+  const [splitCompare, setSplitCompare] = useState(false);
+  const [showExport, setShowExport] = useState(false);
+  const [showAnimExport, setShowAnimExport] = useState(false);
+  const [showBatch, setShowBatch] = useState(false);
+  const [showPresets, setShowPresets] = useState(false);
+  const [showTimeline, setShowTimeline] = useState(false);
+  const [showRack, setShowRack] = useState(true);
+  const [rackLayout, setRackLayout] = useState<"side" | "bottom">(() => {
+    try {
+      const saved = window.localStorage.getItem("chromoth.rackLayout");
+      return saved === "side" ? "side" : "bottom";
+    } catch {
+      return "bottom";
+    }
+  });
+  const [activeModule, setActiveModule] = useState<string>("engine");
+  const [focusSeq, setFocusSeq] = useState(0);
+  const [currentFrame, setCurrentFrame] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [cachedFrames, setCachedFrames] = useState<Set<number>>(() => new Set());
+  const [audioTrack, setAudioTrack] = useState<AudioTrackInfo | null>(null);
+  const [controlSocket, setControlSocket] = useState("");
+  const [agentAction, setAgentAction] = useState<string | null>(null);
+  const [paletteStudio, setPaletteStudio] = useState<{
+    tab: PaletteStudioTab;
+    palette: Palette;
+  } | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [isAnimExporting, setIsAnimExporting] = useState(false);
+  const [animExportProgress, setAnimExportProgress] =
+    useState<AnimationExportProgress | null>(null);
+  const [lastAnimExport, setLastAnimExport] = useState<LastAnimExport | null>(() => {
+    try {
+      const raw = window.localStorage.getItem("chromoth.lastAnimExport");
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as LastAnimExport;
+      if (parsed?.path && parsed?.format) return parsed;
+    } catch {}
+    return null;
+  });
+  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [isNativeDragOver, setIsNativeDragOver] = useState(false);
+
+  const PLAYBACK_MAX_DIM = 768;
+  const PAUSED_MAX_DIM = 1600;
+  const MAX_CACHE_FRAMES = 240;
+
+  const configCacheKey = useMemo(() => JSON.stringify(config), [config]);
+  const wantVideoSplitOrig = Boolean(splitCompare && source?.isVideo);
+  const cacheSignature = `${source?.sourceId ?? 0}:${audioTrack?.audioRevision ?? 0}:${audioTrack?.name ?? ""}:${wantVideoSplitOrig ? 1 : 0}:${configCacheKey}`;
+
+  const generationRef = useRef(0);
+  const activeSourceIdRef = useRef(0);
+  const activeSourceDimRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const currentFrameRef = useRef(currentFrame);
+  currentFrameRef.current = currentFrame;
+
+  const frameCacheRef = useRef<{
+    sig: string;
+    frames: Map<number, RenderPreviewResponse>;
+  }>({ sig: "", frames: new Map() });
+
+  const pendingRenderRef = useRef<{
+    sourceId: number;
+    config: PipelineConfig;
+    frameIndex: number;
+    sig: string;
+    playing: boolean;
+    includeOriginal: boolean;
+  } | null>(null);
+
+  const notify = useCallback((text: string, isError = false) => {
+    setToast({ text, isError });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 3200);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  // Invalidate RAM preview cache whenever source, audio track, or pipeline config changes
+  useEffect(() => {
+    if (frameCacheRef.current.sig !== cacheSignature) {
+      frameCacheRef.current = { sig: cacheSignature, frames: new Map() };
+      setCachedFrames((prev) => (prev.size === 0 ? prev : new Set()));
+    }
+  }, [cacheSignature]);
+
+  const flushRender = useCallback(
+    async (
+      sourceId: number,
+      cfg: PipelineConfig,
+      frameIndex: number,
+      sig: string,
+      playing: boolean,
+      includeOriginal: boolean
+    ) => {
+      // Fast-path RAM preview cache hit
+      if (frameCacheRef.current.sig === sig) {
+        const cached = frameCacheRef.current.frames.get(frameIndex);
+        if (cached && (!includeOriginal || cached.originalDataUrl)) {
+          setPreview(cached);
+          const cachedDim = Math.max(cached.width, cached.height);
+          const targetPausedDim = Math.min(
+            activeSourceDimRef.current || PAUSED_MAX_DIM,
+            PAUSED_MAX_DIM
+          );
+          // During playback always serve straight from RAM (0ms).
+          // When paused, serve instantly and only upgrade in background if cached at playback res.
+          if (playing || cachedDim >= targetPausedDim - 2) {
+            // Keep backend playhead synchronized so Live Control snapshot/export sees the exact frame
+            void syncPlayhead(sourceId, frameIndex).catch(() => {});
+            // Invalidate any stale in-flight render so it cannot overwrite this cached frame
+            generationRef.current += 1;
+            pendingRenderRef.current = null;
+            return;
+          }
+        }
+      }
+
+      if (inFlightRef.current) {
+        pendingRenderRef.current = {
+          sourceId,
+          config: cfg,
+          frameIndex,
+          sig,
+          playing,
+          includeOriginal,
+        };
+        return;
+      }
+
+      inFlightRef.current = true;
+      setIsRendering(true);
+
+      let current: {
+        sourceId: number;
+        config: PipelineConfig;
+        frameIndex: number;
+        sig: string;
+        playing: boolean;
+        includeOriginal: boolean;
+      } | null = {
+        sourceId,
+        config: cfg,
+        frameIndex,
+        sig,
+        playing,
+        includeOriginal,
+      };
+
+      try {
+        while (current) {
+          const job = current;
+          pendingRenderRef.current = null;
+
+          // Re-check RAM cache in case a queued job is already cached
+          if (job.playing && frameCacheRef.current.sig === job.sig) {
+            const cached = frameCacheRef.current.frames.get(job.frameIndex);
+            if (cached && (!job.includeOriginal || cached.originalDataUrl)) {
+              setPreview(cached);
+              void syncPlayhead(job.sourceId, job.frameIndex).catch(() => {});
+              current = pendingRenderRef.current;
+              continue;
+            }
+          }
+
+          const gen = ++generationRef.current;
+          const maxPreviewDim = job.playing ? PLAYBACK_MAX_DIM : PAUSED_MAX_DIM;
+
+          try {
+            const res = await renderPreview({
+              sourceId: job.sourceId,
+              generation: gen,
+              config: job.config,
+              frameIndex: job.frameIndex,
+              maxPreviewDim,
+              includeOriginal: job.includeOriginal,
+            });
+
+            if (!res.stale && res.sourceId === activeSourceIdRef.current) {
+              // Store rendered frame in RAM preview cache only if config signature matches
+              // AND it is not an approximate random-seek feedback fallback frame
+              if (frameCacheRef.current.sig === job.sig && !res.isApproximateFeedback) {
+                const frames = frameCacheRef.current.frames;
+                const existing = frames.get(job.frameIndex);
+                const existingDim = existing ? Math.max(existing.width, existing.height) : 0;
+                const nextDim = Math.max(res.width, res.height);
+                if (!existing || nextDim >= existingDim) {
+                  if (!existing && frames.size >= MAX_CACHE_FRAMES) {
+                    const oldest = frames.keys().next().value;
+                    if (oldest !== undefined) frames.delete(oldest);
+                  }
+                  frames.set(job.frameIndex, res);
+                  if (!existing) {
+                    setCachedFrames(new Set(frames.keys()));
+                  }
+                }
+              }
+
+              if (res.generation === generationRef.current) {
+                setPreview(res);
+              }
+            }
+          } catch (err) {
+            // Handle error per job so any newer pending edit is still drained instead of stranded
+            notify(`Render failed: ${String(err)}`, true);
+          }
+
+          current = pendingRenderRef.current;
+        }
+      } finally {
+        inFlightRef.current = false;
+        setIsRendering(false);
+      }
+    },
+    [notify]
+  );
+
+  const applySource = useCallback((info: SourceInfo) => {
+    activeSourceIdRef.current = info.sourceId;
+    activeSourceDimRef.current = Math.max(info.width, info.height);
+    generationRef.current = 0;
+    pendingRenderRef.current = null;
+    frameCacheRef.current = { sig: "", frames: new Map() };
+    setCachedFrames(new Set());
+    setIsPlaying(false);
+    setCurrentFrame(0);
+    setAudioTrack(info.audioTrack ?? null);
+    setSource(info);
+    setPreview(null);
+    if (info.isVideo) {
+      setShowTimeline(true);
+      setConfig((prev) => ({
+        ...prev,
+        timeline: {
+          ...prev.timeline,
+          fps: Math.round(info.fps),
+          totalFrames: info.frameCount,
+          trimStart: 0,
+          trimEnd: Math.max(0, info.frameCount - 1),
+        },
+      }));
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [meta, startupPath] = await Promise.all([
+          getMetadata(),
+          getStartupFile().catch(() => null),
+        ]);
+        if (cancelled) return;
+        setAlgorithms(meta.algorithms);
+        setAsciiCharsets(meta.asciiCharsets);
+        setRisoInks(meta.risoInks ?? []);
+        setPalettes(meta.palettes);
+        setPresets(meta.presets);
+        setControlSocket(meta.controlSocket);
+        setConfig(meta.defaultConfig);
+
+        if (startupPath) {
+          void clearStartupFile().catch(() => {});
+          const lower = startupPath.toLowerCase();
+          try {
+            if (lower.endsWith(".chromoth") || lower.endsWith(".dproj")) {
+              const res = await openProjectPath(startupPath);
+              if (cancelled) return;
+              setPalettes(res.palettes);
+              setConfig(res.config);
+              applySource(res.source);
+              notify(`Opened project "${res.source.name}"`);
+              return;
+            }
+            const isVid = /\.(mp4|mov|webm|mkv|avi|gif)$/i.test(lower);
+            let info: SourceInfo;
+            if (isVid) {
+              try {
+                info = await loadVideoPath(startupPath, false);
+              } catch {
+                info = await loadImagePath(startupPath);
+              }
+            } else {
+              info = await loadImagePath(startupPath);
+            }
+            if (cancelled) return;
+            applySource(info);
+            notify(`Loaded ${info.name} (${info.width}×${info.height})`);
+            return;
+          } catch (openErr) {
+            if (!cancelled) {
+              notify(`Startup file open failed: ${String(openErr)}`, true);
+            }
+          }
+        }
+
+        const sample = await loadSampleImage(960, 680);
+        if (cancelled) return;
+        applySource(sample);
+      } catch (err) {
+        if (!cancelled) {
+          notify(`Engine init error: ${String(err)}`, true);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [applySource, notify]);
+
+  useEffect(() => {
+    if (!source) return;
+    void flushRender(
+      source.sourceId,
+      config,
+      currentFrame,
+      cacheSignature,
+      isPlaying,
+      wantVideoSplitOrig
+    );
+  }, [source, config, currentFrame, cacheSignature, isPlaying, wantVideoSplitOrig, flushRender]);
+
+  // Keep backend UI flags mirrored for `chromoth live state`
+  useEffect(() => {
+    void syncUiState(splitCompare, showTimeline).catch(() => {});
+  }, [splitCompare, showTimeline]);
+
+  // Listen for Live Desktop Control mutations from `chromoth live ...` / external agents
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    let clearTimer: number | undefined;
+    void listen<AgentSyncPayload>("chromoth://agent-sync", (event) => {
+      if (disposed) return;
+      const p = event.payload;
+      setPalettes(p.palettes);
+      setPresets(p.presets);
+      setConfig(p.config);
+      setSplitCompare(p.splitCompare);
+      setShowTimeline(p.showTimeline);
+      if (p.source) {
+        applySource(p.source);
+      }
+      setCurrentFrame(p.currentFrame);
+      setAgentAction(p.action);
+      if (clearTimer) window.clearTimeout(clearTimer);
+      clearTimer = window.setTimeout(() => setAgentAction(null), 2600);
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+    return () => {
+      disposed = true;
+      if (clearTimer) window.clearTimeout(clearTimer);
+      unlisten?.();
+    };
+  }, [applySource]);
+
+  // Listen for non-blocking background animation export progress events
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<AnimationExportProgress>("chromoth://export-progress", (event) => {
+      if (disposed) return;
+      setAnimExportProgress(event.payload);
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  // Clock-paced rAF playback loop with RAM preview caching + Ping-Pong & Seamless Crossfade support:
+  // - Pass 1 (warming cache): waits for in-flight backend frame before stepping so frames never drop
+  //   and sequential FeedbackLoop/Datamosh chains stay unbroken.
+  // - Pass 2+ (RAM cached): advances straight from frameCacheRef at locked wall-clock FPS.
+  const playDirRef = useRef<1 | -1>(1);
+  useEffect(() => {
+    if (!isPlaying || !source) return;
+    const fps = Math.max(1, config.timeline.fps);
+    const frameInterval = 1000 / fps;
+    const trimStart = Math.max(0, config.timeline.trimStart);
+    const rawTrimEnd = Math.max(trimStart, config.timeline.trimEnd);
+    const loopMode = config.timeline.loopMode ?? "normal";
+    const videoOverlap =
+      loopMode === "seamless_crossfade" && source.isVideo
+        ? effectiveLoopBlend(
+            rawTrimEnd - trimStart + 1,
+            config.timeline.loopBlendFrames ?? 16,
+            true
+          )
+        : 0;
+    const trimEnd = Math.max(trimStart, rawTrimEnd - videoOverlap);
+    const span = Math.max(1, trimEnd - trimStart + 1);
+    playDirRef.current = 1;
+
+    const stepFrame = (cur: number, steps: number): number => {
+      if (span <= 1) return trimStart;
+      if (loopMode === "ping_pong") {
+        let f = Math.max(trimStart, Math.min(trimEnd, cur));
+        let dir = playDirRef.current;
+        for (let s = 0; s < steps; s++) {
+          if (f + dir > trimEnd) {
+            dir = -1;
+          } else if (f + dir < trimStart) {
+            dir = 1;
+          }
+          f += dir;
+        }
+        playDirRef.current = dir;
+        return f;
+      }
+      const offset = Math.max(0, cur - trimStart);
+      return trimStart + ((offset + steps) % span);
+    };
+
+    let rafId = 0;
+    let lastTick = performance.now();
+    let accum = 0;
+
+    const tick = (now: number) => {
+      const dt = Math.min(100, Math.max(0, now - lastTick));
+      lastTick = now;
+
+      const cur = currentFrameRef.current;
+      const previewNext =
+        loopMode === "ping_pong"
+          ? Math.max(trimStart, Math.min(trimEnd, cur + playDirRef.current))
+          : cur >= trimEnd
+          ? trimStart
+          : cur + 1;
+      const nextCached =
+        frameCacheRef.current.sig === cacheSignature &&
+        frameCacheRef.current.frames.has(previewNext);
+
+      if (inFlightRef.current && !nextCached) {
+        accum = Math.min(accum + dt, frameInterval);
+      } else {
+        accum += dt;
+        if (accum >= frameInterval) {
+          const steps = nextCached ? Math.min(4, Math.floor(accum / frameInterval)) : 1;
+          accum = nextCached ? accum % frameInterval : 0;
+          const target = stepFrame(cur, steps);
+          currentFrameRef.current = target;
+          setCurrentFrame(target);
+        }
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [
+    isPlaying,
+    source,
+    cacheSignature,
+    config.timeline.fps,
+    config.timeline.trimStart,
+    config.timeline.trimEnd,
+    config.timeline.loopMode,
+    config.timeline.loopBlendFrames,
+  ]);
+
+  const handleOpenVideo = useCallback(async () => {
+    setBusyAction("video");
+    try {
+      const info = await openVideoDialog(false);
+      if (info) {
+        applySource(info);
+        const truncNote = info.truncated ? " (capped to 240f preview)" : "";
+        notify(
+          `Loaded video ${info.name}: ${info.frameCount}f @ ${Math.round(info.fps)}fps${truncNote}`
+        );
+      }
+    } catch (err) {
+      notify(`Video import failed: ${String(err)}`, true);
+    } finally {
+      setBusyAction(null);
+    }
+  }, [applySource, notify]);
+
+  const handleExportAnimation = useCallback(
+    async (
+      format: AnimationExportFormat,
+      fps: number,
+      startFrame: number,
+      endFrame: number,
+      directPath?: string
+    ) => {
+      if (!source || isAnimExporting) return;
+      const stem =
+        source.name.replace(/\.[^.]+$/, "").replace(/\s+/g, "-").toLowerCase() ||
+        "chromoth";
+      const lastDir = lastAnimExport?.path
+        ? lastAnimExport.path.replace(/[\\/][^\\/]+$/, "")
+        : null;
+      const path =
+        directPath ?? (await pickAnimationExportPath(stem, format, lastDir));
+      if (!path) return;
+
+      const remembered: LastAnimExport = { format, fps, path };
+      setLastAnimExport(remembered);
+      try {
+        window.localStorage.setItem(
+          "chromoth.lastAnimExport",
+          JSON.stringify(remembered)
+        );
+      } catch {}
+
+      // Close modal immediately so background rendering never traps the UI
+      setShowAnimExport(false);
+      setIsAnimExporting(true);
+      setAnimExportProgress({
+        phase: "rendering",
+        completed: 0,
+        total: Math.max(1, endFrame - startFrame + 1),
+        percent: 0,
+        path,
+        format,
+      });
+
+      try {
+        const res = await exportAnimation({
+          sourceId: source.sourceId,
+          path,
+          config,
+          format,
+          fps,
+          startFrame,
+          endFrame,
+        });
+        const mb = (res.bytesWritten / (1024 * 1024)).toFixed(2);
+        const fileLabel = res.path.split(/[\\/]/).pop() ?? res.path;
+        notify(`Exported ${fileLabel} (${res.framesExported}f · ${mb} MB)`);
+      } catch (err) {
+        const msg = String(err);
+        if (msg.toLowerCase().includes("cancel")) {
+          notify("Animation export cancelled");
+        } else {
+          notify(`Animation export failed: ${msg}`, true);
+        }
+      } finally {
+        setIsAnimExporting(false);
+        setAnimExportProgress(null);
+      }
+    },
+    [source, config, isAnimExporting, lastAnimExport, notify]
+  );
+
+  const handleQuickReExportAnim = useCallback(() => {
+    if (!source || !lastAnimExport) {
+      setShowAnimExport(true);
+      return;
+    }
+    const fps = Math.round(config.timeline.fps) || lastAnimExport.fps || 24;
+    void handleExportAnimation(
+      lastAnimExport.format,
+      fps,
+      config.timeline.trimStart,
+      config.timeline.trimEnd,
+      lastAnimExport.path
+    );
+  }, [source, lastAnimExport, config.timeline, handleExportAnimation]);
+
+  const handleOpenFile = useCallback(async () => {
+    try {
+      const info = await openImageDialog();
+      if (info) {
+        applySource(info);
+        notify(`Loaded ${info.name} (${info.width}×${info.height})`);
+      }
+    } catch (err) {
+      notify(`Open failed: ${String(err)}`, true);
+    }
+  }, [applySource, notify]);
+
+  const handleDropFile = useCallback(
+    async (file: File) => {
+      try {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const info = await loadImageBytes(buf, file.name);
+        setConfig((prev) =>
+          prev.generator?.enabled
+            ? { ...prev, generator: { ...prev.generator, enabled: false } }
+            : prev
+        );
+        applySource(info);
+        notify(`Loaded ${info.name} (${info.width}×${info.height})`);
+      } catch (err) {
+        notify(`Import failed: ${String(err)}`, true);
+      }
+    },
+    [applySource, notify]
+  );
+
+  const handleDropPath = useCallback(
+    async (rawPath: string) => {
+      const path = rawPath.trim();
+      if (!path) return;
+      const lower = path.toLowerCase();
+      try {
+        if (lower.endsWith(".chromoth") || lower.endsWith(".dproj")) {
+          const res = await openProjectPath(path);
+          setPalettes(res.palettes);
+          setConfig(res.config);
+          applySource(res.source);
+          notify(`Opened project "${res.source.name}"`);
+          return;
+        }
+        const isVideoExt = /\.(mp4|mov|webm|mkv|avi)$/.test(lower);
+        const isGif = lower.endsWith(".gif");
+        if (isVideoExt || isGif) {
+          setBusyAction("open_video");
+          try {
+            const info = await loadVideoPath(path, false);
+            setConfig((prev) =>
+              prev.generator?.enabled
+                ? { ...prev, generator: { ...prev.generator, enabled: false } }
+                : prev
+            );
+            applySource(info);
+            notify(
+              `Loaded ${info.name} (${info.frameCount}f @ ${Math.round(info.fps)}fps)`
+            );
+            return;
+          } catch (videoErr) {
+            if (!isGif) throw videoErr;
+          } finally {
+            setBusyAction(null);
+          }
+        }
+        const info = await loadImagePath(path);
+        setConfig((prev) =>
+          prev.generator?.enabled
+            ? { ...prev, generator: { ...prev.generator, enabled: false } }
+            : prev
+        );
+        applySource(info);
+        notify(`Loaded ${info.name} (${info.width}×${info.height})`);
+      } catch (err) {
+        notify(`Drop import failed: ${String(err)}`, true);
+      }
+    },
+    [applySource, notify]
+  );
+
+  // Native Tauri v2 OS file drag-and-drop (reliable on Linux/Wayland, macOS, and Windows)
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        if (disposed) return;
+        const payload = event.payload;
+        if (payload.type === "enter" || payload.type === "over") {
+          setIsNativeDragOver(true);
+        } else if (payload.type === "leave") {
+          setIsNativeDragOver(false);
+        } else if (payload.type === "drop") {
+          setIsNativeDragOver(false);
+          const first = payload.paths?.[0];
+          if (first) {
+            void handleDropPath(first);
+          }
+        }
+      })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [handleDropPath]);
+
+  const handlePasteClipboard = useCallback(async () => {
+    try {
+      const info = await pasteClipboardImage();
+      applySource(info);
+      notify(`Pasted image (${info.width}×${info.height})`);
+    } catch (err) {
+      notify(String(err), true);
+    }
+  }, [applySource, notify]);
+
+  const handleLoadSample = useCallback(async () => {
+    try {
+      const info = await loadSampleImage(960, 680);
+      applySource(info);
+      setConfig((prev) => ({
+        ...prev,
+        generator: { ...prev.generator, enabled: false },
+      }));
+      notify("Loaded Optical Calibration Card");
+    } catch (err) {
+      notify(String(err), true);
+    }
+  }, [applySource, notify]);
+
+  const handleNewGeneratorCanvas = useCallback(async () => {
+    try {
+      const info = await loadGeneratorCanvas(1024, 1024);
+      applySource(info);
+      setConfig((prev) => ({
+        ...prev,
+        generator: { ...prev.generator, enabled: true },
+      }));
+      setShowRack(true);
+      setActiveModule("source");
+      setFocusSeq((s) => s + 1);
+      notify("Created Live Generator Canvas (1024×1024)");
+    } catch (err) {
+      notify(String(err), true);
+    }
+  }, [applySource, notify]);
+
+  const handleImportAudio = useCallback(async () => {
+    const reqSourceId = activeSourceIdRef.current;
+    try {
+      const info = await openAudioDialog(
+        config.timeline.fps || 24,
+        Math.max(48, config.timeline.totalFrames),
+        reqSourceId || undefined
+      );
+      if (info && activeSourceIdRef.current === reqSourceId) {
+        setAudioTrack(info);
+        notify(`Loaded audio "${info.name}" (${info.frameCount} envelope frames)`);
+      }
+    } catch (err) {
+      notify(`Audio import failed: ${String(err)}`, true);
+    }
+  }, [config.timeline.fps, config.timeline.totalFrames, notify]);
+
+  const handleClearAudio = useCallback(async () => {
+    try {
+      await clearAudioTrack();
+      setAudioTrack(null);
+      notify("Cleared audio reactivity track");
+    } catch (err) {
+      notify(String(err), true);
+    }
+  }, [notify]);
+
+  const handleCopyClipboard = useCallback(async () => {
+    if (!source) return;
+    setBusyAction("copy");
+    try {
+      const res = await copyRenderedToClipboard(source.sourceId, config, currentFrame);
+      notify(`Copied full-res ${res.width}×${res.height} to clipboard`);
+    } catch (err) {
+      notify(`Clipboard copy failed: ${String(err)}`, true);
+    } finally {
+      setBusyAction(null);
+    }
+  }, [source, config, currentFrame, notify]);
+
+  const handleExport = useCallback(
+    async (format: ExportFormat, upscaleFactor: number) => {
+      if (!source) return;
+      const stem = source.name.replace(/\.[^.]+$/, "").replace(/\s+/g, "-").toLowerCase();
+      const path = await pickExportPath(stem || "chromoth", format);
+      if (!path) return;
+
+      setBusyAction("export");
+      try {
+        const res = await exportRenderedImage({
+          sourceId: source.sourceId,
+          path,
+          config,
+          format,
+          upscaleFactor,
+          frameIndex: currentFrame,
+        });
+        setShowExport(false);
+        const kb = (res.bytesWritten / 1024).toFixed(1);
+        notify(`Saved ${res.width}×${res.height} (${kb} KB)`);
+      } catch (err) {
+        notify(`Export failed: ${String(err)}`, true);
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [source, config, currentFrame, notify]
+  );
+
+  const handleExportSvg = useCallback(
+    async (mode: SvgExportMode) => {
+      if (!source) return;
+      const stem =
+        source.name.replace(/\.[^.]+$/, "").replace(/\s+/g, "-").toLowerCase() ||
+        "chromoth";
+      setBusyAction("export");
+      try {
+        const res = await exportSvgWithDialog({
+          sourceId: source.sourceId,
+          stem,
+          config,
+          mode,
+          frameIndex: currentFrame,
+        });
+        if (!res) return;
+        setShowExport(false);
+        const kb = (res.bytesWritten / 1024).toFixed(1);
+        notify(
+          `Saved SVG (${res.layerCount} layer(s), ${res.contourCount} contours, ${kb} KB)`
+        );
+      } catch (err) {
+        notify(`SVG export failed: ${String(err)}`, true);
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [source, config, currentFrame, notify]
+  );
+
+  const handleSaveProject = useCallback(async () => {
+    if (!source) return;
+    if (source.isVideo && source.frameCount > 1) {
+      const ok = window.confirm(
+        `Project bundles (.chromoth) currently save only frame 1 as a still-frame project (${source.frameCount} video frames and audio reactivity will not be embedded). Continue saving still-frame project?`
+      );
+      if (!ok) return;
+    }
+    const stem =
+      source.name.replace(/\.[^.]+$/, "").replace(/\s+/g, "-").toLowerCase() ||
+      "chromoth";
+    try {
+      const res = await saveProjectWithDialog(source.sourceId, stem, config);
+      if (res) {
+        const kb = (res.bytesWritten / 1024).toFixed(1);
+        notify(
+          source.isVideo && source.frameCount > 1
+            ? `Saved still-frame project (frame 1, ${kb} KB)`
+            : `Saved project (${kb} KB)`
+        );
+      }
+    } catch (err) {
+      notify(`Project save failed: ${String(err)}`, true);
+    }
+  }, [source, config, notify]);
+
+  const handleOpenProject = useCallback(async () => {
+    try {
+      const res = await openProjectWithDialog();
+      if (!res) return;
+      setPalettes(res.palettes);
+      setConfig(res.config);
+      applySource(res.source);
+      notify(`Opened project "${res.source.name}"`);
+    } catch (err) {
+      notify(`Project open failed: ${String(err)}`, true);
+    }
+  }, [applySource, notify]);
+
+  const paletteStudioBackupRef = useRef<{
+    customColors: RgbTriple[] | null;
+    depth: number;
+  } | null>(null);
+
+  const handleOpenPaletteStudio = useCallback(
+    (tab: PaletteStudioTab, pal?: Palette) => {
+      const basePal =
+        pal ??
+        palettes.find((p) => p.id === config.color.paletteId) ??
+        palettes[0];
+      if (!basePal) return;
+      const initialPal: Palette =
+        tab === "editor" && config.color.customColors && config.color.customColors.length > 0
+          ? {
+              id: "",
+              name: `${basePal.name} (Custom)`,
+              category: "User",
+              colors: config.color.customColors,
+              builtin: false,
+            }
+          : basePal;
+      paletteStudioBackupRef.current = {
+        customColors: config.color.customColors,
+        depth: config.color.depth,
+      };
+      setPaletteStudio({ tab, palette: initialPal });
+    },
+    [palettes, config.color.paletteId, config.color.customColors, config.color.depth]
+  );
+
+  const handleLivePreviewColors = useCallback((colors: RgbTriple[] | null) => {
+    setConfig((prev) => {
+      if (colors === null) {
+        const backup = paletteStudioBackupRef.current;
+        if (backup) {
+          return {
+            ...prev,
+            color: {
+              ...prev.color,
+              customColors: backup.customColors,
+              depth: backup.depth,
+            },
+          };
+        }
+        return {
+          ...prev,
+          color: { ...prev.color, customColors: null },
+        };
+      }
+      return {
+        ...prev,
+        color: {
+          ...prev.color,
+          customColors: colors,
+          depth: Math.max(2, Math.min(32, colors.length)),
+        },
+      };
+    });
+  }, []);
+
+  const handleSavePalette = useCallback(
+    async (palette: Palette) => {
+      try {
+        const res = await saveUserPalette(palette);
+        paletteStudioBackupRef.current = null;
+        setPalettes(res.palettes);
+        setConfig((prev) => ({
+          ...prev,
+          color: {
+            ...prev.color,
+            paletteId: res.saved.id,
+            customColors: null,
+            depth: Math.max(2, Math.min(32, res.saved.colors.length)),
+          },
+        }));
+        notify(`Saved palette "${res.saved.name}"`);
+      } catch (err) {
+        notify(`Save failed: ${String(err)}`, true);
+        throw err;
+      }
+    },
+    [notify]
+  );
+
+  const handleDeletePalette = useCallback(
+    async (paletteId: string) => {
+      try {
+        const updated = await deleteUserPalette(paletteId);
+        setPalettes(updated);
+        setConfig((prev) => {
+          if (prev.color.paletteId !== paletteId) return prev;
+          const next = updated[0];
+          return {
+            ...prev,
+            color: {
+              ...prev.color,
+              paletteId: next?.id ?? "monochrome_1bit",
+              customColors: null,
+              depth: next ? Math.max(2, Math.min(32, next.colors.length)) : 2,
+            },
+          };
+        });
+        notify("Deleted user palette");
+      } catch (err) {
+        notify(`Delete failed: ${String(err)}`, true);
+      }
+    },
+    [notify]
+  );
+
+  const handleImportPalette = useCallback(async () => {
+    try {
+      const res = await openImportPaletteDialog();
+      if (!res) return;
+      setPalettes(res.palettes);
+      if (res.imported.length > 0) {
+        const first = res.imported[0];
+        setConfig((prev) => ({
+          ...prev,
+          color: {
+            ...prev.color,
+            paletteId: first.id,
+            customColors: null,
+            depth: Math.max(2, Math.min(32, first.colors.length)),
+          },
+        }));
+      }
+      const skipNote =
+        res.skipped.length > 0 ? ` (${res.skipped.length} skipped)` : "";
+      notify(`Imported ${res.imported.length} palette(s)${skipNote}`);
+    } catch (err) {
+      notify(`Import failed: ${String(err)}`, true);
+    }
+  }, [notify]);
+
+  const handleApplyPreset = useCallback(
+    (preset: Preset) => {
+      setConfig({
+        ...preset.config,
+        color: { ...preset.config.color },
+      });
+      notify(`Applied preset "${preset.name}"`);
+    },
+    [notify]
+  );
+
+  const handleSavePreset = useCallback(
+    async (preset: Preset) => {
+      try {
+        const res = await saveUserPreset(preset);
+        setPresets(res.presets);
+        notify(`Saved preset "${res.saved.name}"`);
+      } catch (err) {
+        notify(`Preset save failed: ${String(err)}`, true);
+        throw err;
+      }
+    },
+    [notify]
+  );
+
+  const handleDeletePreset = useCallback(
+    async (presetId: string) => {
+      try {
+        const updated = await deleteUserPreset(presetId);
+        setPresets(updated);
+        notify("Deleted user preset");
+      } catch (err) {
+        notify(`Preset delete failed: ${String(err)}`, true);
+      }
+    },
+    [notify]
+  );
+
+  const handleImportPreset = useCallback(async () => {
+    try {
+      const res = await openImportPresetDialog();
+      if (!res) return;
+      setPresets(res.presets);
+      setConfig({
+        ...res.saved.config,
+        color: { ...res.saved.config.color },
+      });
+      notify(`Imported & applied preset "${res.saved.name}"`);
+    } catch (err) {
+      notify(`Preset import failed: ${String(err)}`, true);
+    }
+  }, [notify]);
+
+  const handleExportAsciiTxt = useCallback(async () => {
+    if (!source) return;
+    const stem =
+      source.name.replace(/\.[^.]+$/, "").replace(/\s+/g, "-").toLowerCase() || "chromoth";
+    try {
+      const res = await exportAsciiTxtWithDialog(source.sourceId, stem, config, currentFrame);
+      if (res) {
+        notify(`Saved ASCII .TXT (${(res.bytesWritten / 1024).toFixed(1)} KB)`);
+      }
+    } catch (err) {
+      notify(`TXT export failed: ${String(err)}`, true);
+    }
+  }, [source, config, currentFrame, notify]);
+
+  const handleImportCustomShape = useCallback(async () => {
+    try {
+      const shape = await importCustomShapeDialog();
+      if (!shape) return;
+      setConfig((prev) => ({
+        ...prev,
+        shapeShifter: {
+          ...prev.shapeShifter,
+          customShapes: [...prev.shapeShifter.customShapes, shape],
+        },
+      }));
+      notify(`Imported custom shape "${shape.name}"`);
+    } catch (err) {
+      notify(`Shape import failed: ${String(err)}`, true);
+    }
+  }, [notify]);
+
+  const handleRandomizeAlgorithm = useCallback(() => {
+    if (algorithms.length === 0) return;
+    const pick = algorithms[Math.floor(Math.random() * algorithms.length)];
+    const randomScale = [1, 2, 3, 4, 6][Math.floor(Math.random() * 5)];
+    setConfig((prev) => ({
+      ...prev,
+      algorithm: {
+        ...prev.algorithm,
+        id: pick.id,
+        scale: randomScale,
+      },
+    }));
+  }, [algorithms]);
+
+  const handleShuffleSliders = useCallback(() => {
+    const rand = (min: number, max: number, step: number) => {
+      const steps = Math.floor((max - min) / step);
+      return Number((min + Math.floor(Math.random() * (steps + 1)) * step).toFixed(2));
+    };
+    setConfig((prev) => ({
+      ...prev,
+      preAdjust: {
+        ...prev.preAdjust,
+        brightness: rand(-0.26, 0.26, 0.02),
+        contrast: rand(-0.1, 0.55, 0.02),
+        gamma: rand(0.7, 1.45, 0.05),
+      },
+      algorithm: {
+        ...prev.algorithm,
+        scale: Math.round(rand(1, 6, 1)),
+        cellSize: rand(2, 10, 0.5),
+        threshold: rand(-0.2, 0.2, 0.02),
+        diffusionStrength: rand(0.6, 1.45, 0.05),
+        patternSpread: rand(0.55, 1.0, 0.05),
+      },
+    }));
+  }, []);
+
+  useEffect(() => {
+    const anyModalOpen =
+      showExport || showAnimExport || showBatch || showPresets || paletteStudio !== null;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        void handleOpenFile();
+      } else if (mod && e.key.toLowerCase() === "v") {
+        e.preventDefault();
+        void handlePasteClipboard();
+      } else if (mod && e.key.toLowerCase() === "c") {
+        // Never hijack normal text copying when the user has a text selection
+        if (window.getSelection()?.toString()) return;
+        e.preventDefault();
+        void handleCopyClipboard();
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        if (source) setShowAnimExport(true);
+      } else if (mod && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        if (source) setShowExport(true);
+      } else if (anyModalOpen) {
+        return;
+      } else if (!mod && e.key.toLowerCase() === "b") {
+        setSplitCompare((v) => !v);
+      } else if (!mod && e.key.toLowerCase() === "p") {
+        setShowPresets((v) => !v);
+      } else if (!mod && e.key.toLowerCase() === "t") {
+        setShowTimeline((v) => !v);
+      } else if (!mod && !e.shiftKey && e.key === "Tab" && target === document.body) {
+        e.preventDefault();
+        setShowRack((v) => !v);
+      } else if (
+        !mod &&
+        e.code === "Space" &&
+        !(target instanceof HTMLButtonElement)
+      ) {
+        e.preventDefault();
+        setIsPlaying((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    handleOpenFile,
+    handlePasteClipboard,
+    handleCopyClipboard,
+    source,
+    showExport,
+    showAnimExport,
+    showBatch,
+    showPresets,
+    paletteStudio,
+  ]);
+
+  const handleAddEffect = useCallback((kind: EffectKind) => {
+    const id = `fx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    setConfig((prev) => ({
+      ...prev,
+      effectStack: [
+        ...prev.effectStack,
+        { id, enabled: true, mix: 1.0, params: createDefaultEffectParams(kind) },
+      ],
+    }));
+    setShowRack(true);
+    setActiveModule(id);
+    setFocusSeq((s) => s + 1);
+  }, []);
+
+  const handleToggleEffectEnabled = useCallback((id: string) => {
+    setConfig((prev) => ({
+      ...prev,
+      effectStack: prev.effectStack.map((l) =>
+        l.id === id ? { ...l, enabled: !l.enabled } : l
+      ),
+    }));
+  }, []);
+
+  const handleFocusModule = useCallback((moduleKey: string) => {
+    setShowRack(true);
+    setActiveModule(moduleKey);
+    setFocusSeq((s) => s + 1);
+  }, []);
+
+  const handleSelectModule = useCallback((moduleKey: string) => {
+    setActiveModule(moduleKey);
+  }, []);
+
+  const handleToggleGenerator = useCallback(() => {
+    setConfig((prev) => ({
+      ...prev,
+      generator: { ...prev.generator, enabled: true },
+    }));
+    setShowRack(true);
+    setActiveModule("source");
+    setFocusSeq((s) => s + 1);
+  }, []);
+
+  const handleSeekFrame = useCallback((f: number) => {
+    setIsPlaying(false);
+    setCurrentFrame(f);
+  }, []);
+
+  const hasUserPalettes = palettes.some((p) => !p.builtin);
+
+  return (
+    <div className="app-shell rack-shell">
+      <SignalChainBar
+        source={source}
+        config={config}
+        algorithms={algorithms}
+        palettes={palettes}
+        activeModule={activeModule}
+        agentAction={agentAction}
+        controlSocket={controlSocket}
+        busyAction={isAnimExporting ? "anim_export" : busyAction}
+        lastAnimExport={lastAnimExport}
+        animExportProgress={animExportProgress}
+        onFocusModule={handleFocusModule}
+        onToggleGenerator={handleToggleGenerator}
+        onToggleEffectEnabled={handleToggleEffectEnabled}
+        onAddEffect={handleAddEffect}
+        onOpenFile={() => void handleOpenFile()}
+        onOpenVideo={() => void handleOpenVideo()}
+        onOpenProject={() => void handleOpenProject()}
+        onSaveProject={() => void handleSaveProject()}
+        onOpenBatch={() => setShowBatch(true)}
+        onPasteClipboard={() => void handlePasteClipboard()}
+        onCopyClipboard={() => void handleCopyClipboard()}
+        onLoadSample={() => void handleLoadSample()}
+        onNewGeneratorCanvas={() => void handleNewGeneratorCanvas()}
+        onOpenPresets={() => setShowPresets(true)}
+        onOpenExport={() => setShowExport(true)}
+        onQuickExportPng={() => void handleExport({ format: "png" }, 1)}
+        onQuickExportSvg={(mode) => void handleExportSvg(mode)}
+        onExportAsciiTxt={() => void handleExportAsciiTxt()}
+        onOpenAnimExport={() => setShowAnimExport(true)}
+        onQuickReExportAnim={handleQuickReExportAnim}
+        onCopyAgentInfo={() => {
+          if (controlSocket && navigator.clipboard) {
+            void navigator.clipboard.writeText(controlSocket);
+            notify(`Control socket copied: ${controlSocket}`);
+          } else {
+            notify(`Control socket: ${controlSocket}`);
+          }
+        }}
+      />
+
+      <div className={`rack-stage-wrap ${rackLayout === "side" ? "is-side" : "is-bottom"}`}>
+        <div className="rack-canvas-col">
+          <Viewport
+            source={source}
+            preview={preview}
+            isRendering={isRendering}
+            splitCompare={splitCompare}
+            showRack={showRack}
+            rackLayout={rackLayout}
+            showTimeline={showTimeline}
+            isPlaying={isPlaying}
+            currentFrame={currentFrame}
+            totalFrames={config.timeline.totalFrames}
+            externalDragOver={isNativeDragOver}
+            onToggleSplit={() => setSplitCompare((v) => !v)}
+            onToggleRack={() => setShowRack((v) => !v)}
+            onToggleRackLayout={() =>
+              setRackLayout((l) => {
+                const next = l === "side" ? "bottom" : "side";
+                try {
+                  window.localStorage.setItem("chromoth.rackLayout", next);
+                } catch {}
+                return next;
+              })
+            }
+            onToggleTimeline={() => setShowTimeline((v) => !v)}
+            onTogglePlay={() => setIsPlaying((v) => !v)}
+            onDropFile={(f) => void handleDropFile(f)}
+            onDropPath={(p) => void handleDropPath(p)}
+          />
+
+          {showTimeline && (
+            <TimelineDock
+              source={source}
+              config={config}
+              currentFrame={currentFrame}
+              isPlaying={isPlaying}
+              isAnimExporting={isAnimExporting}
+              lastAnimExport={lastAnimExport}
+              audioTrack={audioTrack}
+              cachedFrames={cachedFrames}
+              onSeekFrame={handleSeekFrame}
+              onTogglePlay={() => setIsPlaying((v) => !v)}
+              onChangeConfig={setConfig}
+              onSnapLoop={() => {
+                const { config: nextCfg, changes } = snapConfigToSeamlessLoop(config);
+                setConfig(nextCfg);
+                notify(
+                  changes > 0
+                    ? `Snapped ${changes} parameter${changes === 1 ? "" : "s"} into a seamless loop`
+                    : "Timeline, LFOs & FX speeds are already loop-locked"
+                );
+              }}
+              onOpenAnimExport={() => setShowAnimExport(true)}
+              onQuickReExportAnim={handleQuickReExportAnim}
+              onImportAudio={() => void handleImportAudio()}
+              onClearAudio={() => void handleClearAudio()}
+            />
+          )}
+        </div>
+
+        {showRack && (
+          <RackDock
+            layout={rackLayout}
+            algorithms={algorithms}
+            asciiCharsets={asciiCharsets}
+            risoInks={risoInks}
+            palettes={palettes}
+            config={config}
+            activeModule={activeModule}
+            focusSeq={focusSeq}
+            currentFrame={currentFrame}
+            isPlaying={isPlaying}
+            showTimeline={showTimeline}
+            onFocusModule={handleSelectModule}
+            onChangeConfig={setConfig}
+            onResetPreAdjust={() =>
+              setConfig((prev) => ({
+                ...prev,
+                preAdjust: { ...FALLBACK_CONFIG.preAdjust },
+              }))
+            }
+            onRandomizeAlgorithm={handleRandomizeAlgorithm}
+            onShuffleSliders={handleShuffleSliders}
+            onOpenPaletteStudio={handleOpenPaletteStudio}
+            onImportPalette={() => void handleImportPalette()}
+            onExportAsciiTxt={() => void handleExportAsciiTxt()}
+            onImportCustomShape={() => void handleImportCustomShape()}
+            onAddEffect={handleAddEffect}
+            onTogglePlay={() => setIsPlaying((v) => !v)}
+            onToggleTimeline={() => setShowTimeline((v) => !v)}
+          />
+        )}
+      </div>
+
+      {showExport && source && (
+        <ExportModal
+          source={source}
+          isExporting={busyAction === "export"}
+          onClose={() => setShowExport(false)}
+          onSwitchToVideo={() => {
+            setShowExport(false);
+            setShowAnimExport(true);
+          }}
+          onExportRaster={(f, u) => void handleExport(f, u)}
+          onExportSvg={(m) => void handleExportSvg(m)}
+          onExportAsciiTxt={() => void handleExportAsciiTxt()}
+        />
+      )}
+
+      {showBatch && (
+        <BatchModal
+          config={config}
+          onNotify={notify}
+          onClose={() => setShowBatch(false)}
+        />
+      )}
+
+      {paletteStudio && (
+        <PaletteStudioModal
+          initialTab={paletteStudio.tab}
+          initialPalette={paletteStudio.palette}
+          source={source}
+          hasUserPalettes={hasUserPalettes}
+          onLivePreviewColors={handleLivePreviewColors}
+          onSavePalette={handleSavePalette}
+          onDeletePalette={handleDeletePalette}
+          onImportPalette={handleImportPalette}
+          onNotify={notify}
+          onClose={() => setPaletteStudio(null)}
+        />
+      )}
+
+      {showAnimExport && source && (
+        <AnimationExportModal
+          source={source}
+          config={config}
+          isExporting={isAnimExporting}
+          lastExport={lastAnimExport}
+          onClose={() => setShowAnimExport(false)}
+          onSwitchToStill={() => {
+            setShowAnimExport(false);
+            setShowExport(true);
+          }}
+          onChangeLoopSettings={(loopMode, loopBlendFrames) =>
+            setConfig((prev) => ({
+              ...prev,
+              timeline: { ...prev.timeline, loopMode, loopBlendFrames },
+            }))
+          }
+          onExport={(f, fps, s, e, directPath) =>
+            void handleExportAnimation(f, fps, s, e, directPath)
+          }
+        />
+      )}
+
+      {isAnimExporting && animExportProgress && (
+        <div className="export-hud-card" role="status" aria-live="polite">
+          <div className="export-hud-top">
+            <span className="export-hud-dot" />
+            <span className="export-hud-title">
+              {animExportProgress.phase === "encoding"
+                ? `ENCODING ${animExportProgress.format === "png_sequence" ? "PNG SEQ" : animExportProgress.format.toUpperCase()}…`
+                : `RENDERING · ${animExportProgress.completed} / ${animExportProgress.total} (${Math.round(animExportProgress.percent)}%)`}
+            </span>
+            <button
+              type="button"
+              className="export-hud-cancel"
+              onClick={() => void cancelAnimationExport()}
+              disabled={animExportProgress.phase === "encoding"}
+              title="Cancel background render"
+            >
+              Cancel
+            </button>
+          </div>
+          <div className="export-hud-bar">
+            <div
+              className={`export-hud-fill ${
+                animExportProgress.phase === "encoding" ? "is-encoding" : ""
+              }`}
+              style={{ width: `${Math.min(100, Math.max(2, animExportProgress.percent))}%` }}
+            />
+          </div>
+          <div className="export-hud-file" title={animExportProgress.path}>
+            {animExportProgress.path.split(/[\\/]/).pop() ?? animExportProgress.path}
+          </div>
+        </div>
+      )}
+
+      {showPresets && (
+        <PresetsModal
+          presets={presets}
+          currentConfig={config}
+          onApplyPreset={handleApplyPreset}
+          onSavePreset={handleSavePreset}
+          onDeletePreset={handleDeletePreset}
+          onImportPreset={handleImportPreset}
+          onNotify={notify}
+          onClose={() => setShowPresets(false)}
+        />
+      )}
+
+      {toast && (
+        <div className={`toast ${toast.isError ? "error" : ""}`}>{toast.text}</div>
+      )}
+    </div>
+  );
+}
+
+export default App;

@@ -1,0 +1,70 @@
+# Maintainer: OldJobobo
+pkgname=chromoth
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='Print, raster & signal studio for dithering, Risograph, pen plotter, ASCII, and looping video'
+arch=('x86_64' 'aarch64')
+url='https://github.com/oldjobobo/chromoth'
+license=('MIT')
+options=('!lto' '!debug')
+depends=(
+  'cairo'
+  'dbus'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'gtk3'
+  'hicolor-icon-theme'
+  'libgcc'
+  'libsoup3'
+  'webkit2gtk-4.1'
+)
+optdepends=(
+  'ffmpeg: video import, audio reactivity, and MP4/WebM/GIF animation export'
+)
+makedepends=(
+  'cargo'
+  'nodejs'
+  'pkgconf'
+  'pnpm'
+)
+source=(
+  "$pkgname-$pkgver.tar.gz"
+  'chromoth.desktop'
+)
+sha256sums=('35911ab2c8e2603eeca3b9abca4ae56ea4a76b0a3448030bd08db24055863ab6'
+            '2f840580febee57332b79bed35dda8d39d0b2bfde64f1d43669a27314a59c0ae')
+
+prepare() {
+  cd "$srcdir/$pkgname-$pkgver"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  local host_triple
+  host_triple="$(rustc -vV | sed -n 's/host: //p')"
+  cargo fetch --locked --target "$host_triple"
+  pnpm install --frozen-lockfile
+}
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  pnpm tauri build --no-bundle
+  cargo build --release --frozen -p chromoth-cli
+}
+
+check() {
+  cd "$srcdir/$pkgname-$pkgver"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo test --workspace --frozen
+  pnpm test
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  install -Dm755 "$srcdir/target/release/chromoth-studio" "$pkgdir/usr/bin/chromoth-studio"
+  install -Dm755 "$srcdir/target/release/chromoth" "$pkgdir/usr/bin/chromoth"
+  install -Dm644 "$srcdir/chromoth.desktop" "$pkgdir/usr/share/applications/chromoth.desktop"
+  install -Dm644 src-tauri/icons/128x128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/chromoth.png"
+  install -Dm644 src-tauri/icons/128x128@2x.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/chromoth.png"
+  install -Dm644 src-tauri/icons/icon.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/chromoth.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

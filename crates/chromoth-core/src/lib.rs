@@ -1,0 +1,60 @@
+pub mod adjust;
+pub mod algorithms;
+pub mod ascii;
+pub mod batch;
+pub mod control;
+pub mod effects;
+pub mod generators;
+pub mod modulators;
+pub mod palette;
+pub mod palette_extract;
+pub mod palette_io;
+pub mod pipeline;
+pub mod plotter;
+pub mod preset;
+pub mod project;
+pub mod risograph;
+pub mod sample;
+pub mod shape_shifter;
+pub mod temporal;
+pub mod types;
+pub mod vector_export;
+
+pub use algorithms::{algorithm_registry, AlgorithmDescriptor};
+pub use ascii::{ascii_charsets, render_ascii_text, AsciiCharset};
+pub use batch::{run_batch_processing, BatchOutputFormat, BatchReport, BatchResizeMode};
+pub use control::{
+    apply_config_patch, build_effect_layer, default_control_socket_path, engine_schema_json,
+    merge_json_patch, ControlRequest, ControlResponse,
+};
+pub use effects::VideoFrameContext;
+pub use generators::render_generator_frame;
+pub use modulators::{
+    apply_modulators_to_config, clear_fx_timeline_targets, evaluate_modulator,
+    remap_timeline_on_fx_move, remap_timeline_on_fx_remove,
+};
+pub use palette::{builtin_palettes, find_palette, find_palette_in};
+pub use palette_extract::{extract_palette, sort_colors_by_luminance};
+pub use palette_io::{
+    export_palette_bytes, export_palettes_zip_bytes, import_palette_bytes, ImportReport,
+};
+pub use pipeline::{
+    config_needs_sequential_frames, decode_image_bytes, encode_png_bytes, export_image_to_path,
+    render_frame, render_frame_at_time, render_frame_with_context, render_frame_with_palettes,
+};
+pub use plotter::{generate_plotter_drawing, PlotterCircle, PlotterPolyline, VectorDrawing};
+pub use preset::{builtin_presets, export_preset_bytes, import_preset_bytes, Preset};
+pub use project::{load_project_bytes, save_project_bytes, LoadedProject};
+pub use risograph::{resolve_riso_drums, riso_ink_catalog, RisoInkSpec};
+pub use sample::generate_sample_image;
+pub use shape_shifter::import_shape_mask_from_image;
+pub use temporal::{
+    apply_temporal_variation, blend_frames_rgba, effective_loop_blend, evaluate_config_at_frame,
+    ping_pong_sequence, sample_track, seamless_blend_weight, snap_config_to_seamless_loop,
+};
+pub use types::*;
+pub use vector_export::{
+    export_frame_to_svg, export_plotter_to_svg, export_riso_plates_to_svg,
+    export_riso_plates_to_svg_with_context, export_riso_plates_to_svg_with_palettes,
+    SvgExportMode, SvgExportResult,
+};

@@ -1,0 +1,1614 @@
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum DitherError {
+    #[error("Invalid image dimensions: {0}x{1}")]
+    InvalidDimensions(u32, u32),
+    #[error("Image buffer size mismatch: expected {expected}, got {actual}")]
+    BufferSizeMismatch { expected: usize, actual: usize },
+    #[error("Failed to decode image: {0}")]
+    DecodeError(String),
+    #[error("Failed to encode image: {0}")]
+    EncodeError(String),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Empty palette")]
+    EmptyPalette,
+    #[error("Invalid palette format: {0}")]
+    PaletteParseError(String),
+    #[error("Invalid preset format: {0}")]
+    PresetParseError(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct ImageFrame {
+    pub width: u32,
+    pub height: u32,
+    /// Interleaved RGBA8 pixels (`width * height * 4` bytes).
+    pub rgba: Vec<u8>,
+}
+
+impl ImageFrame {
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Result<Self, DitherError> {
+        if width == 0 || height == 0 {
+            return Err(DitherError::InvalidDimensions(width, height));
+        }
+        let expected = (width as usize) * (height as usize) * 4;
+        if rgba.len() != expected {
+            return Err(DitherError::BufferSizeMismatch {
+                expected,
+                actual: rgba.len(),
+            });
+        }
+        Ok(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlgorithmCategory {
+    ErrorDiffusion,
+    Ordered,
+    Pattern,
+    Glitch,
+    Special,
+    Hardware,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlgorithmId {
+    // --- Error Diffusion (15) ---
+    FloydSteinberg,
+    FalseFloydSteinberg,
+    Atkinson,
+    JarvisJudiceNinke,
+    Stucki,
+    Burkes,
+    Sierra3,
+    SierraTwoRow,
+    SierraLite,
+    StevensonArce,
+    ShiauFan4,
+    ShiauFan5,
+    Fan,
+    Riemersma,
+    VariableDiffusion,
+
+    // --- Ordered Dithering (5) ---
+    Bayer2x2,
+    Bayer4x4,
+    Bayer8x8,
+    Bayer16x16,
+    Beehive,
+
+    // --- Pattern Dithering (8) ---
+    Crosshatch,
+    DiagonalHatch,
+    HorizontalLines,
+    VerticalLines,
+    HalftoneDots,
+    DiamondGrid,
+    Stipple,
+    BlueNoise,
+
+    // --- Glitch Dithering (17) ---
+    UniformModulationX,
+    UniformModulationY,
+    ModulationLines,
+    WaveDither,
+    ErrorOverflow,
+    DirectionalBleedX,
+    DirectionalBleedY,
+    ScanlineDrift,
+    RowSortDither,
+    ChannelDesync,
+    ThresholdWrap,
+    BitCrushDiffusion,
+    BlockCorrupt,
+    SignalInterference,
+    FeedbackEcho,
+    PixelTear,
+    BitplaneXor,
+
+    // --- Special & Halftone (18) ---
+    CmykHalftone,
+    MonoHalftoneCircle,
+    HalftoneEllipse,
+    HalftoneLineScreen,
+    HalftoneSquare,
+    ConcentricRings,
+    SpiralHalftone,
+    ContourEdgeDither,
+    CrtPhosphorMask,
+    CrtShadowMask,
+    WoodcutEngraving,
+    MezzotintGrain,
+    RisoDuotone,
+    VoronoiMosaic,
+    ReactionStripes,
+    OpticalMoire,
+    LissajousWeave,
+    XeroxGrain,
+
+    // --- Vintage Hardware (4) ---
+    ZxSpectrumClash,
+    C64Multicolor,
+    GameBoyDmg,
+    Apple2Artifact,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreAdjustConfig {
+    /// -1.0 to 1.0 (default 0.0)
+    pub brightness: f32,
+    /// -1.0 to 1.0 (default 0.0)
+    pub contrast: f32,
+    /// 0.2 to 3.0 (default 1.0)
+    pub gamma: f32,
+    /// -1.0 to 1.0 (default 0.0; -1.0 is grayscale)
+    pub saturation: f32,
+    pub invert: bool,
+}
+
+impl Default for PreAdjustConfig {
+    fn default() -> Self {
+        Self {
+            brightness: 0.0,
+            contrast: 0.0,
+            gamma: 1.0,
+            saturation: 0.0,
+            invert: false,
+        }
+    }
+}
+
+fn default_glitch_amount() -> f32 {
+    0.55
+}
+fn default_glitch_frequency() -> f32 {
+    2.0
+}
+fn default_angle() -> f32 {
+    45.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlgorithmConfig {
+    pub id: AlgorithmId,
+    /// Virtual pixel grid scale (1..=32). Output stays crisp at full resolution.
+    pub scale: u32,
+    /// Decoupled cell size for grid/ordered/pattern/halftone algorithms (1.0..=32.0).
+    pub cell_size: f32,
+    /// Threshold / bias shift (-0.5..=0.5).
+    pub threshold: f32,
+    /// Error diffusion multiplier (0.0..=2.0; 1.0 is canonical, >1.0 pushes creative contrast/glitch).
+    pub diffusion_strength: f32,
+    /// Serpentine alternating scanline direction for error diffusion.
+    pub serpentine: bool,
+    /// Ordered/pattern threshold amplitude (0.0..=1.0).
+    pub pattern_spread: f32,
+    /// Glitch/special modulation intensity (0.0..=1.0).
+    #[serde(default = "default_glitch_amount")]
+    pub glitch_amount: f32,
+    /// Wave / carrier / spiral / modulation frequency (0.1..=12.0).
+    #[serde(default = "default_glitch_frequency")]
+    pub glitch_frequency: f32,
+    /// Screen / wave rotation angle in degrees (0.0..=180.0).
+    #[serde(default = "default_angle")]
+    pub angle: f32,
+}
+
+impl Default for AlgorithmConfig {
+    fn default() -> Self {
+        Self {
+            id: AlgorithmId::FloydSteinberg,
+            scale: 2,
+            cell_size: 4.0,
+            threshold: 0.0,
+            diffusion_strength: 1.0,
+            serpentine: true,
+            pattern_spread: 0.85,
+            glitch_amount: default_glitch_amount(),
+            glitch_frequency: default_glitch_frequency(),
+            angle: default_angle(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuantizeMode {
+    /// Dither Boy style: maps pixel luminance across the palette ramp with configurable depth (2..=32).
+    LuminanceRamp,
+    /// Perceptual nearest-color matching in OKLab space.
+    NearestOklab,
+    /// Direct Euclidean RGB nearest-color matching.
+    NearestRgb,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RampBehavior {
+    /// Smoothly interpolates intermediate tones when depth != palette size.
+    #[default]
+    Interpolate,
+    /// Cycles palette swatches modulo length when depth != palette size (retro color-glitch mismatch).
+    CycleMismatch,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorConfig {
+    pub palette_id: String,
+    pub custom_colors: Option<Vec<[u8; 3]>>,
+    /// Number of quantization levels / ramp depth (2..=32).
+    pub depth: u32,
+    pub mode: QuantizeMode,
+    #[serde(default)]
+    pub ramp_behavior: RampBehavior,
+    #[serde(default)]
+    pub reverse_ramp: bool,
+    pub preserve_alpha: bool,
+}
+
+impl Default for ColorConfig {
+    fn default() -> Self {
+        Self {
+            palette_id: "monochrome_1bit".to_string(),
+            custom_colors: None,
+            depth: 2,
+            mode: QuantizeMode::LuminanceRamp,
+            ramp_behavior: RampBehavior::Interpolate,
+            reverse_ramp: false,
+            preserve_alpha: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TintBlendMode {
+    #[default]
+    Colorize,
+    Multiply,
+    Screen,
+    Overlay,
+}
+
+fn default_step_frames() -> u32 {
+    2
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplacementMode {
+    #[default]
+    FlutedGlass,
+    Liquid,
+    Ripple,
+    Kaleidoscope,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThermalPalette {
+    #[default]
+    FlirIron,
+    Infrared,
+    AcidChrome,
+    Solarize,
+    CobaltHeat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PixelSortAxis {
+    #[default]
+    Horizontal,
+    Vertical,
+    Diagonal,
+    Radial,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PixelSortKey {
+    #[default]
+    Luminance,
+    Hue,
+    Saturation,
+    Red,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlitScanMode {
+    #[default]
+    LinearX,
+    LinearY,
+    Radial,
+    SineWave,
+    Luminance,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EffectParams {
+    #[serde(rename_all = "camelCase")]
+    EpsilonGlow {
+        /// Luminance isolation threshold (0.0..=1.0; displayed as 0..100).
+        threshold: f32,
+        /// Bloom gain (0.0..=3.0).
+        intensity: f32,
+        /// Blur spread in pixels (1.0..=64.0).
+        radius: f32,
+        /// Soft transition knee around threshold (0.0..=0.5).
+        soft_knee: f32,
+        /// Optional RGB tint override (None = natural hue glow).
+        tint: Option<[u8; 3]>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ChromaticAberration {
+        offset_x: f32,
+        offset_y: f32,
+        radial: f32,
+        mix: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    JpegGlitch {
+        /// Compression / quantization brutality (0.0..=1.0).
+        amount: f32,
+        /// Block displacement corruption (0.0..=1.0).
+        corrupt: f32,
+        /// Chroma subsampling smear (0.0..=1.0).
+        chroma_bleed: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    Blur {
+        radius: f32,
+        mix: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    Sharpen {
+        amount: f32,
+        radius: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    Tint {
+        color: [u8; 3],
+        opacity: f32,
+        blend: TintBlendMode,
+    },
+    /// Mixed Media (v6.6.6): Painterly wet-brush directional smear driven by dither contrast.
+    #[serde(rename_all = "camelCase")]
+    Lick {
+        strength: f32,
+        length: f32,
+        angle: f32,
+    },
+    /// Mixed Media (v6.6.6): Organic paper/canvas distress, edge wobble, and print-wear grain.
+    #[serde(rename_all = "camelCase")]
+    StressRelief {
+        strength: f32,
+        scale: f32,
+        grain: f32,
+    },
+    /// Animated directional pixel-block disintegration & rising ember/ash scatter.
+    #[serde(rename_all = "camelCase")]
+    PixelDisintegrate {
+        /// Emission & edge-erosion intensity (0.0..=1.0).
+        amount: f32,
+        /// Maximum drift travel distance in dither blocks (2.0..=80.0).
+        distance: f32,
+        /// Drift angle in degrees (270 = rising upward, 0 = right, 90 = down, 180 = left).
+        angle: f32,
+        /// Lateral turbulence & swirl scatter (0.0..=1.0).
+        turbulence: f32,
+        /// Luminance floor above which pixels detach into sparks (0.0..=1.0).
+        threshold: f32,
+        /// Drift speed multiplier (0.0..=4.0; integers loop seamlessly over 48 frames at step=2).
+        speed: f32,
+        /// Stepped frame cadence (1 = smooth, 2 = on-2s 12fps boil, 3 = on-3s).
+        step_frames: u32,
+    },
+    /// Animated concentric energy aura & harmonic pulse waves radiating off bright rims.
+    #[serde(rename_all = "camelCase")]
+    CoronaPulse {
+        /// Pulse glow intensity (0.0..=2.5).
+        intensity: f32,
+        /// Radial reach in pixels (4.0..=72.0).
+        radius: f32,
+        /// Luminance threshold isolating emitting rims/cores (0.05..=0.95).
+        threshold: f32,
+        /// Harmonic ring frequency (1.0..=8.0).
+        rings: f32,
+        /// Pulse cycle speed (0.25..=4.0; integers loop seamlessly over 48 frames).
+        speed: f32,
+        /// Optional RGB energy tint override (None = natural hue).
+        tint: Option<[u8; 3]>,
+    },
+    /// Animated block-snapped CRT signal-wave melt, rolling phosphor scanbar & RGB tear.
+    #[serde(rename_all = "camelCase")]
+    ScanlineMelt {
+        /// Horizontal wave displacement strength (0.0..=1.0).
+        amount: f32,
+        /// Wave spatial period in dither blocks (4.0..=64.0).
+        wavelength: f32,
+        /// Wave scroll speed (0.25..=4.0; integers loop seamlessly over 48 frames).
+        speed: f32,
+        /// Rolling phosphor scanbar intensity (0.0..=1.0).
+        scan_glow: f32,
+        /// Animated RGB channel split on displaced scanlines (0.0..=12.0 px).
+        chroma_split: f32,
+        /// Stepped frame cadence (1 = smooth, 2 = on-2s, 3 = on-3s).
+        step_frames: u32,
+    },
+    /// Animated drifting multi-tap spectral ghost echoes trailing bright contours.
+    #[serde(rename_all = "camelCase")]
+    EchoTrail {
+        /// Echo visibility / blend strength (0.0..=1.0).
+        amount: f32,
+        /// Max echo offset distance in pixels (4.0..=96.0).
+        distance: f32,
+        /// Trail direction in degrees (270 = upward, 0 = right, etc.).
+        angle: f32,
+        /// Number of ghost taps (2..=8).
+        taps: u32,
+        /// Oscillation / drift cycle speed (0.25..=4.0; integers loop seamlessly over 48 frames).
+        speed: f32,
+        /// Spectral color shift across taps (0.0..=1.0).
+        chroma_shift: f32,
+    },
+    /// Animated stackable ASCII / Unicode glyph matrix overlay with luminance gating & sweep wave.
+    #[serde(rename_all = "camelCase")]
+    AsciiOverlay {
+        /// Built-in charset id (e.g. "classic_standard", "braille_8", "num_hex", "classic_code", "geo_stars").
+        charset_id: String,
+        /// Glyph cell size in pixels (6..=32).
+        cell_size: u32,
+        /// Blend strength over the underlying dither (0.0..=1.0).
+        opacity: f32,
+        /// Minimum luminance required to draw glyphs (keeps dark black void clean).
+        min_lum: f32,
+        /// Maximum luminance ceiling (allows isolating midtones or highlights).
+        max_lum: f32,
+        /// Animated glyph cycle & luminance sweep speed (0.0..=4.0; integers loop over 48 frames).
+        speed: f32,
+        /// Optional RGB glyph tint override (None = inherit underlying pixel color).
+        tint: Option<[u8; 3]>,
+    },
+    /// Tactile print ink-bleed / letterpress edge pooling (Trash Machine style).
+    #[serde(rename_all = "camelCase")]
+    InkBleed {
+        /// Overall ink bleed & distress intensity (0.0..=1.0).
+        strength: f32,
+        /// Ink spread & corner-pooling radius in pixels (1.0..=12.0).
+        spread: f32,
+        /// Organic ink-edge wobble & fiber roughness (0.0..=1.0).
+        roughness: f32,
+        /// Ink luminance threshold (0.1..=0.9).
+        threshold: f32,
+        /// Dark ink pooling boost at dense strokes (0.0..=1.0).
+        pooling: f32,
+        /// Animated hand-printed ink edge boil across frames (0.0..=1.0).
+        #[serde(default)]
+        boil: f32,
+        /// Stepped frame cadence (1 = smooth, 2 = on-2s 12fps boil, 3 = on-3s).
+        #[serde(default = "default_step_frames")]
+        step_frames: u32,
+    },
+    /// Photocopier / Xerox degradation with crushed toner contrast, roller streaks, and dust.
+    #[serde(rename_all = "camelCase")]
+    Copyscan {
+        /// Photocopy tonal crush intensity (0.0..=1.0).
+        contrast: f32,
+        /// Dry toner grain & stipple breakup (0.0..=1.0).
+        toner_noise: f32,
+        /// Vertical drum roller streaking (0.0..=1.0).
+        streaks: f32,
+        /// Scanner bed edge vignette shadow (0.0..=1.0).
+        vignette: f32,
+        /// Random dust & white toner dropout flecks (0.0..=1.0).
+        speckle: f32,
+        /// Animated photocopy exposure, dust & roller flicker across frames (0.0..=1.0).
+        #[serde(default)]
+        flicker: f32,
+        /// Stepped frame cadence (1 = smooth, 2 = on-2s 12fps zine boil, 3 = on-3s).
+        #[serde(default = "default_step_frames")]
+        step_frames: u32,
+    },
+    /// Authentic analog NTSC composite / VHS tape signal degradation & optional curved CRT glass.
+    #[serde(rename_all = "camelCase")]
+    NtscVhs {
+        /// Horizontal YIQ I/Q chroma low-pass smear & bleed (0.0..=1.0).
+        chroma_bleed: f32,
+        /// Composite luminance ringing / overshoot on high-contrast edges (0.0..=1.0).
+        luma_ring: f32,
+        /// Animated 3.58MHz subcarrier dot crawl along color transitions (0.0..=1.0).
+        dot_crawl: f32,
+        /// Horizontal VHS line-sync jitter & tracking wobble (0.0..=1.0).
+        tape_jitter: f32,
+        /// Classic bottom-edge VHS head-switching tear & noise bar (0.0..=1.0).
+        head_switch: f32,
+        /// Analog tape dropouts & composite snow (0.0..=1.0).
+        snow: f32,
+        /// Curved CRT barrel warp, phosphor scanlines & corner vignette (0.0..=1.0).
+        crt_curve: f32,
+        /// Stepped frame cadence (1 = smooth, 2 = on-2s, 3 = on-3s).
+        #[serde(default = "default_step_frames")]
+        step_frames: u32,
+    },
+    /// Brutalist computer-vision HUD: connected-component blob tracking, bounding boxes, telemetry & constellation lines.
+    #[serde(rename_all = "camelCase")]
+    BlobTrack {
+        /// Luminance threshold for foreground blob detection (0.1..=0.95).
+        threshold: f32,
+        /// Minimum blob area ratio (0.001..=0.12).
+        min_area: f32,
+        /// Maximum tracked blobs (1..=32).
+        max_blobs: u32,
+        /// Draw corner-bracket bounding boxes & centroid crosshairs.
+        #[serde(default = "default_true")]
+        show_boxes: bool,
+        /// Draw crisp pixel-font ID / X,Y / AREA telemetry readouts.
+        #[serde(default = "default_true")]
+        show_labels: bool,
+        /// Draw k-nearest-neighbor constellation lines between blob centroids.
+        #[serde(default = "default_true")]
+        connect_lines: bool,
+        /// HUD overlay RGB color.
+        color: [u8; 3],
+        /// HUD blend opacity (0.0..=1.0).
+        opacity: f32,
+    },
+    /// Optical glass & procedural coordinate displacement (Fluted Glass, Liquid, Ripple, Kaleidoscope).
+    #[serde(rename_all = "camelCase")]
+    Displacement {
+        #[serde(default)]
+        mode: DisplacementMode,
+        /// Refraction / warp strength (0.0..=1.0).
+        strength: f32,
+        /// Feature scale / prism flute pitch / kaleidoscope sectors (4.0..=96.0).
+        scale: f32,
+        /// Orientation angle in degrees (0.0..=180.0).
+        angle: f32,
+        /// Smooth looping animation speed across timeline (0.0..=4.0).
+        speed: f32,
+        /// Chromatic prism dispersion across refracted edges (0.0..=1.0).
+        refract_chroma: f32,
+    },
+    /// False-color FLIR / Infrared / Acid Chrome / Solarize thermal mapping with optional isotherm contours.
+    #[serde(rename_all = "camelCase")]
+    Thermal {
+        #[serde(default)]
+        palette: ThermalPalette,
+        /// Temperature phase/offset shift (-1.0..=1.0).
+        shift: f32,
+        /// Thermal contrast curve (0.4..=2.5).
+        contrast: f32,
+        /// Topographic isotherm contour band strength (0.0..=1.0).
+        contours: f32,
+        /// Effect blend mix (0.0..=1.0).
+        mix: f32,
+        /// Preserve pure #000000 black voids without thermal lift.
+        #[serde(default = "default_true")]
+        preserve_black: bool,
+    },
+    /// Feature-snapped Voronoi crystal / low-poly triangulation facets with optional wireframe mesh.
+    #[serde(rename_all = "camelCase")]
+    LowPoly {
+        /// Average crystal facet size in pixels (8.0..=80.0).
+        cell_size: f32,
+        /// Vertex organic jitter (0.0..=1.0).
+        jitter: f32,
+        /// Sobel edge attraction snapping crystal seams to subject contours (0.0..=1.0).
+        edge_weight: f32,
+        /// Facet wireframe edge opacity (0.0..=1.0).
+        wireframe: f32,
+        /// Optional wireframe RGB color (None = subtle darker/lighter facet seam).
+        wire_color: Option<[u8; 3]>,
+        /// Blend mix over underlying frame (0.0..=1.0).
+        mix: f32,
+    },
+    /// Masked threshold pixel sorting along Horizontal, Vertical, Diagonal, or Radial axes.
+    #[serde(rename_all = "camelCase")]
+    PixelSort {
+        #[serde(default)]
+        axis: PixelSortAxis,
+        #[serde(default)]
+        sort_by: PixelSortKey,
+        /// Lower luminance mask gate (0.0..=0.95; pixels below stay untouched).
+        low_threshold: f32,
+        /// Upper luminance mask gate (0.05..=1.0; pixels above stay untouched).
+        high_threshold: f32,
+        /// Reverse sort direction.
+        #[serde(default)]
+        reverse: bool,
+        /// Random span break density for organic segmented streaks (0.0..=1.0).
+        span_break: f32,
+        /// Smooth animated threshold window drift speed across timeline (0.0..=4.0).
+        drift_speed: f32,
+        /// Blend mix over original pixels (0.0..=1.0).
+        mix: f32,
+    },
+    /// Multi-frame temporal Slit-Scan time-sculpting across decoded video frames (with still fallback).
+    #[serde(rename_all = "camelCase")]
+    SlitScan {
+        #[serde(default)]
+        mode: SlitScanMode,
+        /// Temporal slice depth across available video history (0.0..=1.0).
+        time_depth: f32,
+        /// Spatial wave / ring frequency (0.5..=8.0).
+        frequency: f32,
+        /// Animation phase speed across timeline (0.0..=4.0).
+        speed: f32,
+        /// Blend mix (0.0..=1.0).
+        mix: f32,
+    },
+    /// Block-matching optical-flow Datamosh advecting & smearing frozen pixels across frames.
+    #[serde(rename_all = "camelCase")]
+    Datamosh {
+        /// Motion vector advection & smear strength (0.0..=1.0).
+        amount: f32,
+        /// Macroblock search size in pixels (8..=32).
+        block_size: u32,
+        /// Persistence of moshed pixels across frames (0.0..=0.98).
+        decay: f32,
+        /// Periodic keyframe refresh interval in frames (0 = never reset).
+        refresh_interval: u32,
+        /// Extra chromatic macroblock bleed (0.0..=1.0).
+        chroma_smear: f32,
+    },
+    /// Recursive optical video Feedback Loop blending previous rendered frame with zoom, rotation & hue drift.
+    #[serde(rename_all = "camelCase")]
+    FeedbackLoop {
+        /// Feedback trail persistence (0.0..=0.96).
+        decay: f32,
+        /// Per-frame zoom factor (-0.12..=0.12; positive zooms inward).
+        zoom: f32,
+        /// Per-frame rotation in degrees (-15.0..=15.0).
+        rotation: f32,
+        /// Per-frame hue rotation drift (-1.0..=1.0).
+        hue_drift: f32,
+        #[serde(default)]
+        blend: CompositorBlend,
+    },
+}
+
+fn default_layer_mix() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectLayer {
+    pub id: String,
+    pub enabled: bool,
+    /// Universal wet/dry blend for this FX layer (0.0 = dry/bypassed, 1.0 = full wet).
+    #[serde(default = "default_layer_mix")]
+    pub mix: f32,
+    pub params: EffectParams,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TemporalPattern {
+    #[default]
+    BlueNoiseShift,
+    BayerPhaseOffset,
+    CrtScanlineRoll,
+    InterlacedFlicker,
+    AnalogFilmGrain,
+    SimplexDrift,
+    WaveInterference,
+    CheckerStrobe,
+    SeededJitter,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemporalConfig {
+    pub enabled: bool,
+    pub pattern: TemporalPattern,
+    /// Modulation strength (0.0..=1.0).
+    pub amount: f32,
+    /// Animation speed multiplier (0.1..=4.0).
+    pub speed: f32,
+    pub seed: u32,
+}
+
+impl Default for TemporalConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            pattern: TemporalPattern::BlueNoiseShift,
+            amount: 0.25,
+            speed: 1.0,
+            seed: 42,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimatableParam {
+    Brightness,
+    Contrast,
+    Threshold,
+    Scale,
+    Depth,
+    GlitchAmount,
+    Angle,
+    CharOffset,
+    DrawProgress,
+    CompositorOpacity,
+    FxMix,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Easing {
+    Linear,
+    EaseIn,
+    EaseOut,
+    #[default]
+    EaseInOut,
+    Step,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Keyframe {
+    pub frame: u32,
+    pub value: f32,
+    #[serde(default)]
+    pub easing: Easing,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyframeTrack {
+    pub param: AnimatableParam,
+    /// When `param == AnimatableParam::FxMix`, targets the matching `EffectLayer.id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_fx_id: Option<String>,
+    pub keyframes: Vec<Keyframe>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LfoWaveform {
+    #[default]
+    Sine,
+    Triangle,
+    Saw,
+    Square,
+    RandomStep,
+    Perlin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LfoSync {
+    #[default]
+    LoopCycles,
+    FreeHz,
+    Quarter,
+    Half,
+    Bar1,
+    Bar2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioBand {
+    #[default]
+    Bass,
+    Mid,
+    Treble,
+    Rms,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ModulatorSource {
+    #[serde(rename_all = "camelCase")]
+    Lfo {
+        #[serde(default)]
+        waveform: LfoWaveform,
+        #[serde(default)]
+        sync: LfoSync,
+        /// Cycles per loop (LoopCycles) or Hz (FreeHz).
+        rate: f32,
+        /// Tempo in BPM for musical sync divisions (40..=240).
+        bpm: f32,
+        /// Phase offset in normalized cycles (0.0..=1.0).
+        phase: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    Audio {
+        #[serde(default)]
+        band: AudioBand,
+        /// Input envelope gain multiplier (0.2..=4.0).
+        gain: f32,
+        /// Temporal smoothing factor (0.0..=0.92).
+        smooth: f32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectModParam {
+    #[default]
+    Primary,
+    Secondary,
+    Scale,
+    Angle,
+    Speed,
+    Mix,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ModulatorTarget {
+    #[serde(rename_all = "camelCase")]
+    Param { param: AnimatableParam },
+    #[serde(rename_all = "camelCase")]
+    EffectParam {
+        layer_index: usize,
+        #[serde(default)]
+        param: EffectModParam,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Modulator {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub source: ModulatorSource,
+    pub target: ModulatorTarget,
+    /// Modulation depth (-1.0..=1.0).
+    pub depth: f32,
+    /// Center offset bias (-0.5..=0.5).
+    #[serde(default)]
+    pub bias: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioFrameEnvelope {
+    pub bass: f32,
+    pub mid: f32,
+    pub treble: f32,
+    pub rms: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopMode {
+    #[default]
+    Normal,
+    SeamlessCrossfade,
+    PingPong,
+}
+
+fn default_loop_blend_frames() -> u32 {
+    16
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineConfig {
+    pub fps: f32,
+    pub total_frames: u32,
+    pub trim_start: u32,
+    pub trim_end: u32,
+    #[serde(default)]
+    pub tracks: Vec<KeyframeTrack>,
+    #[serde(default)]
+    pub modulators: Vec<Modulator>,
+    #[serde(default)]
+    pub loop_mode: LoopMode,
+    #[serde(default = "default_loop_blend_frames")]
+    pub loop_blend_frames: u32,
+}
+
+impl Default for TimelineConfig {
+    fn default() -> Self {
+        Self {
+            fps: 24.0,
+            total_frames: 48,
+            trim_start: 0,
+            trim_end: 47,
+            tracks: Vec::new(),
+            modulators: Vec::new(),
+            loop_mode: LoopMode::Normal,
+            loop_blend_frames: default_loop_blend_frames(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderMode {
+    #[default]
+    Dither,
+    Ascii,
+    ShapeShifter,
+    Risograph,
+    Plotter,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NeoGlowConfig {
+    pub enabled: bool,
+    /// Sweep direction in degrees (0..=360).
+    pub direction: f32,
+    /// Highlight band width (0.05..=0.8).
+    pub length: f32,
+    /// Peak brightness boost (0.0..=2.5).
+    pub brightness: f32,
+    /// Visibility of unlit characters (0.0..=1.0).
+    pub base_visibility: f32,
+    /// Sweep speed multiplier.
+    pub speed: f32,
+    /// Optional custom glow color (None = palette highlight).
+    pub color: Option<[u8; 3]>,
+}
+
+impl Default for NeoGlowConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            direction: 90.0,
+            length: 0.25,
+            brightness: 1.5,
+            base_visibility: 0.35,
+            speed: 1.0,
+            color: Some([120, 255, 130]),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsciiConfig {
+    pub charset_id: String,
+    /// Optional custom character injection string (overrides charset when non-empty).
+    pub custom_chars: String,
+    /// Glyph cell size in pixels (6..=32).
+    pub cell_size: u32,
+    /// Character ramp depth (2..=32).
+    pub depth: u32,
+    /// Luminance-to-glyph shift (-1.0..=1.0, animatable).
+    pub char_offset: f32,
+    /// None = palette-mapped characters; Some(rgb) = single-color characters.
+    pub single_color: Option<[u8; 3]>,
+    /// None = transparent background; Some(rgb) = solid background color.
+    pub bg_color: Option<[u8; 3]>,
+    #[serde(default)]
+    pub neo_glow: NeoGlowConfig,
+}
+
+impl Default for AsciiConfig {
+    fn default() -> Self {
+        Self {
+            charset_id: "classic_standard".into(),
+            custom_chars: String::new(),
+            cell_size: 10,
+            depth: 10,
+            char_offset: 0.0,
+            single_color: None,
+            bg_color: Some([10, 11, 14]),
+            neo_glow: NeoGlowConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuiltinShape {
+    #[default]
+    Dot,
+    Ring,
+    Square,
+    HollowSquare,
+    Diamond,
+    TriangleUp,
+    TriangleDown,
+    Cross,
+    Plus,
+    Star4,
+    Star5,
+    Hexagon,
+    Slash,
+    Backslash,
+    Heart,
+    Skull,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeDistribution {
+    #[default]
+    Grid,
+    Hex,
+    Jittered,
+    Wave,
+    Twist,
+    Radial,
+    Polar,
+    PerlinFlow,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomShape {
+    pub id: String,
+    pub name: String,
+    pub size: u32,
+    /// Row-major `size * size` grayscale mask (`0..=255`).
+    pub mask: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapeBand {
+    pub id: String,
+    pub min_lum: f32,
+    pub max_lum: f32,
+    pub shape: BuiltinShape,
+    /// Optional ID referencing `ShapeShifterConfig.custom_shapes`.
+    pub custom_shape_id: Option<String>,
+    /// Per-band shape scale (0.15..=2.0).
+    pub size: f32,
+    /// Per-band orientation in degrees (0..=360).
+    pub rotation: f32,
+    /// Visual & coverage weighting (0.2..=2.0).
+    pub weight: f32,
+    /// Optional explicit color override (None = sample from active palette).
+    pub color: Option<[u8; 3]>,
+}
+
+fn default_warp_amount() -> f32 {
+    0.35
+}
+fn default_warp_frequency() -> f32 {
+    2.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapeShifterConfig {
+    pub cell_size: u32,
+    pub distribution: ShapeDistribution,
+    pub jitter: f32,
+    pub bg_color: Option<[u8; 3]>,
+    pub bands: Vec<ShapeBand>,
+    #[serde(default)]
+    pub custom_shapes: Vec<CustomShape>,
+    /// Coordinate warp amplitude for Wave / Twist / Radial / Polar / PerlinFlow grids (0.0..=1.0).
+    #[serde(default = "default_warp_amount")]
+    pub warp_amount: f32,
+    /// Coordinate warp spatial frequency (0.2..=8.0).
+    #[serde(default = "default_warp_frequency")]
+    pub warp_frequency: f32,
+    /// Continuous luminance-to-scale interpolation for smooth Vectoraster halftone sizing.
+    #[serde(default)]
+    pub luma_scale: bool,
+    /// Rotate each shape along the local Sobel image contour tangent.
+    #[serde(default)]
+    pub edge_rotate: bool,
+}
+
+impl Default for ShapeShifterConfig {
+    fn default() -> Self {
+        Self {
+            cell_size: 12,
+            distribution: ShapeDistribution::Grid,
+            jitter: 0.35,
+            bg_color: Some([10, 11, 14]),
+            warp_amount: default_warp_amount(),
+            warp_frequency: default_warp_frequency(),
+            luma_scale: false,
+            edge_rotate: false,
+            bands: vec![
+                ShapeBand {
+                    id: "band_1".into(),
+                    min_lum: 0.0,
+                    max_lum: 0.22,
+                    shape: BuiltinShape::Dot,
+                    custom_shape_id: None,
+                    size: 0.35,
+                    rotation: 0.0,
+                    weight: 1.0,
+                    color: None,
+                },
+                ShapeBand {
+                    id: "band_2".into(),
+                    min_lum: 0.22,
+                    max_lum: 0.45,
+                    shape: BuiltinShape::Cross,
+                    custom_shape_id: None,
+                    size: 0.72,
+                    rotation: 0.0,
+                    weight: 1.0,
+                    color: None,
+                },
+                ShapeBand {
+                    id: "band_3".into(),
+                    min_lum: 0.45,
+                    max_lum: 0.68,
+                    shape: BuiltinShape::Diamond,
+                    custom_shape_id: None,
+                    size: 0.85,
+                    rotation: 0.0,
+                    weight: 1.0,
+                    color: None,
+                },
+                ShapeBand {
+                    id: "band_4".into(),
+                    min_lum: 0.68,
+                    max_lum: 0.86,
+                    shape: BuiltinShape::Star4,
+                    custom_shape_id: None,
+                    size: 0.95,
+                    rotation: 0.0,
+                    weight: 1.0,
+                    color: None,
+                },
+                ShapeBand {
+                    id: "band_5".into(),
+                    min_lum: 0.86,
+                    max_lum: 1.0,
+                    shape: BuiltinShape::Square,
+                    custom_shape_id: None,
+                    size: 1.0,
+                    rotation: 0.0,
+                    weight: 1.0,
+                    color: None,
+                },
+            ],
+            custom_shapes: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RisoPaperStock {
+    #[default]
+    WarmCream,
+    Newsprint,
+    PureWhite,
+    Kraft,
+    Obsidian,
+    Custom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RisoScreenMode {
+    #[default]
+    StochasticGrain,
+    HalftoneDot,
+    HalftoneLine,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RisoSeparationMode {
+    #[default]
+    AutoSpot,
+    LuminanceBands,
+    ChannelRgb,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RisoDrum {
+    pub id: String,
+    pub ink_id: String,
+    pub name: String,
+    pub color: [u8; 3],
+    pub enabled: bool,
+    /// Ink coverage gain (0.0..=1.5).
+    pub density: f32,
+    /// Screen angle in degrees (0.0..=180.0).
+    pub angle: f32,
+    /// Physical drum misregistration X offset in pixels (-24.0..=24.0).
+    pub offset_x: f32,
+    /// Physical drum misregistration Y offset in pixels (-24.0..=24.0).
+    pub offset_y: f32,
+    #[serde(default)]
+    pub screen: RisoScreenMode,
+    /// Optional explicit index into the active palette ramp when `sync_palette` is enabled.
+    /// `None` lets the engine automatically pick a distinct paper-contrasting swatch.
+    #[serde(default)]
+    pub palette_slot: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RisoConfig {
+    #[serde(default)]
+    pub paper_stock: RisoPaperStock,
+    #[serde(default)]
+    pub custom_paper: Option<[u8; 3]>,
+    /// Physical uncoated paper fiber texture intensity (0.0..=1.0).
+    pub paper_grain: f32,
+    /// Halftone screen cell / grain coarseness (2.0..=24.0).
+    pub cell_size: f32,
+    /// Multiply overprint translucency (0.0 = opaque knockout, 1.0 = full soy-ink multiply).
+    pub overprint: f32,
+    #[serde(default)]
+    pub separation: RisoSeparationMode,
+    /// Animated per-frame sheet-feed drum misregistration jitter in pixels (0.0..=12.0).
+    #[serde(default)]
+    pub misreg_drift: f32,
+    /// Stepped frame cadence for print boil & drum drift (1 = smooth, 2 = on-2s, 3 = on-3s).
+    #[serde(default = "default_step_frames")]
+    pub step_frames: u32,
+    /// When true, drum ink colors automatically sync from the active Palette Bank colors.
+    /// Defaults to `false` when deserializing legacy project files so saved spot inks stay exact.
+    #[serde(default)]
+    pub sync_palette: bool,
+    pub drums: Vec<RisoDrum>,
+}
+
+impl Default for RisoConfig {
+    fn default() -> Self {
+        Self {
+            paper_stock: RisoPaperStock::WarmCream,
+            custom_paper: None,
+            paper_grain: 0.35,
+            cell_size: 5.0,
+            overprint: 0.88,
+            separation: RisoSeparationMode::AutoSpot,
+            misreg_drift: 0.0,
+            step_frames: 2,
+            sync_palette: true,
+            drums: vec![
+                RisoDrum {
+                    id: "drum_1".into(),
+                    ink_id: "fluorescent_pink".into(),
+                    name: "Fluorescent Pink".into(),
+                    color: [255, 72, 176],
+                    enabled: true,
+                    density: 1.05,
+                    angle: 15.0,
+                    offset_x: 1.5,
+                    offset_y: -1.0,
+                    screen: RisoScreenMode::StochasticGrain,
+                    palette_slot: None,
+                },
+                RisoDrum {
+                    id: "drum_2".into(),
+                    ink_id: "federal_blue".into(),
+                    name: "Federal Blue".into(),
+                    color: [61, 85, 136],
+                    enabled: true,
+                    density: 1.05,
+                    angle: 75.0,
+                    offset_x: -1.5,
+                    offset_y: 1.0,
+                    screen: RisoScreenMode::StochasticGrain,
+                    palette_slot: None,
+                },
+                RisoDrum {
+                    id: "drum_3".into(),
+                    ink_id: "sunflower".into(),
+                    name: "Sunflower".into(),
+                    color: [255, 181, 17],
+                    enabled: true,
+                    density: 0.95,
+                    angle: 45.0,
+                    offset_x: 0.5,
+                    offset_y: 1.5,
+                    screen: RisoScreenMode::StochasticGrain,
+                    palette_slot: None,
+                },
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompositorBlend {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Difference,
+    Exclusion,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompositorMask {
+    #[default]
+    None,
+    Highlights,
+    Shadows,
+    Edges,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompositorConfig {
+    #[serde(default)]
+    pub blend: CompositorBlend,
+    /// Effect output opacity blended over source (0.0..=1.0; default 1.0).
+    pub opacity: f32,
+    #[serde(default)]
+    pub mask: CompositorMask,
+    /// Threshold for Highlights / Shadows / Edges mask (0.0..=1.0).
+    pub mask_threshold: f32,
+    /// Smooth transition feather around threshold (0.02..=0.6).
+    pub mask_softness: f32,
+    #[serde(default)]
+    pub invert_mask: bool,
+}
+
+impl Default for CompositorConfig {
+    fn default() -> Self {
+        Self {
+            blend: CompositorBlend::Normal,
+            opacity: 1.0,
+            mask: CompositorMask::None,
+            mask_threshold: 0.45,
+            mask_softness: 0.18,
+            invert_mask: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlotterAlgorithm {
+    #[default]
+    LineRaster,
+    FlowField,
+    VoronoiStipple,
+    SquiggleSpiral,
+}
+
+fn default_draw_progress() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlotterConfig {
+    #[serde(default)]
+    pub algorithm: PlotterAlgorithm,
+    /// Line spacing, stipple pitch, or spiral turn pitch in pixels (3.0..=32.0).
+    pub spacing: f32,
+    /// Minimum pen stroke width in pixels (0.2..=4.0).
+    pub min_stroke: f32,
+    /// Maximum pen stroke width in pixels (0.5..=12.0).
+    pub max_stroke: f32,
+    /// Raster line orientation angle in degrees (0.0..=180.0).
+    pub angle: f32,
+    /// Wave modulation / streamline curl / squiggle amplitude (0.0..=1.0).
+    pub curvature: f32,
+    /// Lloyd relaxation passes (Stipple) or streamline length factor (FlowField) (1..=12).
+    pub iterations: u32,
+    /// Tone cutoff floor below which no pen marks are emitted (0.0..=0.9).
+    pub threshold: f32,
+    /// false = darkness drives ink (classic paper); true = brightness drives ink (neon/gold on black).
+    #[serde(default)]
+    pub invert_tone: bool,
+    /// Sample color per stroke/dot from source image instead of monochrome ink color.
+    #[serde(default)]
+    pub use_source_color: bool,
+    /// Primary pen ink RGB color.
+    pub ink_color: [u8; 3],
+    /// Paper / canvas background RGB (None = transparent).
+    pub bg_color: Option<[u8; 3]>,
+    /// Progressive pen-plotter draw-on reveal (0.0..=1.0; animatable).
+    #[serde(default = "default_draw_progress")]
+    pub draw_progress: f32,
+}
+
+impl Default for PlotterConfig {
+    fn default() -> Self {
+        Self {
+            algorithm: PlotterAlgorithm::LineRaster,
+            spacing: 7.0,
+            min_stroke: 0.6,
+            max_stroke: 3.4,
+            angle: 0.0,
+            curvature: 0.45,
+            iterations: 4,
+            threshold: 0.08,
+            invert_tone: false,
+            use_source_color: false,
+            ink_color: [22, 22, 26],
+            bg_color: Some([246, 242, 232]),
+            draw_progress: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GeneratorKind {
+    #[default]
+    KineticType,
+    MeshGradient,
+    SimplexNoise,
+    OpticalMoire,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KineticTypeLayout {
+    #[default]
+    Wave,
+    Ribbon,
+    RepeatGrid,
+    SwissPoster,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratorConfig {
+    /// When true, replaces the input media with the live procedural/kinetic-type canvas.
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub kind: GeneratorKind,
+    #[serde(default)]
+    pub layout: KineticTypeLayout,
+    /// Primary headline text for Kinetic Type mode.
+    pub text: String,
+    /// Optional secondary line / poster caption.
+    #[serde(default)]
+    pub subtext: String,
+    /// Feature scale / type size multiplier (0.25..=3.0).
+    pub scale: f32,
+    /// Animation speed cycles per loop (0.0..=4.0).
+    pub speed: f32,
+    /// Distortion / warp / complexity intensity (0.0..=1.0).
+    pub distortion: f32,
+    /// Rotation / gradient / wave angle in degrees (0.0..=360.0).
+    pub angle: f32,
+    /// Primary foreground / highlight RGB color.
+    pub color_a: [u8; 3],
+    /// Secondary accent RGB color.
+    pub color_b: [u8; 3],
+    /// Canvas background RGB color.
+    pub bg_color: [u8; 3],
+    pub seed: u32,
+}
+
+impl Default for GeneratorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            kind: GeneratorKind::KineticType,
+            layout: KineticTypeLayout::Wave,
+            text: "CHROMOTH".into(),
+            subtext: "SIGNAL LAB 04".into(),
+            scale: 1.0,
+            speed: 1.0,
+            distortion: 0.45,
+            angle: 12.0,
+            color_a: [244, 244, 240],
+            color_b: [208, 255, 68],
+            bg_color: [0, 0, 0],
+            seed: 42,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineConfig {
+    pub version: u32,
+    #[serde(default)]
+    pub mode: RenderMode,
+    pub pre_adjust: PreAdjustConfig,
+    pub algorithm: AlgorithmConfig,
+    pub color: ColorConfig,
+    #[serde(default)]
+    pub effect_stack: Vec<EffectLayer>,
+    #[serde(default)]
+    pub temporal: TemporalConfig,
+    #[serde(default)]
+    pub timeline: TimelineConfig,
+    #[serde(default)]
+    pub ascii: AsciiConfig,
+    #[serde(default)]
+    pub shape_shifter: ShapeShifterConfig,
+    #[serde(default)]
+    pub riso: RisoConfig,
+    #[serde(default)]
+    pub plotter: PlotterConfig,
+    #[serde(default)]
+    pub generator: GeneratorConfig,
+    #[serde(default)]
+    pub compositor: CompositorConfig,
+}
+
+impl Default for PipelineConfig {
+    fn default() -> Self {
+        Self {
+            version: 2,
+            mode: RenderMode::Dither,
+            pre_adjust: PreAdjustConfig::default(),
+            algorithm: AlgorithmConfig::default(),
+            color: ColorConfig::default(),
+            effect_stack: Vec::new(),
+            temporal: TemporalConfig::default(),
+            timeline: TimelineConfig::default(),
+            ascii: AsciiConfig::default(),
+            shape_shifter: ShapeShifterConfig::default(),
+            riso: RisoConfig::default(),
+            plotter: PlotterConfig::default(),
+            generator: GeneratorConfig::default(),
+            compositor: CompositorConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Palette {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub colors: Vec<[u8; 3]>,
+    #[serde(default)]
+    pub builtin: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaletteExtractionMethod {
+    OklabKMeans,
+    MedianCut,
+    RetroContrast,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaletteFileFormat {
+    Json,
+    Hex,
+    Gpl,
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderOutput {
+    pub frame: ImageFrame,
+    pub grid_width: u32,
+    pub grid_height: u32,
+    pub render_ms: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "format", rename_all = "snake_case")]
+pub enum ExportFormat {
+    Png,
+    Jpg { quality: u8 },
+    Webp,
+}
