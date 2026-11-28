@@ -1,6 +1,8 @@
 use rayon::prelude::*;
 
-use crate::adjust::{downscale_virtual_grid, resize_frame_if_needed};
+use crate::adjust::{
+    canonical_grid_dim, downscale_virtual_grid, downscale_virtual_grid_to, resize_frame_if_needed,
+};
 use crate::palette::{luminance, PaletteSampler};
 use crate::palette_io::slugify_id;
 use crate::temporal::apply_temporal_variation;
@@ -92,9 +94,33 @@ pub fn render_shape_shifter_frame(
     sampler: &PaletteSampler,
     frame_index: u32,
 ) -> (Vec<u8>, u32, u32) {
+    render_shape_shifter_frame_scaled(adjusted, width, height, cfg, sampler, frame_index, 1.0)
+}
+
+/// Resolution-independent Shape Shifter renderer scaled by `spatial_scale`.
+pub fn render_shape_shifter_frame_scaled(
+    adjusted: &[[f32; 4]],
+    width: u32,
+    height: u32,
+    cfg: &PipelineConfig,
+    sampler: &PaletteSampler,
+    frame_index: u32,
+    spatial_scale: f32,
+) -> (Vec<u8>, u32, u32) {
     let ss = &cfg.shape_shifter;
+    let s = spatial_scale.max(0.05);
     let cell = ss.cell_size.clamp(4, 48);
-    let (mut grid, cols, rows) = downscale_virtual_grid(adjusted, width, height, cell);
+    let exact_int = (s - 1.0).abs() <= 1e-4;
+    let (mut grid, cols, rows, cell_f) = if exact_int {
+        let (g, c, r) = downscale_virtual_grid(adjusted, width, height, cell);
+        (g, c, r, cell as f32)
+    } else {
+        let eff_cell = (cell as f32 * s).max(2.0);
+        let target_cols = canonical_grid_dim(width, eff_cell);
+        let target_rows = canonical_grid_dim(height, eff_cell);
+        let (g, c, r) = downscale_virtual_grid_to(adjusted, width, height, target_cols, target_rows);
+        (g, c, r, eff_cell)
+    };
 
     apply_temporal_variation(
         &mut grid,
@@ -109,7 +135,6 @@ pub fn render_shape_shifter_frame(
     let h = height as usize;
     let cols_u = cols as usize;
     let rows_u = rows as usize;
-    let cell_f = cell as f32;
     let bg = ss.bg_color;
     let bands = &ss.bands;
     let custom_shapes = &ss.custom_shapes;

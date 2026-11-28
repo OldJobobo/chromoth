@@ -8,19 +8,20 @@ use image::metadata::Orientation;
 use image::{ColorType, DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader};
 
 use crate::adjust::{
-    apply_pre_adjust, downscale_virtual_grid, resize_frame_if_needed, upscale_nearest,
+    apply_pre_adjust, canonical_grid_dim, compute_spatial_scale, downscale_virtual_grid,
+    downscale_virtual_grid_to, resize_frame_if_needed, upscale_nearest, upscale_nearest_to,
 };
 use crate::algorithms::dispatch_algorithm;
-use crate::ascii::render_ascii_frame;
+use crate::ascii::render_ascii_frame_scaled;
 use crate::effects::{
-    apply_compositor, apply_effect_stack_with_context, VideoFrameContext,
+    apply_compositor_with_scale, apply_effect_stack_with_scale, VideoFrameContext,
 };
 use crate::generators::render_generator_frame;
 use crate::modulators::apply_modulators_to_config;
 use crate::palette::PaletteSampler;
-use crate::plotter::render_plotter_frame;
-use crate::risograph::render_risograph_frame;
-use crate::shape_shifter::render_shape_shifter_frame;
+use crate::plotter::render_plotter_frame_scaled;
+use crate::risograph::render_risograph_frame_scaled;
+use crate::shape_shifter::render_shape_shifter_frame_scaled;
 use crate::temporal::{apply_temporal_variation, evaluate_config_at_frame};
 use crate::types::{
     DitherError, EffectParams, ExportFormat, ImageFrame, Palette, PipelineConfig, RenderMode,
@@ -123,14 +124,32 @@ pub fn render_frame_with_context(
         working
     };
 
+    let spatial_scale =
+        compute_spatial_scale(source.width, source.height, working.width, working.height);
     let adjusted = apply_pre_adjust(&working, &effective.pre_adjust);
     let sampler = PaletteSampler::from_config_with_palettes(&effective.color, extra_palettes)?;
 
     let (final_rgba, grid_w, grid_h) = match effective.mode {
         RenderMode::Dither => {
             let scale = effective.algorithm.scale.clamp(1, 32);
-            let (mut grid_pixels, gw, gh) =
-                downscale_virtual_grid(&adjusted, working.width, working.height, scale);
+            let (mut grid_pixels, gw, gh, exact_int_scale) =
+                if (spatial_scale - 1.0).abs() <= 1e-4 {
+                    let (g, gw, gh) =
+                        downscale_virtual_grid(&adjusted, working.width, working.height, scale);
+                    (g, gw, gh, true)
+                } else {
+                    let eff_scale = (scale as f32 * spatial_scale).max(1.0);
+                    let target_w = canonical_grid_dim(working.width, eff_scale);
+                    let target_h = canonical_grid_dim(working.height, eff_scale);
+                    let (g, gw, gh) = downscale_virtual_grid_to(
+                        &adjusted,
+                        working.width,
+                        working.height,
+                        target_w,
+                        target_h,
+                    );
+                    (g, gw, gh, false)
+                };
 
             apply_temporal_variation(
                 &mut grid_pixels,
@@ -144,46 +163,54 @@ pub fn render_frame_with_context(
             let dithered_grid =
                 dispatch_algorithm(&grid_pixels, gw, gh, &effective.algorithm, &sampler);
 
-            let upscaled = upscale_nearest(
-                &dithered_grid,
-                gw,
-                gh,
-                working.width,
-                working.height,
-                scale,
-            );
+            let upscaled = if exact_int_scale {
+                upscale_nearest(
+                    &dithered_grid,
+                    gw,
+                    gh,
+                    working.width,
+                    working.height,
+                    scale,
+                )
+            } else {
+                upscale_nearest_to(&dithered_grid, gw, gh, working.width, working.height)
+            };
             (upscaled, gw, gh)
         }
-        RenderMode::Ascii => render_ascii_frame(
+        RenderMode::Ascii => render_ascii_frame_scaled(
             &adjusted,
             working.width,
             working.height,
             &effective,
             &sampler,
             frame_index,
+            spatial_scale,
         ),
-        RenderMode::ShapeShifter => render_shape_shifter_frame(
+        RenderMode::ShapeShifter => render_shape_shifter_frame_scaled(
             &adjusted,
             working.width,
             working.height,
             &effective,
             &sampler,
             frame_index,
+            spatial_scale,
         ),
-        RenderMode::Risograph => render_risograph_frame(
+        RenderMode::Risograph => render_risograph_frame_scaled(
             &adjusted,
             working.width,
             working.height,
             &effective,
             &sampler,
             frame_index,
+            spatial_scale,
         ),
-        RenderMode::Plotter => render_plotter_frame(
+        RenderMode::Plotter => render_plotter_frame_scaled(
             &adjusted,
             working.width,
             working.height,
             &effective,
             frame_index,
+            spatial_scale,
         ),
     };
 
@@ -195,15 +222,16 @@ pub fn render_frame_with_context(
         RenderMode::Risograph => 1,
         RenderMode::Plotter => 1,
     };
-    apply_effect_stack_with_context(
+    apply_effect_stack_with_scale(
         &mut frame,
         &effective.effect_stack,
         frame_index,
         effective.timeline.total_frames,
         effect_grid_scale,
+        spatial_scale,
         video_ctx,
     );
-    apply_compositor(&mut frame, &working, &effective.compositor);
+    apply_compositor_with_scale(&mut frame, &working, &effective.compositor, spatial_scale);
     let render_ms = start.elapsed().as_secs_f64() * 1000.0;
 
     Ok(RenderOutput {

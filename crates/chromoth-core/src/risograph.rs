@@ -230,11 +230,15 @@ fn screen_ink_deposit(
     drum: &RisoDrum,
     drum_idx: u32,
     frame_seed: u32,
+    spatial_scale: f32,
 ) -> f32 {
     if cov <= 0.008 {
         return 0.0;
     }
-    let cs = cell_size.clamp(2.0, 24.0);
+    let s = spatial_scale.max(0.05);
+    let cs = (cell_size.clamp(2.0, 24.0) * s).clamp(1.0, 256.0);
+    let nx = x / s;
+    let ny = y / s;
     let rad = drum.angle.to_radians();
     let (sin_a, cos_a) = rad.sin_cos();
     let rx = x * cos_a - y * sin_a;
@@ -243,10 +247,11 @@ fn screen_ink_deposit(
 
     match drum.screen {
         RisoScreenMode::StochasticGrain => {
-            // Blue-noise + subtle coarse soy-ink clumping
-            let fine = ign_noise(x, y, seed);
-            let coarse_x = (x / (cs * 0.38)).floor() as u32;
-            let coarse_y = (y / (cs * 0.38)).floor() as u32;
+            // Blue-noise + subtle coarse soy-ink clumping in canonical resolution space
+            let fine = ign_noise(nx.floor(), ny.floor(), seed);
+            let coarse_cs = cell_size.clamp(2.0, 24.0) * 0.38;
+            let coarse_x = (nx / coarse_cs).floor() as u32;
+            let coarse_y = (ny / coarse_cs).floor() as u32;
             let clump = hash_u32(
                 coarse_x
                     .wrapping_mul(374761393)
@@ -256,7 +261,7 @@ fn screen_ink_deposit(
             let threshold = fine * 0.72 + clump * 0.28;
             if cov > threshold {
                 // Slight organic ink-transfer variance characteristic of soy Riso ink
-                let transfer = 0.86 + 0.14 * ign_noise(x * 0.5, y * 0.5, seed + 71);
+                let transfer = 0.86 + 0.14 * ign_noise(nx * 0.5, ny * 0.5, seed + 71);
                 transfer
             } else {
                 0.0
@@ -267,11 +272,11 @@ fn screen_ink_deposit(
             let uy = (ry / cs).rem_euclid(1.0) - 0.5;
             let dist = (ux * ux + uy * uy).sqrt();
             // Subtle micro-grain around dot rim so dots feel inked rather than clinical
-            let rim_noise = (ign_noise(x, y, seed) - 0.5) * 0.07;
+            let rim_noise = (ign_noise(nx, ny, seed) - 0.5) * 0.07;
             let radius = cov.sqrt() * 0.68 + rim_noise;
             if dist <= radius {
                 let edge = ((radius - dist) * cs * 0.65).clamp(0.25, 1.0);
-                edge * (0.88 + 0.12 * ign_noise(rx, ry, seed + 31))
+                edge * (0.88 + 0.12 * ign_noise(rx / s, ry / s, seed + 31))
             } else {
                 0.0
             }
@@ -279,11 +284,11 @@ fn screen_ink_deposit(
         RisoScreenMode::HalftoneLine => {
             let u = (ry / cs).rem_euclid(1.0) - 0.5;
             let dist = u.abs();
-            let rim_noise = (ign_noise(x, y, seed) - 0.5) * 0.06;
+            let rim_noise = (ign_noise(nx, ny, seed) - 0.5) * 0.06;
             let half_w = cov * 0.48 + rim_noise;
             if dist <= half_w {
                 let edge = ((half_w - dist) * cs * 0.7).clamp(0.25, 1.0);
-                edge * (0.88 + 0.12 * ign_noise(rx, ry, seed + 53))
+                edge * (0.88 + 0.12 * ign_noise(rx / s, ry / s, seed + 53))
             } else {
                 0.0
             }
@@ -476,8 +481,10 @@ fn compute_riso_drum_offsets(
     cfg: &PipelineConfig,
     active_drums: &[&RisoDrum],
     frame_index: u32,
+    spatial_scale: f32,
 ) -> Vec<(f32, f32)> {
-    let drift = cfg.riso.misreg_drift.clamp(0.0, 12.0);
+    let s = spatial_scale.max(0.05);
+    let drift = cfg.riso.misreg_drift.clamp(0.0, 12.0) * s;
     let step_cadence = cfg.riso.step_frames.clamp(1, 4);
     let loop_frames = cfg.timeline.total_frames.max(1);
     let wrapped = frame_index % loop_frames;
@@ -488,13 +495,15 @@ fn compute_riso_drum_offsets(
         .iter()
         .enumerate()
         .map(|(di, drum)| {
+            let ox = drum.offset_x * s;
+            let oy = drum.offset_y * s;
             if drift <= 1e-4 {
-                (drum.offset_x, drum.offset_y)
+                (ox, oy)
             } else {
                 let angle_off = di as f32 * 2.0943951; // 120 deg phase spread per drum
                 let jx = (phase + angle_off).sin() * drift;
                 let jy = (phase + angle_off + 1.5707963).sin() * drift * 0.72;
-                (drum.offset_x + jx, drum.offset_y + jy)
+                (ox + jx, oy + jy)
             }
         })
         .collect()
@@ -509,7 +518,21 @@ pub fn render_risograph_frame(
     sampler: &PaletteSampler,
     frame_index: u32,
 ) -> (Vec<u8>, u32, u32) {
+    render_risograph_frame_scaled(adjusted, width, height, cfg, sampler, frame_index, 1.0)
+}
+
+/// Resolution-independent multi-drum Risograph renderer scaled by `spatial_scale`.
+pub fn render_risograph_frame_scaled(
+    adjusted: &[[f32; 4]],
+    width: u32,
+    height: u32,
+    cfg: &PipelineConfig,
+    sampler: &PaletteSampler,
+    frame_index: u32,
+    spatial_scale: f32,
+) -> (Vec<u8>, u32, u32) {
     let riso = &cfg.riso;
+    let s = spatial_scale.max(0.05);
     let w = width as usize;
     let h = height as usize;
     let paper = paper_stock_rgb(riso.paper_stock, riso.custom_paper);
@@ -520,7 +543,7 @@ pub fn render_risograph_frame(
     let paper_grain = riso.paper_grain.clamp(0.0, 1.0);
     let cell_size = riso.cell_size.clamp(2.0, 24.0);
     let frame_seed = compute_riso_frame_seed(cfg, frame_index);
-    let drum_offsets = compute_riso_drum_offsets(cfg, &active_drums, frame_index);
+    let drum_offsets = compute_riso_drum_offsets(cfg, &active_drums, frame_index, s);
 
     let mut out = vec![0u8; w * h * 4];
 
@@ -528,8 +551,10 @@ pub fn render_risograph_frame(
         .enumerate()
         .for_each(|(y, row)| {
             let yf = y as f32;
+            let ny = yf / s;
             for x in 0..w {
                 let xf = x as f32;
+                let nx = xf / s;
                 let base_alpha = adjusted[y * w + x][3];
                 if cfg.color.preserve_alpha && base_alpha < 0.02 {
                     let i = x * 4;
@@ -549,13 +574,13 @@ pub fn render_risograph_frame(
                         0
                     };
                     let n1 = hash_u32(
-                        (x as u32)
+                        (nx.floor() as u32)
                             .wrapping_mul(374761393)
-                            .wrapping_add((y as u32).wrapping_mul(668265263))
+                            .wrapping_add((ny.floor() as u32).wrapping_mul(668265263))
                             .wrapping_add(sheet_salt),
                     ) - 0.5;
-                    let weave = ((xf * 0.25 + (yf * 0.08).sin() * 1.5).sin()
-                        + (yf * 0.28 + (xf * 0.07).cos() * 1.5).cos())
+                    let weave = ((nx * 0.25 + (ny * 0.08).sin() * 1.5).sin()
+                        + (ny * 0.28 + (nx * 0.07).cos() * 1.5).cos())
                         * 0.5;
                     (n1 * 0.085 + weave * 0.025) * paper_grain * paper_lum
                 } else {
@@ -589,6 +614,7 @@ pub fn render_risograph_frame(
                         drum,
                         di as u32,
                         frame_seed,
+                        s,
                     );
 
                     if deposit > 1e-4 {
@@ -648,7 +674,32 @@ pub fn extract_riso_plate_masks(
     frame_index: u32,
     stride: u32,
 ) -> (Vec<RisoPlateMask>, usize, usize) {
+    extract_riso_plate_masks_scaled(
+        adjusted,
+        width,
+        height,
+        cfg,
+        palette_colors,
+        frame_index,
+        stride,
+        1.0,
+    )
+}
+
+/// Resolution-independent per-drum binary ink mask extraction matching `render_risograph_frame_scaled`.
+#[allow(clippy::too_many_arguments)]
+pub fn extract_riso_plate_masks_scaled(
+    adjusted: &[[f32; 4]],
+    width: u32,
+    height: u32,
+    cfg: &PipelineConfig,
+    palette_colors: Option<&[[u8; 3]]>,
+    frame_index: u32,
+    stride: u32,
+    spatial_scale: f32,
+) -> (Vec<RisoPlateMask>, usize, usize) {
     let riso = &cfg.riso;
+    let s = spatial_scale.max(0.05);
     let st = stride.clamp(1, 32) as usize;
     let w = width as usize;
     let h = height as usize;
@@ -660,7 +711,7 @@ pub fn extract_riso_plate_masks(
     let active_drums: Vec<&RisoDrum> = resolved_drums.iter().filter(|d| d.enabled).take(4).collect();
     let cell_size = riso.cell_size.clamp(2.0, 24.0);
     let frame_seed = compute_riso_frame_seed(cfg, frame_index);
-    let drum_offsets = compute_riso_drum_offsets(cfg, &active_drums, frame_index);
+    let drum_offsets = compute_riso_drum_offsets(cfg, &active_drums, frame_index, s);
 
     let plates = active_drums
         .iter()
@@ -693,6 +744,7 @@ pub fn extract_riso_plate_masks(
                         drum,
                         di as u32,
                         frame_seed,
+                        s,
                     );
                     mask[gy * gw + gx] = deposit > 0.32;
                 }

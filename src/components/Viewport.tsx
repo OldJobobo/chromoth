@@ -26,6 +26,7 @@ interface ViewportProps {
   preview: RenderPreviewResponse | null;
   isRendering: boolean;
   splitCompare: boolean;
+  playbackProxy: boolean;
   showRack: boolean;
   rackLayout: "side" | "bottom";
   showTimeline: boolean;
@@ -34,6 +35,7 @@ interface ViewportProps {
   totalFrames: number;
   externalDragOver?: boolean;
   onToggleSplit: () => void;
+  onTogglePlaybackProxy: () => void;
   onToggleRack: () => void;
   onToggleRackLayout: () => void;
   onToggleTimeline: () => void;
@@ -47,6 +49,7 @@ export function Viewport({
   preview,
   isRendering,
   splitCompare,
+  playbackProxy,
   showRack,
   rackLayout,
   showTimeline,
@@ -55,6 +58,7 @@ export function Viewport({
   totalFrames,
   externalDragOver = false,
   onToggleSplit,
+  onTogglePlaybackProxy,
   onToggleRack,
   onToggleRackLayout,
   onToggleTimeline,
@@ -523,6 +527,18 @@ export function Viewport({
         >
           <Columns2 size={11} />
           <span>SPLIT</span>
+        </button>
+
+        <button
+          className={`vp-pill-btn ${playbackProxy ? "is-acid" : ""}`}
+          onClick={onTogglePlaybackProxy}
+          title={
+            playbackProxy
+              ? "Proxy Playback (768px draft) — click for full 1600px WYSIWYG playback"
+              : "Full HD Playback (1600px WYSIWYG) — click for 768px fast proxy playback"
+          }
+        >
+          <span>{playbackProxy ? "PROXY" : "HD"}</span>
         </button>
 
         <span className="vp-div" />

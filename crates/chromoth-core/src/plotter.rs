@@ -255,13 +255,25 @@ pub fn generate_plotter_drawing(
     height: u32,
     cfg: &PlotterConfig,
 ) -> VectorDrawing {
+    generate_plotter_drawing_scaled(adjusted, width, height, cfg, 1.0)
+}
+
+/// Resolution-independent plotter generator scaled by `spatial_scale`.
+pub fn generate_plotter_drawing_scaled(
+    adjusted: &[[f32; 4]],
+    width: u32,
+    height: u32,
+    cfg: &PlotterConfig,
+    spatial_scale: f32,
+) -> VectorDrawing {
     let w = width as usize;
     let h = height as usize;
+    let s = spatial_scale.max(0.05);
     let mut drawing = match cfg.algorithm {
-        PlotterAlgorithm::LineRaster => generate_line_raster(adjusted, w, h, cfg),
-        PlotterAlgorithm::FlowField => generate_flow_field(adjusted, w, h, cfg),
-        PlotterAlgorithm::VoronoiStipple => generate_voronoi_stipple(adjusted, w, h, cfg),
-        PlotterAlgorithm::SquiggleSpiral => generate_squiggle_spiral(adjusted, w, h, cfg),
+        PlotterAlgorithm::LineRaster => generate_line_raster(adjusted, w, h, cfg, s),
+        PlotterAlgorithm::FlowField => generate_flow_field(adjusted, w, h, cfg, s),
+        PlotterAlgorithm::VoronoiStipple => generate_voronoi_stipple(adjusted, w, h, cfg, s),
+        PlotterAlgorithm::SquiggleSpiral => generate_squiggle_spiral(adjusted, w, h, cfg, s),
     };
 
     if matches!(
@@ -280,10 +292,12 @@ fn generate_line_raster(
     w: usize,
     h: usize,
     cfg: &PlotterConfig,
+    s: f32,
 ) -> VectorDrawing {
-    let spacing = cfg.spacing.clamp(3.0, 32.0);
-    let min_w = cfg.min_stroke.clamp(0.2, 4.0);
-    let max_w = cfg.max_stroke.clamp(min_w, 12.0);
+    let spacing = (cfg.spacing.clamp(3.0, 32.0) * s).max(1.5);
+    let base_min = cfg.min_stroke.clamp(0.2, 4.0);
+    let min_w = base_min * s;
+    let max_w = cfg.max_stroke.clamp(base_min, 12.0) * s;
     let thresh = cfg.threshold.clamp(0.0, 0.9);
     let curv = cfg.curvature.clamp(0.0, 1.0);
     let rad = cfg.angle.to_radians();
@@ -295,9 +309,11 @@ fn generate_line_raster(
     let cy = hf * 0.5;
     let diag = (wf * wf + hf * hf).sqrt();
     let half_d = diag * 0.5 + spacing;
-    let step = (spacing * 0.45).clamp(2.0, 5.0);
+    let step = (spacing * 0.45).clamp((2.0 * s).max(1.0), (5.0 * s).max(2.0));
     let wave_amp = curv * spacing * 0.44;
-    let wave_freq = 0.14 + curv * 0.18;
+    let wave_freq = (0.14 + curv * 0.18) / s;
+    let width_step = (0.5 * s).max(0.25);
+    let width_delta = (0.45 * s).max(0.2);
 
     let num_lines = ((diag + spacing * 2.0) / spacing).ceil() as i32;
     let polylines: Vec<PlotterPolyline> = (0..num_lines)
@@ -319,7 +335,7 @@ fn generate_line_raster(
                         sample_bilinear_tone_and_rgb(pixels, w, h, bx, by, cfg.invert_tone);
                     if tone >= thresh {
                         let norm = ((tone - thresh) / (1.0 - thresh).max(0.01)).clamp(0.0, 1.0);
-                        let sw = ((min_w + (max_w - min_w) * norm) * 2.0).round() * 0.5;
+                        let sw = ((min_w + (max_w - min_w) * norm) / width_step).round() * width_step;
                         let col = pick_stroke_color(cfg, rgb);
                         let disp = if wave_amp > 0.05 {
                             (u * wave_freq + li as f32 * 0.7).sin() * wave_amp * norm
@@ -329,7 +345,7 @@ fn generate_line_raster(
                         let px = bx - disp * sin_a;
                         let py = by + disp * cos_a;
 
-                        let width_changed = !cur_pts.is_empty() && (sw - cur_w).abs() >= 0.45;
+                        let width_changed = !cur_pts.is_empty() && (sw - cur_w).abs() >= width_delta;
                         let color_changed = !cur_pts.is_empty() && cfg.use_source_color && col != cur_col;
 
                         if width_changed || color_changed {
@@ -400,10 +416,12 @@ fn generate_flow_field(
     w: usize,
     h: usize,
     cfg: &PlotterConfig,
+    s: f32,
 ) -> VectorDrawing {
-    let spacing = cfg.spacing.clamp(3.0, 32.0);
-    let min_w = cfg.min_stroke.clamp(0.2, 4.0);
-    let max_w = cfg.max_stroke.clamp(min_w, 12.0);
+    let spacing = (cfg.spacing.clamp(3.0, 32.0) * s).max(1.5);
+    let base_min = cfg.min_stroke.clamp(0.2, 4.0);
+    let min_w = base_min * s;
+    let max_w = cfg.max_stroke.clamp(base_min, 12.0) * s;
     let thresh = cfg.threshold.clamp(0.0, 0.9);
     let curv = cfg.curvature.clamp(0.0, 1.0);
     let max_steps = (10 + cfg.iterations.clamp(1, 12) * 8) as usize;
@@ -501,13 +519,13 @@ fn generate_flow_field(
     };
 
     // Occupancy grid prevents overlapping muddy bundles
-    let occ_cell = (spacing * 0.72).max(2.5);
+    let occ_cell = (spacing * 0.72).max((2.5 * s).max(1.2));
     let occ_w = ((w as f32 / occ_cell).ceil() as usize).max(1);
     let occ_h = ((h as f32 / occ_cell).ceil() as usize).max(1);
     let mut occupied = vec![false; occ_w * occ_h];
 
     // Candidate seeds sorted by descending ink tone so dark/focal features get traced first
-    let seed_step = spacing.max(3.0);
+    let seed_step = spacing.max((3.0 * s).max(1.5));
     let sx_count = ((w as f32 / seed_step).ceil() as usize).max(1);
     let sy_count = ((h as f32 / seed_step).ceil() as usize).max(1);
     let mut seeds: Vec<(f32, f32, f32)> = Vec::with_capacity(sx_count * sy_count);
@@ -526,7 +544,7 @@ fn generate_flow_field(
     }
     seeds.sort_by(|a, b| b.0.total_cmp(&a.0));
 
-    let step_len = (spacing * 0.48).clamp(1.8, 5.5);
+    let step_len = (spacing * 0.48).clamp((1.8 * s).max(1.0), (5.5 * s).max(2.0));
     let mut polylines = Vec::new();
     let wf = w as f32;
     let hf = h as f32;
@@ -637,10 +655,12 @@ fn generate_voronoi_stipple(
     w: usize,
     h: usize,
     cfg: &PlotterConfig,
+    s: f32,
 ) -> VectorDrawing {
-    let spacing = cfg.spacing.clamp(3.0, 32.0);
-    let min_r = (cfg.min_stroke * 0.5).clamp(0.35, 3.0);
-    let max_r = (cfg.max_stroke * 0.85).clamp(min_r, 10.0);
+    let spacing = (cfg.spacing.clamp(3.0, 32.0) * s).max(1.5);
+    let base_min_r = (cfg.min_stroke * 0.5).clamp(0.35, 3.0);
+    let min_r = base_min_r * s;
+    let max_r = (cfg.max_stroke * 0.85).clamp(base_min_r, 10.0) * s;
     let thresh = cfg.threshold.clamp(0.0, 0.9);
     let iters = cfg.iterations.clamp(1, 10);
 
@@ -825,9 +845,10 @@ fn generate_squiggle_spiral(
     w: usize,
     h: usize,
     cfg: &PlotterConfig,
+    s: f32,
 ) -> VectorDrawing {
-    let spacing = cfg.spacing.clamp(3.0, 32.0);
-    let stroke_w = ((cfg.min_stroke + cfg.max_stroke) * 0.45).clamp(0.4, 8.0);
+    let spacing = (cfg.spacing.clamp(3.0, 32.0) * s).max(1.5);
+    let stroke_w = ((cfg.min_stroke + cfg.max_stroke) * 0.45).clamp(0.4, 8.0) * s;
     let thresh = cfg.threshold.clamp(0.0, 0.9);
     let curv = cfg.curvature.clamp(0.0, 1.0);
 
@@ -838,8 +859,8 @@ fn generate_squiggle_spiral(
     let max_r = (cx * cx + cy * cy).sqrt();
     let b = spacing / std::f32::consts::TAU;
     let max_amp = spacing * 0.44 * (0.3 + curv * 0.85);
-    let arc_step = (spacing * 0.28).clamp(1.2, 3.2);
-    let squig_freq = 0.25 + curv * 0.45;
+    let arc_step = (spacing * 0.28).clamp((1.2 * s).max(0.8), (3.2 * s).max(1.6));
+    let squig_freq = (0.25 + curv * 0.45) / s;
 
     let mut theta = 0.25f32;
     let mut arc = 0.0f32;
@@ -1029,9 +1050,22 @@ pub fn render_plotter_frame(
     width: u32,
     height: u32,
     cfg: &PipelineConfig,
-    _frame_index: u32,
+    frame_index: u32,
 ) -> (Vec<u8>, u32, u32) {
-    let drawing = generate_plotter_drawing(adjusted, width, height, &cfg.plotter);
+    render_plotter_frame_scaled(adjusted, width, height, cfg, frame_index, 1.0)
+}
+
+/// Resolution-independent top-level entry point for `RenderMode::Plotter`.
+pub fn render_plotter_frame_scaled(
+    adjusted: &[[f32; 4]],
+    width: u32,
+    height: u32,
+    cfg: &PipelineConfig,
+    _frame_index: u32,
+    spatial_scale: f32,
+) -> (Vec<u8>, u32, u32) {
+    let drawing =
+        generate_plotter_drawing_scaled(adjusted, width, height, &cfg.plotter, spatial_scale);
     let stroke_count = (drawing.polylines.len() + drawing.circles.len()) as u32;
     let rgba = rasterize_vector_drawing(&drawing);
     (rgba, stroke_count.max(1), 1)

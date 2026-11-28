@@ -3,13 +3,13 @@ use std::fmt::Write as FmtWrite;
 
 use serde::{Deserialize, Serialize};
 
-use crate::adjust::apply_pre_adjust;
+use crate::adjust::{apply_pre_adjust, compute_spatial_scale};
 use crate::generators::render_generator_frame;
 use crate::modulators::apply_modulators_to_config;
 use crate::palette::{luminance, luminance_u8};
 use crate::palette_io::{format_hex_color, slugify_id};
-use crate::plotter::generate_plotter_drawing;
-use crate::risograph::{extract_riso_plate_masks, paper_stock_rgb};
+use crate::plotter::generate_plotter_drawing_scaled;
+use crate::risograph::{extract_riso_plate_masks_scaled, paper_stock_rgb};
 use crate::temporal::evaluate_config_at_frame;
 use crate::types::{AudioFrameEnvelope, DitherError, ImageFrame, PipelineConfig};
 
@@ -237,7 +237,9 @@ pub fn export_riso_plates_to_svg_with_context(
     } else {
         None
     };
-    let (plates, gw, gh) = extract_riso_plate_masks(
+    let spatial_scale =
+        compute_spatial_scale(source.width, source.height, working.width, working.height);
+    let (plates, gw, gh) = extract_riso_plate_masks_scaled(
         &adjusted,
         working.width,
         working.height,
@@ -245,6 +247,7 @@ pub fn export_riso_plates_to_svg_with_context(
         palette_ramp.as_deref(),
         frame_index,
         stride as u32,
+        spatial_scale,
     );
 
     let paper = paper_stock_rgb(effective.riso.paper_stock, effective.riso.custom_paper);
@@ -346,7 +349,14 @@ pub fn export_plotter_to_svg(
 ) -> SvgExportResult {
     let effective = evaluate_config_at_frame(config, frame_index);
     let adjusted = apply_pre_adjust(source, &effective.pre_adjust);
-    let drawing = generate_plotter_drawing(&adjusted, source.width, source.height, &effective.plotter);
+    let spatial_scale = compute_spatial_scale(source.width, source.height, source.width, source.height);
+    let drawing = generate_plotter_drawing_scaled(
+        &adjusted,
+        source.width,
+        source.height,
+        &effective.plotter,
+        spatial_scale,
+    );
 
     let mut svg = String::with_capacity(
         (drawing.polylines.len() * 64 + drawing.circles.len() * 48).max(1024),

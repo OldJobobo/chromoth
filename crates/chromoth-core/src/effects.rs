@@ -1,5 +1,6 @@
 use rayon::prelude::*;
 
+use crate::adjust::{canonical_grid_dim, compute_spatial_scale};
 use crate::ascii::{ascii_charsets, sample_glyph_8x8};
 use crate::palette::luminance;
 use crate::types::{
@@ -51,9 +52,32 @@ pub fn apply_effect_stack_with_context(
     grid_scale: u32,
     video_ctx: Option<&VideoFrameContext<'_>>,
 ) {
+    let spatial_scale = compute_spatial_scale(frame.width, frame.height, frame.width, frame.height);
+    apply_effect_stack_with_scale(
+        frame,
+        stack,
+        frame_index,
+        total_frames,
+        grid_scale,
+        spatial_scale,
+        video_ctx,
+    );
+}
+
+/// Runs all enabled post-processing layers with explicit resolution-independent `spatial_scale`.
+pub fn apply_effect_stack_with_scale(
+    frame: &mut ImageFrame,
+    stack: &[EffectLayer],
+    frame_index: u32,
+    total_frames: u32,
+    grid_scale: u32,
+    spatial_scale: f32,
+    video_ctx: Option<&VideoFrameContext<'_>>,
+) {
     if stack.is_empty() {
         return;
     }
+    let s = spatial_scale.max(0.05);
     for layer in stack {
         if !layer.enabled {
             continue;
@@ -74,20 +98,20 @@ pub fn apply_effect_stack_with_context(
                 radius,
                 soft_knee,
                 tint,
-            } => apply_epsilon_glow(frame, *threshold, *intensity, *radius, *soft_knee, *tint),
+            } => apply_epsilon_glow(frame, *threshold, *intensity, *radius, *soft_knee, *tint, s),
             EffectParams::ChromaticAberration {
                 offset_x,
                 offset_y,
                 radial,
                 mix,
-            } => apply_chromatic_aberration(frame, *offset_x, *offset_y, *radial, *mix),
+            } => apply_chromatic_aberration(frame, *offset_x, *offset_y, *radial, *mix, s),
             EffectParams::JpegGlitch {
                 amount,
                 corrupt,
                 chroma_bleed,
-            } => apply_jpeg_glitch(frame, *amount, *corrupt, *chroma_bleed),
-            EffectParams::Blur { radius, mix } => apply_blur(frame, *radius, *mix),
-            EffectParams::Sharpen { amount, radius } => apply_sharpen(frame, *amount, *radius),
+            } => apply_jpeg_glitch(frame, *amount, *corrupt, *chroma_bleed, s),
+            EffectParams::Blur { radius, mix } => apply_blur(frame, *radius, *mix, s),
+            EffectParams::Sharpen { amount, radius } => apply_sharpen(frame, *amount, *radius, s),
             EffectParams::Tint {
                 color,
                 opacity,
@@ -97,12 +121,12 @@ pub fn apply_effect_stack_with_context(
                 strength,
                 length,
                 angle,
-            } => apply_lick(frame, *strength, *length, *angle),
+            } => apply_lick(frame, *strength, *length, *angle, s),
             EffectParams::StressRelief {
                 strength,
                 scale,
                 grain,
-            } => apply_stress_relief(frame, *strength, *scale, *grain),
+            } => apply_stress_relief(frame, *strength, *scale, *grain, s),
             EffectParams::PixelDisintegrate {
                 amount,
                 distance,
@@ -122,6 +146,7 @@ pub fn apply_effect_stack_with_context(
                 *threshold,
                 *speed,
                 *step_frames,
+                s,
             ),
             EffectParams::CoronaPulse {
                 intensity,
@@ -140,6 +165,7 @@ pub fn apply_effect_stack_with_context(
                 *rings,
                 *speed,
                 *tint,
+                s,
             ),
             EffectParams::ScanlineMelt {
                 amount,
@@ -159,6 +185,7 @@ pub fn apply_effect_stack_with_context(
                 *scan_glow,
                 *chroma_split,
                 *step_frames,
+                s,
             ),
             EffectParams::EchoTrail {
                 amount,
@@ -177,6 +204,7 @@ pub fn apply_effect_stack_with_context(
                 *taps,
                 *speed,
                 *chroma_shift,
+                s,
             ),
             EffectParams::AsciiOverlay {
                 charset_id,
@@ -197,6 +225,7 @@ pub fn apply_effect_stack_with_context(
                 *max_lum,
                 *speed,
                 *tint,
+                s,
             ),
             EffectParams::InkBleed {
                 strength,
@@ -217,6 +246,7 @@ pub fn apply_effect_stack_with_context(
                 *pooling,
                 *boil,
                 *step_frames,
+                s,
             ),
             EffectParams::Copyscan {
                 contrast,
@@ -237,6 +267,7 @@ pub fn apply_effect_stack_with_context(
                 *speckle,
                 *flicker,
                 *step_frames,
+                s,
             ),
             EffectParams::NtscVhs {
                 chroma_bleed,
@@ -259,6 +290,7 @@ pub fn apply_effect_stack_with_context(
                 *snow,
                 *crt_curve,
                 *step_frames,
+                s,
             ),
             EffectParams::BlobTrack {
                 threshold,
@@ -279,6 +311,7 @@ pub fn apply_effect_stack_with_context(
                 *connect_lines,
                 *color,
                 *opacity,
+                s,
             ),
             EffectParams::Displacement {
                 mode,
@@ -297,6 +330,7 @@ pub fn apply_effect_stack_with_context(
                 *angle,
                 *speed,
                 *refract_chroma,
+                s,
             ),
             EffectParams::Thermal {
                 palette,
@@ -329,6 +363,7 @@ pub fn apply_effect_stack_with_context(
                 *wireframe,
                 *wire_color,
                 *mix,
+                s,
             ),
             EffectParams::PixelSort {
                 axis,
@@ -351,6 +386,7 @@ pub fn apply_effect_stack_with_context(
                 *span_break,
                 *drift_speed,
                 *mix,
+                s,
             ),
             EffectParams::SlitScan {
                 mode,
@@ -385,6 +421,7 @@ pub fn apply_effect_stack_with_context(
                 *refresh_interval,
                 *chroma_smear,
                 video_ctx,
+                s,
             ),
             EffectParams::FeedbackLoop {
                 decay,
@@ -528,7 +565,7 @@ fn separable_blur_rgb(src: &[[f32; 3]], w: usize, h: usize, radius: usize) -> Ve
 }
 
 fn gaussian_approx_rgb(src: &[[f32; 3]], w: usize, h: usize, radius: f32) -> Vec<[f32; 3]> {
-    let r = (radius.clamp(0.5, 64.0) * 0.55).round() as usize;
+    let r = (radius.clamp(0.5, 256.0) * 0.55).round() as usize;
     if r == 0 || w == 0 || h == 0 {
         return src.to_vec();
     }
@@ -600,6 +637,7 @@ fn apply_epsilon_glow(
     radius: f32,
     soft_knee: f32,
     tint: Option<[u8; 3]>,
+    s: f32,
 ) {
     let w = frame.width as usize;
     let h = frame.height as usize;
@@ -609,7 +647,7 @@ fn apply_epsilon_glow(
     }
     let thresh = threshold.clamp(0.0, 1.0);
     let knee = soft_knee.clamp(0.005, 0.5);
-    let rad = radius.clamp(1.0, 64.0);
+    let rad = (radius.clamp(1.0, 64.0) * s).clamp(1.0, 256.0);
     let base = to_float_rgb(frame);
 
     let tint_rgb = tint.map(|c| [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0]);
@@ -683,6 +721,7 @@ fn apply_chromatic_aberration(
     offset_y: f32,
     radial: f32,
     mix: f32,
+    s: f32,
 ) {
     let w = frame.width as usize;
     let h = frame.height as usize;
@@ -694,7 +733,9 @@ fn apply_chromatic_aberration(
     let base_ref = base.as_slice();
     let cx = w as f32 * 0.5;
     let cy = h as f32 * 0.5;
-    let rad_scale = radial.clamp(0.0, 1.0) * 18.0;
+    let ox = offset_x * s;
+    let oy = offset_y * s;
+    let rad_scale = radial.clamp(0.0, 1.0) * 18.0 * s;
 
     let out: Vec<[f32; 3]> = (0..h)
         .into_par_iter()
@@ -704,8 +745,8 @@ fn apply_chromatic_aberration(
             (0..w).map(move |x| {
                 let xf = x as f32;
                 let dx_n = (xf - cx) / cx.max(1.0);
-                let sx = offset_x + dx_n * rad_scale;
-                let sy = offset_y + dy_n * rad_scale;
+                let sx = ox + dx_n * rad_scale;
+                let sy = oy + dy_n * rad_scale;
 
                 let r = sample_bilinear(base_ref, w, h, xf + sx, yf + sy)[0];
                 let g = base_ref[y * w + x][1];
@@ -737,7 +778,13 @@ fn hash_u32(mut x: u32) -> f32 {
 /// 3. JPEG Glitch:
 /// Deterministic 8×8 macroblock YCbCr quantization, 4:2:0 chroma block smear,
 /// and corrupted block shifts simulating heavily degraded JPEG artifacts.
-fn apply_jpeg_glitch(frame: &mut ImageFrame, amount: f32, corrupt: f32, chroma_bleed: f32) {
+fn apply_jpeg_glitch(
+    frame: &mut ImageFrame,
+    amount: f32,
+    corrupt: f32,
+    chroma_bleed: f32,
+    s: f32,
+) {
     let w = frame.width as usize;
     let h = frame.height as usize;
     let amt = amount.clamp(0.0, 1.0);
@@ -748,8 +795,10 @@ fn apply_jpeg_glitch(frame: &mut ImageFrame, amount: f32, corrupt: f32, chroma_b
     }
 
     let base = to_float_rgb(frame);
-    let bw = w.div_ceil(8);
-    let bh = h.div_ceil(8);
+    let block = (8.0 * s).round().clamp(4.0, 64.0) as usize;
+    let block_den = (block - 1).max(1) as f32;
+    let bw = w.div_ceil(block);
+    let bh = h.div_ceil(block);
 
     // Precompute block-averaged YCbCr + horizontal/vertical block gradients
     let mut blk_y = vec![0.0f32; bw * bh];
@@ -758,10 +807,10 @@ fn apply_jpeg_glitch(frame: &mut ImageFrame, amount: f32, corrupt: f32, chroma_b
 
     for by in 0..bh {
         for bx in 0..bw {
-            let x0 = bx * 8;
-            let y0 = by * 8;
-            let x1 = (x0 + 8).min(w);
-            let y1 = (y0 + 8).min(h);
+            let x0 = bx * block;
+            let y0 = by * block;
+            let x1 = (x0 + block).min(w);
+            let y1 = (y0 + block).min(h);
             let mut sy = 0.0;
             let mut scb = 0.0;
             let mut scr = 0.0;
@@ -795,16 +844,16 @@ fn apply_jpeg_glitch(frame: &mut ImageFrame, amount: f32, corrupt: f32, chroma_b
     let out: Vec<[f32; 3]> = (0..h)
         .into_par_iter()
         .flat_map_iter(|y| {
-            let by = y / 8;
+            let by = y / block;
             (0..w).map(move |x| {
-                let bx = x / 8;
+                let bx = x / block;
                 let seed = ((bx as u32).wrapping_mul(73856093)) ^ ((by as u32).wrapping_mul(19349663));
                 let r1 = hash_u32(seed);
                 let r2 = hash_u32(seed.wrapping_add(41));
 
                 // Corrupted macroblock shift / color-channel flip
                 let (sx, sy, cor_cb, cor_cr) = if cor > 0.01 && r1 > (1.0 - cor * 0.34) {
-                    let shift_x = ((r2 - 0.5) * 48.0 * cor).round() as i32;
+                    let shift_x = ((r2 - 0.5) * 48.0 * cor * s).round() as i32;
                     let sx = (x as i32 + shift_x).clamp(0, (w - 1) as i32) as usize;
                     let chroma_jump = (hash_u32(seed ^ 0x5555) - 0.5) * 0.65 * cor;
                     (sx, y, chroma_jump, -chroma_jump * 0.8)
@@ -812,8 +861,8 @@ fn apply_jpeg_glitch(frame: &mut ImageFrame, amount: f32, corrupt: f32, chroma_b
                     (x, y, 0.0, 0.0)
                 };
 
-                let sbx = sx / 8;
-                let sby = sy / 8;
+                let sbx = sx / block;
+                let sby = sy / block;
                 let bi = sby * bw + sbx;
                 let p = base_ref[sy * w + sx];
 
@@ -821,9 +870,9 @@ fn apply_jpeg_glitch(frame: &mut ImageFrame, amount: f32, corrupt: f32, chroma_b
                 let cb_orig = -0.168736 * p[0] - 0.331264 * p[1] + 0.5 * p[2];
                 let cr_orig = 0.5 * p[0] - 0.418688 * p[1] - 0.081312 * p[2];
 
-                // Blend toward coarse 8×8 DC block + ringing quantization steps
-                let lx = (sx % 8) as f32 / 7.0 - 0.5;
-                let ly = (sy % 8) as f32 / 7.0 - 0.5;
+                // Blend toward coarse macroblock DC + ringing quantization steps
+                let lx = (sx % block) as f32 / block_den - 0.5;
+                let ly = (sy % block) as f32 / block_den - 0.5;
                 let ring = ((lx * std::f32::consts::PI * 3.0).cos() * (ly * std::f32::consts::PI * 3.0).cos())
                     * 0.06
                     * amt;
@@ -852,7 +901,7 @@ fn apply_jpeg_glitch(frame: &mut ImageFrame, amount: f32, corrupt: f32, chroma_b
 }
 
 /// 4. Blur:
-fn apply_blur(frame: &mut ImageFrame, radius: f32, mix: f32) {
+fn apply_blur(frame: &mut ImageFrame, radius: f32, mix: f32, s: f32) {
     let m = mix.clamp(0.0, 1.0);
     if m <= 1e-4 || radius <= 0.1 {
         return;
@@ -860,7 +909,7 @@ fn apply_blur(frame: &mut ImageFrame, radius: f32, mix: f32) {
     let w = frame.width as usize;
     let h = frame.height as usize;
     let base = to_float_rgb(frame);
-    let blurred = gaussian_approx_rgb(&base, w, h, radius);
+    let blurred = gaussian_approx_rgb(&base, w, h, (radius * s).clamp(0.5, 256.0));
     let out: Vec<[f32; 3]> = base
         .par_iter()
         .zip(blurred.par_iter())
@@ -876,7 +925,7 @@ fn apply_blur(frame: &mut ImageFrame, radius: f32, mix: f32) {
 }
 
 /// 5. Sharpen (Unsharp Mask):
-fn apply_sharpen(frame: &mut ImageFrame, amount: f32, radius: f32) {
+fn apply_sharpen(frame: &mut ImageFrame, amount: f32, radius: f32, s: f32) {
     let amt = amount.clamp(0.0, 3.0);
     if amt <= 1e-4 {
         return;
@@ -884,7 +933,7 @@ fn apply_sharpen(frame: &mut ImageFrame, amount: f32, radius: f32) {
     let w = frame.width as usize;
     let h = frame.height as usize;
     let base = to_float_rgb(frame);
-    let blurred = gaussian_approx_rgb(&base, w, h, radius.clamp(0.5, 12.0));
+    let blurred = gaussian_approx_rgb(&base, w, h, (radius.clamp(0.5, 12.0) * s).clamp(0.5, 96.0));
     let out: Vec<[f32; 3]> = base
         .par_iter()
         .zip(blurred.par_iter())
@@ -950,7 +999,7 @@ fn overlay_ch(base: f32, blend: f32) -> f32 {
 /// 7. Mixed Media — Lick (v6.6.6):
 /// Painterly wet-brush directional smudge driven by local dither detail, giving dithered
 /// palettes an organic oil/gouache mixed-media look.
-fn apply_lick(frame: &mut ImageFrame, strength: f32, length: f32, angle: f32) {
+fn apply_lick(frame: &mut ImageFrame, strength: f32, length: f32, angle: f32, s: f32) {
     let strn = strength.clamp(0.0, 1.0);
     if strn <= 1e-4 {
         return;
@@ -961,8 +1010,9 @@ fn apply_lick(frame: &mut ImageFrame, strength: f32, length: f32, angle: f32) {
     let base_ref = base.as_slice();
     let rad = angle.to_radians();
     let (sin_a, cos_a) = rad.sin_cos();
-    let len = length.clamp(2.0, 40.0);
-    let taps = (len.round() as usize).clamp(3, 16);
+    let base_len = length.clamp(2.0, 40.0);
+    let len = (base_len * s).clamp(2.0, 160.0);
+    let taps = (base_len.round() as usize).clamp(3, 16);
 
     let out: Vec<[f32; 3]> = (0..h)
         .into_par_iter()
@@ -973,7 +1023,7 @@ fn apply_lick(frame: &mut ImageFrame, strength: f32, length: f32, angle: f32) {
                 let center = base_ref[y * w + x];
                 let center_lum = luminance(center[0], center[1], center[2]);
                 // Organic brush bristle jitter perpendicular to stroke
-                let bristle = ((xf * sin_a - yf * cos_a) * 0.45).sin() * 1.6;
+                let bristle = (((xf / s) * sin_a - (yf / s) * cos_a) * 0.45).sin() * 1.6 * s;
 
                 let mut acc = [0.0f32; 3];
                 let mut w_sum = 0.0f32;
@@ -1008,7 +1058,7 @@ fn apply_lick(frame: &mut ImageFrame, strength: f32, length: f32, angle: f32) {
 
 /// 8. Mixed Media — Stress Relief (v6.6.6):
 /// Organic canvas/paper distress, micro-edge displacement wobble, and tactile print-wear fibers.
-fn apply_stress_relief(frame: &mut ImageFrame, strength: f32, scale: f32, grain: f32) {
+fn apply_stress_relief(frame: &mut ImageFrame, strength: f32, scale: f32, grain: f32, s: f32) {
     let strn = strength.clamp(0.0, 1.0);
     let gr = grain.clamp(0.0, 1.0);
     if strn <= 1e-4 && gr <= 1e-4 {
@@ -1018,27 +1068,31 @@ fn apply_stress_relief(frame: &mut ImageFrame, strength: f32, scale: f32, grain:
     let h = frame.height as usize;
     let base = to_float_rgb(frame);
     let base_ref = base.as_slice();
-    let sc = scale.clamp(1.0, 20.0);
+    let sc = (scale.clamp(1.0, 20.0) * s).clamp(1.0, 120.0);
 
     let out: Vec<[f32; 3]> = (0..h)
         .into_par_iter()
         .flat_map_iter(|y| {
             let yf = y as f32;
+            let ny = (yf / s).floor() as u32;
+            let ny2 = (yf / (2.0 * s)).floor() as u32;
             (0..w).map(move |x| {
                 let xf = x as f32;
+                let nx = (xf / s).floor() as u32;
+                let nx2 = (xf / (2.0 * s)).floor() as u32;
                 // Smooth low-frequency paper buckle warp
-                let wx = ((yf / (sc * 3.5)).sin() + (xf / (sc * 6.0)).cos()) * 1.8 * strn;
-                let wy = ((xf / (sc * 3.2)).cos() - (yf / (sc * 5.5)).sin()) * 1.8 * strn;
+                let wx = ((yf / (sc * 3.5)).sin() + (xf / (sc * 6.0)).cos()) * 1.8 * strn * s;
+                let wy = ((xf / (sc * 3.2)).cos() - (yf / (sc * 5.5)).sin()) * 1.8 * strn * s;
                 let mut col = sample_bilinear(base_ref, w, h, xf + wx, yf + wy);
 
                 // Tactile paper fiber & relief wear
-                let n_fine = hash_u32(((x as u32).wrapping_mul(374761393)) ^ ((y as u32).wrapping_mul(668265263))) - 0.5;
+                let n_fine = hash_u32(nx.wrapping_mul(374761393) ^ ny.wrapping_mul(668265263)) - 0.5;
                 let fiber_x = (((xf / sc) + (yf / (sc * 2.5)).sin()).sin()) * 0.5;
                 let fiber_y = (((yf / (sc * 1.4)) + (xf / (sc * 3.0)).cos()).cos()) * 0.5;
                 let texture = (fiber_x * 0.5 + fiber_y * 0.5) * 0.14 * strn + n_fine * 0.22 * gr;
 
                 // Subtle dry-ink paper flecks in darks
-                let fleck_seed = hash_u32(((x / 2) as u32).wrapping_mul(1597334677) ^ ((y / 2) as u32).wrapping_mul(2246822519));
+                let fleck_seed = hash_u32(nx2.wrapping_mul(1597334677) ^ ny2.wrapping_mul(2246822519));
                 let wear = if fleck_seed > (1.0 - gr * 0.045) {
                     0.18 * gr
                 } else {
@@ -1082,6 +1136,7 @@ fn apply_pixel_disintegrate(
     threshold: f32,
     speed: f32,
     step_frames: u32,
+    s: f32,
 ) {
     let amt = amount.clamp(0.0, 1.0);
     let dist_blocks = distance.clamp(1.0, 120.0);
@@ -1095,9 +1150,17 @@ fn apply_pixel_disintegrate(
         return;
     }
 
+    let exact_int = (s - 1.0).abs() <= 1e-4;
     let cell = (grid_scale.clamp(1, 32)) as usize;
-    let gw = w.div_ceil(cell);
-    let gh = h.div_ceil(cell);
+    let (gw, gh) = if exact_int {
+        (w.div_ceil(cell), h.div_ceil(cell))
+    } else {
+        let cell_f = (cell as f32 * s).max(1.0);
+        (
+            canonical_grid_dim(frame.width, cell_f) as usize,
+            canonical_grid_dim(frame.height, cell_f) as usize,
+        )
+    };
     if gw == 0 || gh == 0 {
         return;
     }
@@ -1106,9 +1169,17 @@ fn apply_pixel_disintegrate(
     let mut src_grid = vec![[0u8; 4]; gw * gh];
     let mut lum_grid = vec![0.0f32; gw * gh];
     for gy in 0..gh {
-        let py = (gy * cell + cell / 2).min(h - 1);
+        let py = if exact_int {
+            (gy * cell + cell / 2).min(h - 1)
+        } else {
+            ((gy * h + h / 2) / gh).min(h - 1)
+        };
         for gx in 0..gw {
-            let px = (gx * cell + cell / 2).min(w - 1);
+            let px = if exact_int {
+                (gx * cell + cell / 2).min(w - 1)
+            } else {
+                ((gx * w + w / 2) / gw).min(w - 1)
+            };
             let idx = (py * w + px) * 4;
             let rgba = [
                 frame.rgba[idx],
@@ -1259,10 +1330,18 @@ fn apply_pixel_disintegrate(
         .par_chunks_exact_mut(w * 4)
         .enumerate()
         .for_each(|(y, row)| {
-            let gy = (y / cell).min(gh - 1);
+            let gy = if exact_int {
+                (y / cell).min(gh - 1)
+            } else {
+                ((y * gh) / h).min(gh - 1)
+            };
             let row_base = gy * gw;
             for x in 0..w {
-                let gx = (x / cell).min(gw - 1);
+                let gx = if exact_int {
+                    (x / cell).min(gw - 1)
+                } else {
+                    ((x * gw) / w).min(gw - 1)
+                };
                 let px = out_ref[row_base + gx];
                 let di = x * 4;
                 row[di] = px[0];
@@ -1287,9 +1366,10 @@ fn apply_corona_pulse(
     rings: f32,
     speed: f32,
     tint: Option<[u8; 3]>,
+    s: f32,
 ) {
     let gain = intensity.clamp(0.0, 2.5);
-    let rad = radius.clamp(2.0, 72.0);
+    let rad = (radius.clamp(2.0, 72.0) * s).clamp(2.0, 288.0);
     if gain <= 1e-4 {
         return;
     }
@@ -1396,10 +1476,11 @@ fn apply_scanline_melt(
     scan_glow: f32,
     chroma_split: f32,
     step_frames: u32,
+    s: f32,
 ) {
     let amt = amount.clamp(0.0, 1.0);
     let glow = scan_glow.clamp(0.0, 1.0);
-    let split = chroma_split.clamp(0.0, 16.0);
+    let split = chroma_split.clamp(0.0, 16.0) * s;
     if amt <= 1e-4 && glow <= 1e-4 && split <= 1e-4 {
         return;
     }
@@ -1410,18 +1491,18 @@ fn apply_scanline_melt(
         return;
     }
 
-    let cell = (grid_scale.clamp(1, 32)) as usize;
+    let cell_f = (grid_scale.clamp(1, 32) as f32 * s).max(1.0);
     let step_div = step_frames.clamp(1, 8);
     let period_u = total_frames.max(1);
     let period = period_u as f32;
     let stepped_f = ((frame_index / step_div) * step_div) as f32;
     let spd = speed.clamp(0.1, 4.0);
     let phase = (stepped_f / period) * spd * std::f32::consts::TAU;
-    let wave_px = (wavelength.clamp(4.0, 80.0) * cell as f32).max(4.0);
+    let wave_px = (wavelength.clamp(4.0, 80.0) * cell_f).max(4.0);
 
     // Rolling phosphor scan bar normalized Y position (0..1, seamless over total_frames)
     let bar_y = ((stepped_f / period) * spd).fract() * h as f32;
-    let bar_half = (h as f32 * 0.085).max(12.0);
+    let bar_half = (h as f32 * 0.085).max(12.0 * s);
 
     let src = frame.rgba.clone();
     let src_ref = src.as_slice();
@@ -1432,7 +1513,8 @@ fn apply_scanline_melt(
         .enumerate()
         .for_each(|(y, out_row)| {
             // Snap wave row to dither block height so pixels never shear mid-block
-            let by = ((y / cell) * cell) as f32;
+            let row_block = (y as f32 / cell_f).floor();
+            let by = row_block * cell_f;
             // Distance to rolling phosphor bar (wrap-around seamless!)
             let mut dy_bar = (y as f32 - bar_y).abs();
             dy_bar = dy_bar.min(h as f32 - dy_bar);
@@ -1443,7 +1525,7 @@ fn apply_scanline_melt(
             let w1 = (by / wave_px * std::f32::consts::TAU + phase).sin();
             let w2 = (by / (wave_px * 0.43) * std::f32::consts::TAU - phase * 2.0).cos();
             let row_hash = hash_u32(
-                ((y / cell) as u32)
+                (row_block as u32)
                     .wrapping_mul(2654435761)
                     .wrapping_add(((stepped_f as u32) % period_u).wrapping_mul(17)),
             );
@@ -1453,13 +1535,13 @@ fn apply_scanline_melt(
                 0.0
             };
 
-            let max_shift = (amt * 14.0 + bar_boost * amt * 18.0) * cell as f32 * 0.5;
+            let max_shift = (amt * 14.0 + bar_boost * amt * 18.0) * cell_f * 0.5;
             let raw_shift = (w1 * 0.65 + w2 * 0.35 + tear * 0.55) * max_shift;
-            // Snap displacement to integer dither blocks for crisp pixel art
-            let shift_x = ((raw_shift / cell as f32).round() as isize) * cell as isize;
+            // Snap displacement to dither blocks for crisp pixel art
+            let shift_x = ((raw_shift / cell_f).round() * cell_f).round() as isize;
 
-            let chroma_px = ((split * (0.45 + 0.95 * bar_boost) / cell as f32).round() as isize)
-                * cell as isize;
+            let chroma_px =
+                (((split * (0.45 + 0.95 * bar_boost)) / cell_f).round() * cell_f).round() as isize;
             let row_off = y * w * 4;
 
             for x in 0..w {
@@ -1501,9 +1583,10 @@ fn apply_echo_trail(
     taps: u32,
     speed: f32,
     chroma_shift: f32,
+    s: f32,
 ) {
     let amt = amount.clamp(0.0, 1.0);
-    let dist = distance.clamp(2.0, 120.0);
+    let dist = (distance.clamp(2.0, 120.0) * s).clamp(2.0, 480.0);
     let n_taps = taps.clamp(2, 8) as usize;
     if amt <= 1e-4 {
         return;
@@ -1591,6 +1674,7 @@ fn apply_ascii_overlay(
     max_lum: f32,
     speed: f32,
     tint: Option<[u8; 3]>,
+    s: f32,
 ) {
     let op = opacity.clamp(0.0, 1.0);
     if op <= 1e-4 {
@@ -1603,9 +1687,17 @@ fn apply_ascii_overlay(
         return;
     }
 
+    let exact_int = (s - 1.0).abs() <= 1e-4;
     let cell = (cell_size.clamp(6, 32)) as usize;
-    let cols = w.div_ceil(cell);
-    let rows = h.div_ceil(cell);
+    let (cols, rows) = if exact_int {
+        (w.div_ceil(cell), h.div_ceil(cell))
+    } else {
+        let eff_cell = (cell as f32 * s).max(2.0);
+        (
+            canonical_grid_dim(frame.width, eff_cell) as usize,
+            canonical_grid_dim(frame.height, eff_cell) as usize,
+        )
+    };
 
     let ramp: Vec<char> = ascii_charsets()
         .into_iter()
@@ -1634,11 +1726,21 @@ fn apply_ascii_overlay(
     let mut cell_boost = vec![1.0f32; cols * rows];
 
     for cy in 0..rows {
-        let y0 = cy * cell;
-        let y1 = (y0 + cell).min(h);
+        let (y0, y1) = if exact_int {
+            let y0 = cy * cell;
+            (y0, (y0 + cell).min(h))
+        } else {
+            let y0 = (cy * h) / rows;
+            (y0, (((cy + 1) * h) / rows).max(y0 + 1).min(h))
+        };
         for cx in 0..cols {
-            let x0 = cx * cell;
-            let x1 = (x0 + cell).min(w);
+            let (x0, x1) = if exact_int {
+                let x0 = cx * cell;
+                (x0, (x0 + cell).min(w))
+            } else {
+                let x0 = (cx * w) / cols;
+                (x0, (((cx + 1) * w) / cols).max(x0 + 1).min(w))
+            };
             let mut sr = 0.0f32;
             let mut sg = 0.0f32;
             let mut sb = 0.0f32;
@@ -1724,15 +1826,25 @@ fn apply_ascii_overlay(
         .par_chunks_exact_mut(w * 4)
         .enumerate()
         .for_each(|(y, out_row)| {
-            let cy = (y / cell).min(rows - 1);
-            let ly = ((y % cell) * 8) / cell;
+            let (cy, ly) = if exact_int {
+                ((y / cell).min(rows - 1), ((y % cell) * 8) / cell)
+            } else {
+                let cy = ((y * rows) / h).min(rows - 1);
+                let ly = ((((y * rows) % h) * 8) / h).min(7);
+                (cy, ly)
+            };
             for x in 0..w {
-                let cx = (x / cell).min(cols - 1);
+                let (cx, lx) = if exact_int {
+                    ((x / cell).min(cols - 1), ((x % cell) * 8) / cell)
+                } else {
+                    let cx = ((x * cols) / w).min(cols - 1);
+                    let lx = ((((x * cols) % w) * 8) / w).min(7);
+                    (cx, lx)
+                };
                 let ci = cy * cols + cx;
                 if !active_ref[ci] {
                     continue;
                 }
-                let lx = ((x % cell) * 8) / cell;
                 let on = sample_glyph_8x8(chars_ref[ci], lx, ly);
                 let di = x * 4;
                 let sr = out_row[di] as f32 / 255.0;
@@ -1774,6 +1886,7 @@ fn apply_ink_bleed(
     pooling: f32,
     boil: f32,
     step_frames: u32,
+    s: f32,
 ) {
     let strn = strength.clamp(0.0, 1.0);
     if strn <= 1e-4 {
@@ -1782,7 +1895,8 @@ fn apply_ink_bleed(
     let w = frame.width as usize;
     let h = frame.height as usize;
     let base = to_float_rgb(frame);
-    let sp = spread.clamp(1.0, 12.0);
+    let base_sp = spread.clamp(1.0, 12.0);
+    let sp = (base_sp * s).clamp(1.0, 96.0);
     let rough = roughness.clamp(0.0, 1.0);
     let thresh = threshold.clamp(0.1, 0.9);
     let pool = pooling.clamp(0.0, 1.0);
@@ -1798,7 +1912,7 @@ fn apply_ink_bleed(
 
     // Multi-scale blur simulates ink soaking laterally through paper fibers & rounding sharp corners
     let soaked = gaussian_approx_rgb(&base, w, h, sp);
-    let wide = gaussian_approx_rgb(&soaked, w, h, (sp * 1.8).min(24.0));
+    let wide = gaussian_approx_rgb(&soaked, w, h, (sp * 1.8).min(160.0));
     let base_ref = base.as_slice();
     let soaked_ref = soaked.as_slice();
     let wide_ref = wide.as_slice();
@@ -1807,18 +1921,24 @@ fn apply_ink_bleed(
         .into_par_iter()
         .flat_map_iter(|y| {
             let yf = y as f32;
+            let yf_n = yf / s;
+            let ny_c = (yf_n / 3.0).floor() as u32;
+            let ny_f = yf_n.floor() as u32;
             (0..w).map(move |x| {
                 let xf = x as f32;
+                let xf_n = xf / s;
+                let nx_c = (xf_n / 3.0).floor() as u32;
+                let nx_f = xf_n.floor() as u32;
                 // Stable organic fiber grain + smooth living wave undulation (zero strobing static)
-                let n_coarse = hash_pixel_seed((x / 3) as u32, (y / 3) as u32, 19) - 0.5;
-                let n_fine = hash_pixel_seed(x as u32, y as u32, 73) - 0.5;
-                let wave_x = ((yf * 0.08 + xf * 0.03 + phase).sin()
-                    + (yf * 0.21 - phase).cos() * 0.45)
+                let n_coarse = hash_pixel_seed(nx_c, ny_c, 19) - 0.5;
+                let n_fine = hash_pixel_seed(nx_f, ny_f, 73) - 0.5;
+                let wave_x = ((yf_n * 0.08 + xf_n * 0.03 + phase).sin()
+                    + (yf_n * 0.21 - phase).cos() * 0.45)
                     * (0.55 + boil_amt * 0.65);
-                let wave_y = ((xf * 0.09 - yf * 0.03 + phase).cos()
-                    + (xf * 0.19 + phase).sin() * 0.45)
+                let wave_y = ((xf_n * 0.09 - yf_n * 0.03 + phase).cos()
+                    + (xf_n * 0.19 + phase).sin() * 0.45)
                     * (0.55 + boil_amt * 0.65);
-                let disp = (rough * 0.85 + boil_amt * 0.35) * (0.7 + sp * 0.22);
+                let disp = (rough * 0.85 + boil_amt * 0.35) * (0.7 + base_sp * 0.22) * s;
                 let sx = xf + (wave_x + n_coarse * 1.1) * disp;
                 let sy = yf + (wave_y + n_fine * 0.9) * disp;
 
@@ -1831,7 +1951,7 @@ fn apply_ink_bleed(
                 let lum_wide = luminance(wide_p[0], wide_p[1], wide_p[2]);
 
                 // Threshold-driven wet ink edge with gentle breathing contour modulation
-                let breath = (phase + (xf + yf) * 0.015).sin() * 0.045 * boil_amt;
+                let breath = (phase + (xf_n + yf_n) * 0.015).sin() * 0.045 * boil_amt;
                 let edge_jitter = (n_coarse * 0.12 + n_fine * 0.08) * rough + breath;
                 let knee = (0.14 - strn * 0.06).max(0.03);
                 let t = ((lum_blur + edge_jitter - (thresh - knee)) / (2.0 * knee)).clamp(0.0, 1.0);
@@ -1873,6 +1993,7 @@ fn apply_copyscan(
     speckle: f32,
     flicker: f32,
     step_frames: u32,
+    s: f32,
 ) {
     let con = contrast.clamp(0.0, 1.0);
     let noise = toner_noise.clamp(0.0, 1.0);
@@ -1903,8 +2024,9 @@ fn apply_copyscan(
     // Coherent vertical roller streaks stay stable horizontally while shimmering smoothly vertically
     let col_streaks: Vec<f32> = (0..w)
         .map(|x| {
-            let h1 = hash_u32((x as u32).wrapping_mul(2654435761));
-            let h2 = hash_u32(((x / 3) as u32).wrapping_mul(2246822519));
+            let cx = (x as f32 / s).floor() as u32;
+            let h1 = hash_u32(cx.wrapping_mul(2654435761));
+            let h2 = hash_u32((cx / 3).wrapping_mul(2246822519));
             let thin_line = if h1 > 0.945 { -(h1 - 0.945) * 10.5 } else { 0.0 };
             let band = (h2 - 0.5) * 0.22;
             (thin_line + band) * stk
@@ -1916,10 +2038,16 @@ fn apply_copyscan(
         .into_par_iter()
         .flat_map_iter(|y| {
             let yn = (y as f32 / (h.max(1) as f32)) * 2.0 - 1.0;
+            let yf_n = y as f32 / s;
+            let cy_f = yf_n.floor() as u32;
+            let cy_m = (yf_n / 2.0).floor() as u32;
             // Gentle smooth horizontal drift wave rather than rapid random line tearing
-            let row_shift = ((y as f32 * 0.05 + phase).sin()) * (stk * 0.35 + flk * 0.55);
+            let row_shift = ((yf_n * 0.05 + phase).sin()) * (stk * 0.35 + flk * 0.55) * s;
             (0..w).map(move |x| {
                 let xn = (x as f32 / (w.max(1) as f32)) * 2.0 - 1.0;
+                let xf_n = x as f32 / s;
+                let cx_f = xf_n.floor() as u32;
+                let cx_m = (xf_n / 2.0).floor() as u32;
                 let p = if stk > 0.05 || flk > 0.05 {
                     sample_bilinear(base_ref, w, h, x as f32 + row_shift, y as f32)
                 } else {
@@ -1936,13 +2064,11 @@ fn apply_copyscan(
 
                 // Calm dry toner grain + smoothly travelling roller sheen (gated to non-void pixels)
                 let grain_fine =
-                    (hash_pixel_seed(x as u32, y as u32, 311) - 0.5) * 0.34 * noise * void_gate;
-                let grain_mid = (hash_pixel_seed((x / 2) as u32, (y / 2) as u32, 577) - 0.5)
-                    * 0.22
-                    * noise
-                    * void_gate;
+                    (hash_pixel_seed(cx_f, cy_f, 311) - 0.5) * 0.34 * noise * void_gate;
+                let grain_mid =
+                    (hash_pixel_seed(cx_m, cy_m, 577) - 0.5) * 0.22 * noise * void_gate;
                 let streak_v =
-                    streak_ref[x] * (0.65 + 0.35 * ((y as f32 * 0.035 - phase).sin())) * void_gate;
+                    streak_ref[x] * (0.65 + 0.35 * ((yf_n * 0.035 - phase).sin())) * void_gate;
 
                 // Photocopy contrast crush S-curve + smooth lamp breath
                 let gain = 1.0 + con * 3.4;
@@ -1960,8 +2086,8 @@ fn apply_copyscan(
 
                 // Stable dust & subtle breathing speckles (never polluting pure black void)
                 if spk > 1e-3 && void_gate > 0.05 {
-                    let r_dust = hash_pixel_seed(x as u32, y as u32, 919);
-                    let r_blot = hash_pixel_seed((x / 2) as u32, (y / 2) as u32, 1301);
+                    let r_dust = hash_pixel_seed(cx_f, cy_f, 919);
+                    let r_blot = hash_pixel_seed(cx_m, cy_m, 1301);
                     if r_dust > 1.0 - spk * 0.020 {
                         let shimmer = 0.65 + 0.35 * (phase + r_dust * 31.0).sin();
                         let amt = 0.68 * spk * shimmer * void_gate;
@@ -1988,6 +2114,17 @@ fn apply_copyscan(
 /// Blends the rendered frame back over `source` using blend modes and optional Highlights / Shadows / Edges mask.
 /// Zero-cost fast path when `blend == Normal && opacity >= 0.999 && mask == None`.
 pub fn apply_compositor(frame: &mut ImageFrame, source: &ImageFrame, cfg: &CompositorConfig) {
+    let spatial_scale = compute_spatial_scale(source.width, source.height, frame.width, frame.height);
+    apply_compositor_with_scale(frame, source, cfg, spatial_scale);
+}
+
+/// Resolution-independent Output Compositor & Mask scaled by `spatial_scale`.
+pub fn apply_compositor_with_scale(
+    frame: &mut ImageFrame,
+    source: &ImageFrame,
+    cfg: &CompositorConfig,
+    spatial_scale: f32,
+) {
     let opacity = cfg.opacity.clamp(0.0, 1.0);
     if cfg.blend == CompositorBlend::Normal
         && opacity >= 0.999
@@ -2001,6 +2138,7 @@ pub fn apply_compositor(frame: &mut ImageFrame, source: &ImageFrame, cfg: &Compo
 
     let w = frame.width as usize;
     let h = frame.height as usize;
+    let edge_step = (spatial_scale.max(0.05).round() as usize).max(1);
 
     // Precompute source luminance for Highlights / Shadows / Edges mask
     let src_luma: Option<Vec<f32>> = if cfg.mask != CompositorMask::None {
@@ -2060,10 +2198,10 @@ pub fn apply_compositor(frame: &mut ImageFrame, source: &ImageFrame, cfg: &Compo
                     }
                     CompositorMask::Edges => {
                         let lum = luma_ref.unwrap();
-                        let xm = x.saturating_sub(1);
-                        let xp = (x + 1).min(w - 1);
-                        let ym = y.saturating_sub(1);
-                        let yp = (y + 1).min(h - 1);
+                        let xm = x.saturating_sub(edge_step);
+                        let xp = (x + edge_step).min(w - 1);
+                        let ym = y.saturating_sub(edge_step);
+                        let yp = (y + edge_step).min(h - 1);
                         let gx = -lum[ym * w + xm] + lum[ym * w + xp]
                             - 2.0 * lum[y * w + xm]
                             + 2.0 * lum[y * w + xp]
@@ -2160,6 +2298,7 @@ fn apply_ntsc_vhs(
     snow: f32,
     crt_curve: f32,
     step_frames: u32,
+    s: f32,
 ) {
     let bleed = chroma_bleed.clamp(0.0, 1.0);
     let ring = luma_ring.clamp(0.0, 1.0);
@@ -2195,14 +2334,18 @@ fn apply_ntsc_vhs(
     let src = to_float_rgb(frame);
     let mut signal = vec![[0.0f32; 3]; w * h];
 
-    // Radius scaling adapts nicely across preview vs full-res canvases
-    let res_scale = (w as f32 / 512.0).clamp(0.5, 2.5);
-    let i_radius = ((bleed * 9.0 * res_scale).round() as usize).clamp(0, 28);
-    let q_radius = ((bleed * 15.0 * res_scale).round() as usize).clamp(0, 40);
+    // Canonical resolution scaling: constant ratio across 768px playback, 1600px preview, and 4K+ export
+    let canon_w = w as f32 / s;
+    let base_scale = (canon_w / 512.0).clamp(0.5, 2.5);
+    let res_scale = (base_scale * s).max(0.25);
+    let i_radius = ((bleed * 9.0 * res_scale).round() as usize).clamp(0, 256);
+    let q_radius = ((bleed * 15.0 * res_scale).round() as usize).clamp(0, 360);
     let chroma_lag = (bleed * 3.0 * res_scale).round() as isize;
     let head_max = (h / 4).max(2).min(h);
     let head_rows = ((h as f32 * (0.025 + head * 0.045)).round() as usize).clamp(2.min(h), head_max);
+    let seam_h = (2.0 * s).round().max(2.0) as usize;
     let tear_center = ((phase / std::f32::consts::TAU).rem_euclid(1.0) * h as f32) as isize;
+    let dc_step = (s.round() as usize).max(1);
 
     signal
         .par_chunks_exact_mut(w)
@@ -2212,15 +2355,17 @@ fn apply_ntsc_vhs(
 
             // --- Stage 1: Per-scanline VHS H-sync jitter & head-switching shift ---
             let yf = y as f32;
+            let yf_n = yf / s;
+            let vhs_row = yf_n.floor() as u32;
             let mut shift_x = 0.0f32;
             if jitter > 0.001 {
-                let slow_wave = (yf * 0.024 + phase).sin() * 2.2
-                    + (yf * 0.071 - phase * 2.0).sin() * 1.1;
-                let line_noise = (ntsc_hash(y as u32, stepped, 101) - 0.5) * 3.6;
+                let slow_wave = (yf_n * 0.024 + phase).sin() * 2.2
+                    + (yf_n * 0.071 - phase * 2.0).sin() * 1.1;
+                let line_noise = (ntsc_hash(vhs_row, stepped, 101) - 0.5) * 3.6;
                 // Gentle rolling VHS tracking band
                 let dist_tear = ((y as isize - tear_center).abs()) as f32;
                 let tear_env = (1.0 - dist_tear / (14.0 * res_scale)).max(0.0);
-                let tear_kick = tear_env * tear_env * (ntsc_hash(y as u32, stepped, 211) - 0.35) * 18.0;
+                let tear_kick = tear_env * tear_env * (ntsc_hash(vhs_row, stepped, 211) - 0.35) * 18.0;
                 shift_x += (slow_wave + line_noise + tear_kick) * jitter * res_scale;
             }
 
@@ -2228,12 +2373,12 @@ fn apply_ntsc_vhs(
             if head > 0.001 && y + head_rows >= h {
                 let from_bottom = h - 1 - y;
                 let norm = 1.0 - (from_bottom as f32 / head_rows as f32); // 0 at top of bar -> 1 at bottom
-                let pull = (norm * norm * 24.0 + (ntsc_hash(y as u32, stepped, 307) - 0.5) * 6.0)
+                let pull = (norm * norm * 24.0 + (ntsc_hash(vhs_row, stepped, 307) - 0.5) * 6.0)
                     * head
                     * res_scale;
                 shift_x += pull;
                 // Crisp head-switching seam at the top edge of the bar
-                if from_bottom + 2 >= head_rows {
+                if from_bottom + seam_h >= head_rows {
                     head_static = head * 0.55;
                 }
             }
@@ -2291,11 +2436,11 @@ fn apply_ntsc_vhs(
 
             // Optional VHS tape dropout streak on this row (sparse, authentic)
             let dropout_active = snow_amt > 0.02
-                && ntsc_hash(y as u32, stepped, 419) < snow_amt * 0.055;
-            let dropout_start = (ntsc_hash(y as u32, stepped, 431) * w as f32) as usize;
+                && ntsc_hash(vhs_row, stepped, 419) < snow_amt * 0.055;
+            let dropout_start = (ntsc_hash(vhs_row, stepped, 431) * w as f32) as usize;
             let dropout_len =
-                ((6.0 + ntsc_hash(y as u32, stepped, 443) * 38.0) * res_scale) as usize;
-            let dropout_bright = ntsc_hash(y as u32, stepped, 457) > 0.35;
+                ((6.0 + ntsc_hash(vhs_row, stepped, 443) * 38.0) * res_scale) as usize;
+            let dropout_bright = ntsc_hash(vhs_row, stepped, 457) > 0.35;
 
             // --- Stage 3: Luma Ringing + 3.58MHz Dot Crawl + Tape Snow ---
             let d1 = (2.0 * res_scale).round().max(1.0) as usize;
@@ -2305,6 +2450,8 @@ fn apply_ntsc_vhs(
                 let mut yv = y_ch[x];
                 let mut iv = i_blur[x];
                 let mut qv = q_blur[x];
+                let xf_n = x as f32 / s;
+                let vhs_col = xf_n.floor() as u32;
 
                 // Composite luminance edge ringing (zero effect on flat pure-black areas)
                 if ring > 0.001 {
@@ -2320,14 +2467,14 @@ fn apply_ntsc_vhs(
 
                 // Animated 3.58MHz subcarrier dot crawl along chroma/luma transitions
                 if crawl > 0.001 {
-                    let xm = x.saturating_sub(1);
-                    let xp = (x + 1).min(w - 1);
+                    let xm = x.saturating_sub(dc_step);
+                    let xp = (x + dc_step).min(w - 1);
                     let c_edge = (i_ch[xp] - i_ch[xm]).abs()
                         + (q_ch[xp] - q_ch[xm]).abs()
                         + (y_ch[xp] - y_ch[xm]).abs() * 0.55;
                     if c_edge > 0.025 {
-                        let carrier = (x as f32 * std::f32::consts::FRAC_PI_2
-                            + yf * std::f32::consts::FRAC_PI_2
+                        let carrier = (xf_n * std::f32::consts::FRAC_PI_2
+                            + yf_n * std::f32::consts::FRAC_PI_2
                             + subcarrier_step)
                             .sin();
                         let mod_amt = (c_edge * 1.6).min(1.0) * crawl;
@@ -2339,7 +2486,7 @@ fn apply_ntsc_vhs(
 
                 // VHS head-switch seam static
                 if head_static > 0.01 {
-                    let h_n = ntsc_hash(x as u32, y as u32, stepped.wrapping_add(509));
+                    let h_n = ntsc_hash(vhs_col, vhs_row, stepped.wrapping_add(509));
                     if h_n > 0.62 {
                         yv = (yv + (h_n - 0.5) * head_static).clamp(0.0, 1.0);
                         iv *= 0.25;
@@ -2366,7 +2513,7 @@ fn apply_ntsc_vhs(
                         } else {
                             (yv * 5.0).min(1.0)
                         };
-                        let n = (ntsc_hash(x as u32, y as u32, stepped.wrapping_add(613)) - 0.5)
+                        let n = (ntsc_hash(vhs_col, vhs_row, stepped.wrapping_add(613)) - 0.5)
                             * 0.16
                             * snow_amt
                             * gate;
@@ -2386,14 +2533,15 @@ fn apply_ntsc_vhs(
         let k = curve * 0.18;
         let scan_depth = curve * 0.28;
         let vig_strength = curve * 0.42;
+        let scan_div = s.max(1.0);
 
         warped
             .par_chunks_exact_mut(w)
             .enumerate()
             .for_each(|(y, out_row)| {
                 let v = (y as f32 / hf) * 2.0 - 1.0;
-                // Crisp horizontal CRT phosphor scanline groove
-                let scan_wave = 0.5 + 0.5 * (y as f32 * std::f32::consts::PI).cos();
+                // Crisp horizontal CRT phosphor scanline groove (scales cleanly above 1600px without moiré)
+                let scan_wave = 0.5 + 0.5 * ((y as f32 / scan_div) * std::f32::consts::PI).cos();
                 let scan_mul = 1.0 - scan_depth * (1.0 - scan_wave);
 
                 for x in 0..w {
@@ -2515,7 +2663,7 @@ fn draw_hud_text(
     col: [u8; 3],
     alpha: f32,
 ) {
-    let s = scale.clamp(1, 3);
+    let s = scale.clamp(1, 8);
     let char_w = 8 * s;
     let char_h = 8 * s;
     let total_w = (text.chars().count() as i32) * char_w + 4;
@@ -2561,6 +2709,7 @@ fn apply_blob_track(
     connect_lines: bool,
     color: [u8; 3],
     opacity: f32,
+    s: f32,
 ) {
     let op = opacity.clamp(0.0, 1.0);
     if op <= 0.005 || (!show_boxes && !show_labels && !connect_lines) {
@@ -2716,14 +2865,19 @@ fn apply_blob_track(
         }
     }
 
-    let text_scale = if w >= 720 { 2 } else { 1 };
+    let base_text_scale = if (w as f32 / s) >= 720.0 { 2.0 } else { 1.0 };
+    let text_scale = (base_text_scale * s).round().clamp(1.0, 8.0) as i32;
+    let brk_min = (5.0 * s).round().max(3.0) as i32;
+    let brk_max = (22.0 * s).round().max(8.0) as i32;
+    let thick = (2.0 * s).round().clamp(1.0, 8.0) as i32;
+    let ch = (6.0 * s).round().clamp(3.0, 24.0) as i32;
 
     // 2. Bounding boxes, thick corner brackets, centroid crosshairs, and pixel telemetry
     for (bi, b) in blobs.iter().enumerate() {
         if show_boxes {
             let bw = (b.max_x - b.min_x).max(4);
             let bh = (b.max_y - b.min_y).max(4);
-            let brk = (bw.min(bh) / 4).clamp(5, 22);
+            let brk = (bw.min(bh) / 4).clamp(brk_min, brk_max);
 
             // Subtle hairline bounding frame
             draw_hud_line(rgba, w, h, b.min_x, b.min_y, b.max_x, b.min_y, color, op * 0.34);
@@ -2731,8 +2885,8 @@ fn apply_blob_track(
             draw_hud_line(rgba, w, h, b.min_x, b.min_y, b.min_x, b.max_y, color, op * 0.34);
             draw_hud_line(rgba, w, h, b.max_x, b.min_y, b.max_x, b.max_y, color, op * 0.34);
 
-            // Bold 2px L-shaped corner brackets
-            for t in 0..2 {
+            // Bold L-shaped corner brackets
+            for t in 0..thick {
                 // Top-left
                 draw_hud_line(rgba, w, h, b.min_x, b.min_y + t, b.min_x + brk, b.min_y + t, color, op);
                 draw_hud_line(rgba, w, h, b.min_x + t, b.min_y, b.min_x + t, b.min_y + brk, color, op);
@@ -2748,8 +2902,8 @@ fn apply_blob_track(
             }
 
             // Centroid crosshair
-            draw_hud_line(rgba, w, h, b.cx - 6, b.cy, b.cx + 6, b.cy, color, op * 0.92);
-            draw_hud_line(rgba, w, h, b.cx, b.cy - 6, b.cx, b.cy + 6, color, op * 0.92);
+            draw_hud_line(rgba, w, h, b.cx - ch, b.cy, b.cx + ch, b.cy, color, op * 0.92);
+            draw_hud_line(rgba, w, h, b.cx, b.cy - ch, b.cx, b.cy + ch, color, op * 0.92);
         }
 
         if show_labels {
@@ -2816,6 +2970,7 @@ fn apply_displacement(
     angle: f32,
     speed: f32,
     refract_chroma: f32,
+    s: f32,
 ) {
     let amt = strength.clamp(0.0, 1.0);
     if amt <= 0.002 {
@@ -2834,7 +2989,8 @@ fn apply_displacement(
     let phase = ((frame_index % total_frames.max(1)) as f32 / total)
         * std::f32::consts::TAU
         * speed.clamp(0.0, 4.0);
-    let sc = scale.clamp(4.0, 96.0);
+    let base_sc = scale.clamp(4.0, 96.0);
+    let sc = (base_sc * s).clamp(2.0, 512.0);
     let rad = angle.to_radians();
     let (sin_a, cos_a) = rad.sin_cos();
     let chroma = refract_chroma.clamp(0.0, 1.0);
@@ -2878,7 +3034,7 @@ fn apply_displacement(
                         let rx = xf - cx;
                         let ry = yf - cy;
                         let r = (rx * rx + ry * ry).sqrt();
-                        let sectors = (sc / 6.0).round().clamp(3.0, 16.0);
+                        let sectors = (base_sc / 6.0).round().clamp(3.0, 16.0);
                         let wedge = std::f32::consts::TAU / sectors;
                         let mut theta = (ry.atan2(rx) + rad + phase * 0.25).rem_euclid(wedge);
                         if theta > wedge * 0.5 {
@@ -3028,6 +3184,7 @@ fn apply_thermal(
 }
 
 /// Feature-snapped Voronoi crystal / low-poly triangulation with optional wireframe mesh.
+#[allow(clippy::too_many_arguments)]
 fn apply_low_poly(
     frame: &mut ImageFrame,
     cell_size: f32,
@@ -3036,6 +3193,7 @@ fn apply_low_poly(
     wireframe: f32,
     wire_color: Option<[u8; 3]>,
     mix: f32,
+    spatial_scale: f32,
 ) {
     let m = mix.clamp(0.0, 1.0);
     if m <= 0.002 {
@@ -3047,7 +3205,7 @@ fn apply_low_poly(
         return;
     }
 
-    let cell = cell_size.clamp(8.0, 80.0);
+    let cell = (cell_size.clamp(8.0, 80.0) * spatial_scale).clamp(4.0, 400.0);
     let jit = jitter.clamp(0.0, 1.0);
     let ew = edge_weight.clamp(0.0, 1.0);
     let wf_amt = wireframe.clamp(0.0, 1.0);
@@ -3207,7 +3365,8 @@ fn apply_low_poly(
 
                 if wf_amt > 0.01 {
                     let bd = border_dist[idx];
-                    let edge_a = ((1.4 - bd) / 1.4).clamp(0.0, 1.0) * wf_amt;
+                    let wire_w = (1.4 * spatial_scale).max(1.0);
+                    let edge_a = ((wire_w - bd) / wire_w).clamp(0.0, 1.0) * wf_amt;
                     if edge_a > 0.005 {
                         // Gate wireframe subtly on pure black voids so background stays clean
                         let lum = luminance(fcol[0], fcol[1], fcol[2]);
@@ -3279,6 +3438,7 @@ fn pixel_sort_metric(px: [u8; 4], key: PixelSortKey) -> f32 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sort_pixel_line(
     line: &mut [[u8; 4]],
     key: PixelSortKey,
@@ -3287,10 +3447,12 @@ fn sort_pixel_line(
     reverse: bool,
     span_break: f32,
     seed: u32,
+    s: f32,
 ) {
     let n = line.len();
     let mut i = 0usize;
     let brk = span_break.clamp(0.0, 1.0) * 0.14;
+    let canon_seed = (seed as f32 / s).floor() as u32;
     while i < n {
         let lum_i = luminance(
             line[i][0] as f32 / 255.0,
@@ -3302,6 +3464,7 @@ fn sort_pixel_line(
             continue;
         }
         let start = i;
+        let mut prev_canon_i = (i as f32 / s).floor() as u32;
         i += 1;
         while i < n {
             let lum_c = luminance(
@@ -3312,8 +3475,14 @@ fn sort_pixel_line(
             if lum_c < low || lum_c > high {
                 break;
             }
-            if brk > 0.002 && ntsc_hash(i as u32, seed, 811) < brk {
-                break;
+            if brk > 0.002 {
+                let canon_i = (i as f32 / s).floor() as u32;
+                if canon_i != prev_canon_i {
+                    prev_canon_i = canon_i;
+                    if ntsc_hash(canon_i, canon_seed, 811) < brk {
+                        break;
+                    }
+                }
             }
             i += 1;
         }
@@ -3346,6 +3515,7 @@ fn apply_pixel_sort(
     span_break: f32,
     drift_speed: f32,
     mix: f32,
+    s: f32,
 ) {
     let m = mix.clamp(0.0, 1.0);
     if m <= 0.002 {
@@ -3382,7 +3552,7 @@ fn apply_pixel_sort(
                         .chunks_exact(4)
                         .map(|p| [p[0], p[1], p[2], p[3]])
                         .collect();
-                    sort_pixel_line(&mut line, sort_by, low, high, reverse, span_break, y as u32);
+                    sort_pixel_line(&mut line, sort_by, low, high, reverse, span_break, y as u32, s);
                     for (x, px) in line.into_iter().enumerate() {
                         let di = x * 4;
                         row[di..di + 4].copy_from_slice(&px);
@@ -3399,7 +3569,7 @@ fn apply_pixel_sort(
                             [orig[idx], orig[idx + 1], orig[idx + 2], orig[idx + 3]]
                         })
                         .collect();
-                    sort_pixel_line(&mut line, sort_by, low, high, reverse, span_break, x as u32);
+                    sort_pixel_line(&mut line, sort_by, low, high, reverse, span_break, x as u32, s);
                     line
                 })
                 .collect();
@@ -3425,7 +3595,7 @@ fn apply_pixel_sort(
                         coords.push((x, y));
                         line.push([orig[idx], orig[idx + 1], orig[idx + 2], orig[idx + 3]]);
                     }
-                    sort_pixel_line(&mut line, sort_by, low, high, reverse, span_break, d as u32);
+                    sort_pixel_line(&mut line, sort_by, low, high, reverse, span_break, d as u32, s);
                     coords
                         .into_iter()
                         .zip(line)
@@ -3444,7 +3614,7 @@ fn apply_pixel_sort(
             let cx = w as f32 * 0.5;
             let cy = h as f32 * 0.5;
             let max_r = (cx * cx + cy * cy).sqrt().ceil() as usize;
-            let num_rays = (w.max(h) * 3).clamp(360, 2400);
+            let num_rays = (w.max(h) * 3).clamp(360, 12000);
             for ray in 0..num_rays {
                 let ang = (ray as f32 / num_rays as f32) * std::f32::consts::TAU;
                 let (sa, ca) = ang.sin_cos();
@@ -3467,7 +3637,7 @@ fn apply_pixel_sort(
                     coords.push((ux, uy));
                     line.push([orig[idx], orig[idx + 1], orig[idx + 2], orig[idx + 3]]);
                 }
-                sort_pixel_line(&mut line, sort_by, low, high, reverse, span_break, ray as u32);
+                sort_pixel_line(&mut line, sort_by, low, high, reverse, span_break, ray as u32, s);
                 for ((ux, uy), px) in coords.into_iter().zip(line) {
                     let idx = (uy * w + ux) * 4;
                     sorted[idx..idx + 4].copy_from_slice(&px);
@@ -3619,6 +3789,7 @@ fn apply_datamosh(
     refresh_interval: u32,
     chroma_smear: f32,
     video_ctx: Option<&VideoFrameContext<'_>>,
+    s: f32,
 ) {
     let amt = amount.clamp(0.0, 1.0);
     if amt <= 0.002 {
@@ -3630,7 +3801,7 @@ fn apply_datamosh(
 
     let w = frame.width as usize;
     let h = frame.height as usize;
-    let bs = (block_size.clamp(8, 32)) as usize;
+    let bs = (block_size.clamp(8, 32) as f32 * s).round().clamp(4.0, 128.0) as usize;
     let bx_cnt = w.div_ceil(bs);
     let by_cnt = h.div_ceil(bs);
 

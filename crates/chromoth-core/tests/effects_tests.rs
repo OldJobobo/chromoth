@@ -1,6 +1,8 @@
 use chromoth_core::{
-    build_effect_layer, generate_sample_image, render_frame, render_frame_at_time, AlgorithmId,
-    EffectLayer, EffectParams, ImageFrame, PipelineConfig, TintBlendMode,
+    adjust::resize_frame_if_needed, build_effect_layer, compute_spatial_scale,
+    generate_sample_image, render_frame, render_frame_at_time, AlgorithmId, EffectLayer,
+    EffectParams, ImageFrame, PipelineConfig, PixelSortAxis, PixelSortKey, RenderMode,
+    TintBlendMode, CANONICAL_REF_DIM,
 };
 
 #[test]
@@ -196,6 +198,191 @@ fn corona_pulse_scanline_melt_and_echo_trail_animate_and_loop_seamlessly() {
         assert_eq!(
             f0.frame.rgba, f48.frame.rgba,
             "Expected {kind} to loop seamlessly over 48 frames at speed=1.0"
+        );
+    }
+}
+
+fn mean_abs_rgb_diff(a: &ImageFrame, b: &ImageFrame) -> f32 {
+    assert_eq!(a.width, b.width);
+    assert_eq!(a.height, b.height);
+    let mut sum = 0.0f64;
+    let count = (a.width as usize * a.height as usize * 3) as f64;
+    for (pa, pb) in a.rgba.chunks_exact(4).zip(b.rgba.chunks_exact(4)) {
+        sum += (pa[0] as f64 - pb[0] as f64).abs();
+        sum += (pa[1] as f64 - pb[1] as f64).abs();
+        sum += (pa[2] as f64 - pb[2] as f64).abs();
+    }
+    (sum / count) as f32
+}
+
+#[test]
+fn spatial_scale_preserves_small_sources_and_unifies_4k_tiers() {
+    assert!((compute_spatial_scale(128, 96, 128, 96) - 1.0).abs() < 1e-6);
+    assert!((compute_spatial_scale(960, 680, 960, 680) - 1.0).abs() < 1e-6);
+    assert!((compute_spatial_scale(960, 680, 768, 544) - 0.8).abs() < 1e-6);
+
+    let s_play = compute_spatial_scale(3840, 2160, 768, 432);
+    let s_pause = compute_spatial_scale(3840, 2160, 1600, 900);
+    let s_4k = compute_spatial_scale(3840, 2160, 3840, 2160);
+    assert!((s_pause - 1.0).abs() < 1e-6);
+    assert!(((s_play / 768.0) - (1.0 / CANONICAL_REF_DIM)).abs() < 1e-6);
+    assert!(((s_pause / 1600.0) - (1.0 / CANONICAL_REF_DIM)).abs() < 1e-6);
+    assert!(((s_4k / 3840.0) - (1.0 / CANONICAL_REF_DIM)).abs() < 1e-6);
+}
+
+#[test]
+fn wysiwyg_parity_between_preview_playback_and_full_res_export() {
+    // High-res (> 1600px) source exercising playback (768), paused preview (1600), and full-res export (2400)
+    let src = generate_sample_image(2400, 1350);
+
+    let full_stack = vec![
+        EffectLayer {
+            id: "ps".into(),
+            enabled: true,
+            mix: 1.0,
+            params: EffectParams::PixelSort {
+                axis: PixelSortAxis::Horizontal,
+                sort_by: PixelSortKey::Luminance,
+                low_threshold: 0.25,
+                high_threshold: 0.85,
+                reverse: false,
+                span_break: 0.22,
+                drift_speed: 0.0,
+                mix: 0.65,
+            },
+        },
+        EffectLayer {
+            id: "ca".into(),
+            enabled: true,
+            mix: 1.0,
+            params: EffectParams::ChromaticAberration {
+                offset_x: 12.0,
+                offset_y: 2.0,
+                radial: 0.35,
+                mix: 1.0,
+            },
+        },
+        EffectLayer {
+            id: "glow".into(),
+            enabled: true,
+            mix: 1.0,
+            params: EffectParams::EpsilonGlow {
+                threshold: 0.55,
+                intensity: 1.5,
+                radius: 24.0,
+                soft_knee: 0.12,
+                tint: None,
+            },
+        },
+        EffectLayer {
+            id: "vhs".into(),
+            enabled: true,
+            mix: 1.0,
+            params: EffectParams::NtscVhs {
+                chroma_bleed: 0.7,
+                luma_ring: 0.5,
+                dot_crawl: 0.4,
+                tape_jitter: 0.35,
+                head_switch: 0.5,
+                snow: 0.15,
+                crt_curve: 0.25,
+                step_frames: 2,
+            },
+        },
+    ];
+
+    // 1. Ordered dithering (Bayer4x4) + full FX stack: strict pixel-level & perceptual parity
+    let mut bayer_cfg = PipelineConfig::default();
+    bayer_cfg.algorithm.id = AlgorithmId::Bayer4x4;
+    bayer_cfg.algorithm.scale = 4;
+    bayer_cfg.effect_stack = full_stack.clone();
+
+    let playback = render_frame_at_time(&src, &bayer_cfg, &[], 12, Some(768)).unwrap();
+    let paused = render_frame_at_time(&src, &bayer_cfg, &[], 12, Some(1600)).unwrap();
+    let full = render_frame_at_time(&src, &bayer_cfg, &[], 12, None).unwrap();
+
+    assert_eq!((paused.grid_width, paused.grid_height), (full.grid_width, full.grid_height));
+    assert_eq!((playback.grid_width, playback.grid_height), (paused.grid_width, paused.grid_height));
+
+    let paused_thumb = resize_frame_if_needed(&paused.frame, 160);
+    let play_thumb = resize_frame_if_needed(&playback.frame, 160);
+    let full_thumb = resize_frame_if_needed(&full.frame, 160);
+    let diff_bayer_pause = mean_abs_rgb_diff(&paused_thumb, &full_thumb);
+    let diff_bayer_play = mean_abs_rgb_diff(&play_thumb, &full_thumb);
+    assert!(
+        diff_bayer_pause < 6.0,
+        "Expected Bayer paused (1600px) and full (2400px) perceptual parity, got MAD={diff_bayer_pause:.2}"
+    );
+    assert!(
+        diff_bayer_play < 9.0,
+        "Expected Bayer playback (768px) and full (2400px) perceptual parity, got MAD={diff_bayer_play:.2}"
+    );
+
+    // 2. Error-diffusion (Atkinson) + full FX stack: identical canonical grid & perceptual parity
+    let mut atk_cfg = PipelineConfig::default();
+    atk_cfg.algorithm.id = AlgorithmId::Atkinson;
+    atk_cfg.algorithm.scale = 4;
+    atk_cfg.effect_stack = full_stack;
+
+    let atk_play = render_frame_at_time(&src, &atk_cfg, &[], 12, Some(768)).unwrap();
+    let atk_pause = render_frame_at_time(&src, &atk_cfg, &[], 12, Some(1600)).unwrap();
+    let atk_full = render_frame_at_time(&src, &atk_cfg, &[], 12, None).unwrap();
+
+    assert_eq!((atk_pause.grid_width, atk_pause.grid_height), (atk_full.grid_width, atk_full.grid_height));
+    assert_eq!((atk_play.grid_width, atk_play.grid_height), (atk_pause.grid_width, atk_pause.grid_height));
+
+    let atk_pause_t = resize_frame_if_needed(&atk_pause.frame, 160);
+    let atk_play_t = resize_frame_if_needed(&atk_play.frame, 160);
+    let atk_full_t = resize_frame_if_needed(&atk_full.frame, 160);
+    let diff_atk_pause = mean_abs_rgb_diff(&atk_pause_t, &atk_full_t);
+    let diff_atk_play = mean_abs_rgb_diff(&atk_play_t, &atk_full_t);
+    assert!(
+        diff_atk_pause < 6.0,
+        "Expected Atkinson paused (1600px) and full (2400px) perceptual parity, got MAD={diff_atk_pause:.2}"
+    );
+    assert!(
+        diff_atk_play < 9.0,
+        "Expected Atkinson playback (768px) and full (2400px) perceptual parity, got MAD={diff_atk_play:.2}"
+    );
+}
+
+#[test]
+fn wysiwyg_grid_parity_for_ascii_shape_shifter_riso_and_plotter() {
+    let src = generate_sample_image(2400, 1350);
+
+    for mode in [RenderMode::Ascii, RenderMode::ShapeShifter] {
+        let mut cfg = PipelineConfig::default();
+        cfg.mode = mode;
+        cfg.ascii.cell_size = 12;
+        cfg.shape_shifter.cell_size = 12;
+
+        let play = render_frame(&src, &cfg, Some(768)).unwrap();
+        let pause = render_frame(&src, &cfg, Some(1600)).unwrap();
+        let full = render_frame(&src, &cfg, None).unwrap();
+
+        assert_eq!(
+            (pause.grid_width, pause.grid_height),
+            (full.grid_width, full.grid_height),
+            "Mode {mode:?} paused vs full grid mismatch"
+        );
+        assert_eq!(
+            (play.grid_width, play.grid_height),
+            (pause.grid_width, pause.grid_height),
+            "Mode {mode:?} playback vs paused grid mismatch"
+        );
+    }
+
+    for mode in [RenderMode::Risograph, RenderMode::Plotter] {
+        let mut cfg = PipelineConfig::default();
+        cfg.mode = mode;
+        let pause = render_frame(&src, &cfg, Some(1600)).unwrap();
+        let full = render_frame(&src, &cfg, None).unwrap();
+        let p_thumb = resize_frame_if_needed(&pause.frame, 160);
+        let f_thumb = resize_frame_if_needed(&full.frame, 160);
+        let mad = mean_abs_rgb_diff(&p_thumb, &f_thumb);
+        assert!(
+            mad < 10.0,
+            "Mode {mode:?} paused (1600px) vs full (2400px) perceptual drift too high: MAD={mad:.2}"
         );
     }
 }

@@ -2,7 +2,17 @@
 
 All notable changes to **Chromoth** are documented in this file.
 
-## [0.2.0] - 2026-11-26 (Alpha)
+## [0.2.0-alpha.2] - 2026-11-27
+
+### Fixed
+- **Resolution-Independent WYSIWYG Rendering (`chromoth-core`):** Fixed a preview-vs-export mismatch on 4K/8K sources where effects and dither grids shrank proportionally on full-resolution PNG, MP4/WebM/GIF, SVG, and CLI exports. Introduced canonical spatial scaling (`CANONICAL_REF_DIM = 1600.0`) across all 5 render modes (`Dither`, `Ascii`, `ShapeShifter`, `Risograph`, `Plotter`), SVG exports, Compositor edge masks, and all 24 Post-FX layers — including uncapping `NtscVhs` chroma bleed/jitter/scanlines and canonicalizing `PixelSort` span breaks. Sources `<= 1600px` remain 100% pixel-exact.
+- **No More Play/Pause Resolution Jump (`chromoth-studio`):** Unified default playback and paused preview resolution at `1600px` (leveraging the RAM frame cache for full-FPS looping after pass 1) so hitting Play/Pause never enlarges or shifts `scale: 1` dither dots.
+
+### Added
+- **Viewport `HD` / `PROXY` Playback Toggle:** Added an optional `HD` (`1600px` WYSIWYG default) / `PROXY` (`768px` fast draft) pill in the top-right viewport toolbar; switching back to `HD` automatically upgrades cached proxy frames.
+- **WYSIWYG Parity Regression Tests:** Added automated resolution-tier parity tests across `Bayer4x4`, `Atkinson`, `Ascii`, `ShapeShifter`, `Risograph`, and `Plotter` in `crates/chromoth-core/tests/effects_tests.rs`.
+
+## [0.2.0-alpha.1] - 2026-11-26 (Alpha)
 
 First Linux Alpha release of **Chromoth — Print, Raster & Signal Studio**.
 

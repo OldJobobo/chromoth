@@ -504,9 +504,10 @@ export function App() {
   });
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const [isNativeDragOver, setIsNativeDragOver] = useState(false);
+  const [playbackProxy, setPlaybackProxy] = useState(false);
 
-  const PLAYBACK_MAX_DIM = 768;
-  const PAUSED_MAX_DIM = 1600;
+  const PLAYBACK_PROXY_DIM = 768;
+  const PREVIEW_MAX_DIM = 1600;
   const MAX_CACHE_FRAMES = 240;
 
   const configCacheKey = useMemo(() => JSON.stringify(config), [config]);
@@ -533,6 +534,7 @@ export function App() {
     frameIndex: number;
     sig: string;
     playing: boolean;
+    useProxy: boolean;
     includeOriginal: boolean;
   } | null>(null);
 
@@ -561,21 +563,24 @@ export function App() {
       frameIndex: number,
       sig: string,
       playing: boolean,
+      useProxy: boolean,
       includeOriginal: boolean
     ) => {
+      const desiredMaxDim = playing && useProxy ? PLAYBACK_PROXY_DIM : PREVIEW_MAX_DIM;
+      const targetDim = Math.min(
+        activeSourceDimRef.current || desiredMaxDim,
+        desiredMaxDim
+      );
+
       // Fast-path RAM preview cache hit
       if (frameCacheRef.current.sig === sig) {
         const cached = frameCacheRef.current.frames.get(frameIndex);
         if (cached && (!includeOriginal || cached.originalDataUrl)) {
           setPreview(cached);
           const cachedDim = Math.max(cached.width, cached.height);
-          const targetPausedDim = Math.min(
-            activeSourceDimRef.current || PAUSED_MAX_DIM,
-            PAUSED_MAX_DIM
-          );
-          // During playback always serve straight from RAM (0ms).
-          // When paused, serve instantly and only upgrade in background if cached at playback res.
-          if (playing || cachedDim >= targetPausedDim - 2) {
+          // Serve straight from RAM (0ms) when cached frame already meets target resolution
+          // (or during explicit proxy playback). Upgrade in background if cached at proxy res.
+          if ((playing && useProxy) || cachedDim >= targetDim - 2) {
             // Keep backend playhead synchronized so Live Control snapshot/export sees the exact frame
             void syncPlayhead(sourceId, frameIndex).catch(() => {});
             // Invalidate any stale in-flight render so it cannot overwrite this cached frame
@@ -593,6 +598,7 @@ export function App() {
           frameIndex,
           sig,
           playing,
+          useProxy,
           includeOriginal,
         };
         return;
@@ -607,6 +613,7 @@ export function App() {
         frameIndex: number;
         sig: string;
         playing: boolean;
+        useProxy: boolean;
         includeOriginal: boolean;
       } | null = {
         sourceId,
@@ -614,6 +621,7 @@ export function App() {
         frameIndex,
         sig,
         playing,
+        useProxy,
         includeOriginal,
       };
 
@@ -622,19 +630,28 @@ export function App() {
           const job = current;
           pendingRenderRef.current = null;
 
-          // Re-check RAM cache in case a queued job is already cached
-          if (job.playing && frameCacheRef.current.sig === job.sig) {
+          const maxPreviewDim =
+            job.playing && job.useProxy ? PLAYBACK_PROXY_DIM : PREVIEW_MAX_DIM;
+          const jobTargetDim = Math.min(
+            activeSourceDimRef.current || maxPreviewDim,
+            maxPreviewDim
+          );
+
+          // Re-check RAM cache in case a queued job is already cached at target resolution
+          if (frameCacheRef.current.sig === job.sig) {
             const cached = frameCacheRef.current.frames.get(job.frameIndex);
             if (cached && (!job.includeOriginal || cached.originalDataUrl)) {
-              setPreview(cached);
-              void syncPlayhead(job.sourceId, job.frameIndex).catch(() => {});
-              current = pendingRenderRef.current;
-              continue;
+              const cachedDim = Math.max(cached.width, cached.height);
+              if ((job.playing && job.useProxy) || cachedDim >= jobTargetDim - 2) {
+                setPreview(cached);
+                void syncPlayhead(job.sourceId, job.frameIndex).catch(() => {});
+                current = pendingRenderRef.current;
+                continue;
+              }
             }
           }
 
           const gen = ++generationRef.current;
-          const maxPreviewDim = job.playing ? PLAYBACK_MAX_DIM : PAUSED_MAX_DIM;
 
           try {
             const res = await renderPreview({
@@ -786,9 +803,19 @@ export function App() {
       currentFrame,
       cacheSignature,
       isPlaying,
+      playbackProxy,
       wantVideoSplitOrig
     );
-  }, [source, config, currentFrame, cacheSignature, isPlaying, wantVideoSplitOrig, flushRender]);
+  }, [
+    source,
+    config,
+    currentFrame,
+    cacheSignature,
+    isPlaying,
+    playbackProxy,
+    wantVideoSplitOrig,
+    flushRender,
+  ]);
 
   // Keep backend UI flags mirrored for `chromoth live state`
   useEffect(() => {
@@ -1761,6 +1788,7 @@ export function App() {
             preview={preview}
             isRendering={isRendering}
             splitCompare={splitCompare}
+            playbackProxy={playbackProxy}
             showRack={showRack}
             rackLayout={rackLayout}
             showTimeline={showTimeline}
@@ -1769,6 +1797,7 @@ export function App() {
             totalFrames={config.timeline.totalFrames}
             externalDragOver={isNativeDragOver}
             onToggleSplit={() => setSplitCompare((v) => !v)}
+            onTogglePlaybackProxy={() => setPlaybackProxy((v) => !v)}
             onToggleRack={() => setShowRack((v) => !v)}
             onToggleRackLayout={() =>
               setRackLayout((l) => {

@@ -20,6 +20,7 @@ pub mod temporal;
 pub mod types;
 pub mod vector_export;
 
+pub use adjust::{compute_spatial_scale, CANONICAL_REF_DIM};
 pub use algorithms::{algorithm_registry, AlgorithmDescriptor};
 pub use ascii::{ascii_charsets, render_ascii_text, AsciiCharset};
 pub use batch::{run_batch_processing, BatchOutputFormat, BatchReport, BatchResizeMode};

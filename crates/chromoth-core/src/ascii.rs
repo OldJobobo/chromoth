@@ -1,7 +1,10 @@
 use rayon::prelude::*;
 use serde::Serialize;
 
-use crate::adjust::{apply_pre_adjust, downscale_virtual_grid};
+use crate::adjust::{
+    apply_pre_adjust, canonical_grid_dim, compute_spatial_scale, downscale_virtual_grid,
+    downscale_virtual_grid_to,
+};
 use crate::palette::{luminance, PaletteSampler};
 use crate::temporal::{apply_temporal_variation, evaluate_config_at_frame};
 use crate::types::{AsciiConfig, DitherError, ImageFrame, PipelineConfig};
@@ -123,9 +126,31 @@ pub fn render_ascii_frame(
     sampler: &PaletteSampler,
     frame_index: u32,
 ) -> (Vec<u8>, u32, u32) {
+    render_ascii_frame_scaled(adjusted, width, height, cfg, sampler, frame_index, 1.0)
+}
+
+/// Resolution-independent ASCII/Unicode renderer scaled by `spatial_scale`.
+pub fn render_ascii_frame_scaled(
+    adjusted: &[[f32; 4]],
+    width: u32,
+    height: u32,
+    cfg: &PipelineConfig,
+    sampler: &PaletteSampler,
+    frame_index: u32,
+    spatial_scale: f32,
+) -> (Vec<u8>, u32, u32) {
     let ac = &cfg.ascii;
+    let s = spatial_scale.max(0.05);
     let cell = ac.cell_size.clamp(6, 32);
-    let (mut grid, cols, rows) = downscale_virtual_grid(adjusted, width, height, cell);
+    let exact_int = (s - 1.0).abs() <= 1e-4;
+    let (mut grid, cols, rows) = if exact_int {
+        downscale_virtual_grid(adjusted, width, height, cell)
+    } else {
+        let eff_cell = (cell as f32 * s).max(2.0);
+        let target_cols = canonical_grid_dim(width, eff_cell);
+        let target_rows = canonical_grid_dim(height, eff_cell);
+        downscale_virtual_grid_to(adjusted, width, height, target_cols, target_rows)
+    };
 
     apply_temporal_variation(
         &mut grid,
@@ -206,11 +231,21 @@ pub fn render_ascii_frame(
     out.par_chunks_exact_mut(w * 4)
         .enumerate()
         .for_each(|(y, row)| {
-            let gy = (y / cell_u).min(rows_u - 1);
-            let ly = ((y % cell_u) * 8 / cell_u).min(7);
+            let (gy, ly) = if exact_int {
+                ((y / cell_u).min(rows_u - 1), ((y % cell_u) * 8 / cell_u).min(7))
+            } else {
+                let gy = ((y * rows_u) / h).min(rows_u - 1);
+                let ly = ((((y * rows_u) % h) * 8) / h).min(7);
+                (gy, ly)
+            };
             for x in 0..w {
-                let gx = (x / cell_u).min(cols_u - 1);
-                let lx = ((x % cell_u) * 8 / cell_u).min(7);
+                let (gx, lx) = if exact_int {
+                    ((x / cell_u).min(cols_u - 1), ((x % cell_u) * 8 / cell_u).min(7))
+                } else {
+                    let gx = ((x * cols_u) / w).min(cols_u - 1);
+                    let lx = ((((x * cols_u) % w) * 8) / w).min(7);
+                    (gx, lx)
+                };
                 let (ch, fg, alpha) = cell_data[gy * cols_u + gx];
                 let on = sample_glyph_8x8(ch, lx, ly);
                 let di = x * 4;
@@ -246,7 +281,15 @@ pub fn render_ascii_text(
     crate::modulators::apply_modulators_to_config(&mut effective, frame_index, None);
     let adjusted = apply_pre_adjust(source, &effective.pre_adjust);
     let cell = effective.ascii.cell_size.clamp(6, 32);
-    let (mut grid, cols, rows) = downscale_virtual_grid(&adjusted, source.width, source.height, cell);
+    let spatial_scale = compute_spatial_scale(source.width, source.height, source.width, source.height);
+    let (mut grid, cols, rows) = if (spatial_scale - 1.0).abs() <= 1e-4 {
+        downscale_virtual_grid(&adjusted, source.width, source.height, cell)
+    } else {
+        let eff_cell = (cell as f32 * spatial_scale).max(2.0);
+        let target_cols = canonical_grid_dim(source.width, eff_cell);
+        let target_rows = canonical_grid_dim(source.height, eff_cell);
+        downscale_virtual_grid_to(&adjusted, source.width, source.height, target_cols, target_rows)
+    };
 
     apply_temporal_variation(
         &mut grid,
