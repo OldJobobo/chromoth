@@ -178,10 +178,18 @@ pub(crate) fn render_session_frame_deterministic(
     final_out.ok_or_else(|| "Failed to render frame".to_string())
 }
 
-fn compute_render_sig(config: &PipelineConfig, max_dim: Option<u32>, audio_rev: u64) -> u64 {
+fn compute_render_sig(
+    config: &PipelineConfig,
+    user_palettes: &[Palette],
+    max_dim: Option<u32>,
+    audio_rev: u64,
+) -> u64 {
     let mut hasher = DefaultHasher::new();
     if let Ok(json) = serde_json::to_string(config) {
         json.hash(&mut hasher);
+    }
+    if let Some(active_pal) = user_palettes.iter().find(|p| p.id == config.color.palette_id) {
+        active_pal.colors.hash(&mut hasher);
     }
     max_dim.hash(&mut hasher);
     audio_rev.hash(&mut hasher);
@@ -924,21 +932,25 @@ fn import_palette_file(
 
 #[tauri::command]
 fn export_palette_file(
-    palette_id: String,
+    palette_id: Option<String>,
+    palette: Option<Palette>,
     path: String,
     format: PaletteFileFormat,
     state: State<'_, AppState>,
 ) -> Result<u64, String> {
-    let palette = {
+    let resolved = if let Some(draft) = palette.filter(|p| !p.colors.is_empty()) {
+        draft
+    } else {
+        let id = palette_id.ok_or_else(|| "Missing palette or paletteId".to_string())?;
         let guard = state
             .palettes
             .lock()
             .map_err(|_| "Palette store lock poisoned".to_string())?;
         guard
-            .find(&palette_id)
-            .ok_or_else(|| format!("Palette '{palette_id}' not found"))?
+            .find(&id)
+            .ok_or_else(|| format!("Palette '{id}' not found"))?
     };
-    let bytes = export_palette_bytes(&palette, format).map_err(|e| e.to_string())?;
+    let bytes = export_palette_bytes(&resolved, format).map_err(|e| e.to_string())?;
     std::fs::write(&path, &bytes).map_err(|e| format!("Failed to write palette file: {e}"))?;
     Ok(bytes.len() as u64)
 }
@@ -1231,6 +1243,7 @@ async fn render_preview(
     let max_dim = request.max_preview_dim.or(Some(1600));
     let keep_prev = config_needs_sequential_frames(&request.config);
     let include_original = request.include_original.unwrap_or(false);
+    let user_palettes = snapshot_user_palettes(&state)?;
 
     let (
         source,
@@ -1265,7 +1278,12 @@ async fn render_preview(
         guard.latest_generation = request.generation;
         guard.live_config = request.config.clone();
         guard.current_frame = frame_idx;
-        let render_sig = compute_render_sig(&request.config, max_dim, guard.audio_revision);
+        let render_sig = compute_render_sig(
+            &request.config,
+            &user_palettes,
+            max_dim,
+            guard.audio_revision,
+        );
         let src = guard
             .frame_for_index(frame_idx)
             .ok_or_else(|| "No source image loaded".to_string())?;
@@ -1342,7 +1360,6 @@ async fn render_preview(
         )
     };
 
-    let user_palettes = snapshot_user_palettes(&state)?;
     let config = request.config;
 
     let rendered = tokio::task::spawn_blocking(move || {

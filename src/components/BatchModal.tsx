@@ -11,6 +11,7 @@ import {
   pickBatchOutputDirectory,
   runBatchJob,
 } from "../lib/tauriBridge";
+import { useModalDismiss } from "../lib/useDismissableLayer";
 
 interface BatchModalProps {
   config: PipelineConfig;
@@ -86,15 +87,32 @@ export function BatchModal({ config, onNotify, onClose }: BatchModalProps) {
     }
   };
 
+  const { backdropProps, dialogRef } = useModalDismiss({ onClose, disabled: running });
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card modal-card-wide" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop" {...backdropProps}>
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="modal-card modal-card-wide"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="batch-modal-title"
+      >
         <div className="modal-header">
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Layers size={15} />
-            <h2 className="modal-title">Batch Processor</h2>
+            <h2 id="batch-modal-title" className="modal-title">
+              Batch Processor
+            </h2>
           </div>
-          <button className="btn btn-icon btn-xs" onClick={onClose}>
+          <button
+            type="button"
+            className="btn btn-icon btn-xs"
+            onClick={onClose}
+            disabled={running}
+            title="Close (Esc)"
+          >
             <X size={13} />
           </button>
         </div>
@@ -140,16 +158,16 @@ export function BatchModal({ config, onNotify, onClose }: BatchModalProps) {
           </div>
         </div>
 
-        <div
+        <button
+          type="button"
           className="toggle-row"
           role="switch"
           aria-checked={normalize}
-          tabIndex={0}
           onClick={() => setNormalize((v) => !v)}
         >
           <span>Normalize Mixed Image Dimensions (consistent dither density)</span>
           <span className={`toggle-pill ${normalize ? "on" : ""}`} />
-        </div>
+        </button>
 
         {normalize && (
           <label className="control-row">
@@ -191,9 +209,21 @@ export function BatchModal({ config, onNotify, onClose }: BatchModalProps) {
             <strong>Failed:</strong> {report.failed} ·{" "}
             <strong>Total:</strong> {(report.totalBytes / 1024).toFixed(1)} KB
             {report.errors.length > 0 && (
-              <div style={{ color: "var(--danger)", marginTop: 4 }}>
-                {report.errors[0]}
-              </div>
+              <ul
+                className="batch-error-list"
+                style={{
+                  color: "var(--danger)",
+                  margin: "6px 0 0",
+                  paddingLeft: 16,
+                  maxHeight: 110,
+                  overflowY: "auto",
+                  fontSize: 11,
+                }}
+              >
+                {report.errors.map((errMsg, idx) => (
+                  <li key={idx}>{errMsg}</li>
+                ))}
+              </ul>
             )}
           </div>
         )}

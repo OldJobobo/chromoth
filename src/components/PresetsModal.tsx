@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { BookmarkPlus, Download, Trash2, Upload, X } from "lucide-react";
 import type { PipelineConfig, Preset } from "../types";
 import { exportPresetWithDialog } from "../lib/tauriBridge";
+import { isImeComposing, useModalDismiss } from "../lib/useDismissableLayer";
 
 interface PresetsModalProps {
   presets: Preset[];
@@ -89,20 +90,40 @@ export function PresetsModal({
     }
   };
 
+  const { backdropProps, dialogRef } = useModalDismiss({ onClose, disabled: saving });
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" {...backdropProps}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="modal-card modal-card-wide"
-        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="presets-modal-title"
       >
         <div className="modal-header">
-          <h2 className="modal-title">Presets Library ({presets.length})</h2>
+          <h2 id="presets-modal-title" className="modal-title">
+            Presets Library ({presets.length})
+          </h2>
           <div style={{ display: "flex", gap: 6 }}>
-            <button className="btn btn-xs" onClick={() => void onImportPreset()}>
+            <button
+              type="button"
+              className="btn btn-xs"
+              disabled={saving}
+              onClick={() => void onImportPreset()}
+            >
               <Upload size={12} />
               <span>Import .JSON</span>
             </button>
-            <button className="btn btn-icon btn-xs" onClick={onClose} title="Close">
+            <button
+              type="button"
+              className="btn btn-icon btn-xs"
+              onClick={onClose}
+              disabled={saving}
+              title="Close (Esc)"
+              aria-label="Close presets modal"
+            >
               <X size={13} />
             </button>
           </div>
@@ -118,6 +139,12 @@ export function PresetsModal({
               placeholder="Save current setup as preset…"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !isImeComposing(e) && newName.trim() && !saving) {
+                  e.preventDefault();
+                  void handleSaveCurrent();
+                }
+              }}
             />
             <input
               type="text"
@@ -172,17 +199,37 @@ export function PresetsModal({
         />
 
         <div className="preset-list">
-          {filtered.map((preset) => (
+          {filtered.length === 0 ? (
+            <div className="empty-search-state">
+              <span>No presets match{search.trim() ? ` "${search.trim()}"` : ""}{category !== "All" ? ` in ${category}` : ""}.</span>
+              {(search.trim() || category !== "All") && (
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={() => {
+                    setSearch("");
+                    setCategory("All");
+                  }}
+                >
+                  Clear filter
+                </button>
+              )}
+            </div>
+          ) : (
+            filtered.map((preset) => (
             <div key={preset.id} className="preset-card">
               <div
                 className="preset-card-main"
                 role="button"
-                tabIndex={0}
+                tabIndex={saving ? -1 : 0}
+                aria-disabled={saving}
                 onClick={() => {
+                  if (saving) return;
                   onApplyPreset(preset);
                   onClose();
                 }}
                 onKeyDown={(e) => {
+                  if (saving || isImeComposing(e)) return;
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
                     onApplyPreset(preset);
@@ -218,7 +265,8 @@ export function PresetsModal({
                 )}
               </div>
             </div>
-          ))}
+            ))
+          )}
         </div>
       </div>
     </div>

@@ -425,9 +425,11 @@ pub enum AnimationStreamEncoder {
     },
     Ffmpeg {
         out_path: PathBuf,
+        temp_path: PathBuf,
         child: Child,
         stdin: Option<ChildStdin>,
         stderr_handle: Option<JoinHandle<String>>,
+        committed: bool,
     },
 }
 
@@ -470,6 +472,59 @@ impl AnimationStreamEncoder {
         let even_h = height + (height % 2);
         let size_arg = format!("{width}x{height}");
 
+        // Encode into a sibling temporary file (preserving extension for FFmpeg muxer selection)
+        // and atomically rename onto `out_path` only after FFmpeg succeeds, so cancelling or failing
+        // a re-export never corrupts an existing finished video.
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let ext = out_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty())
+            .unwrap_or(match format {
+                AnimationExportFormat::Mp4 => "mp4",
+                AnimationExportFormat::Webm => "webm",
+                AnimationExportFormat::Gif => "gif",
+                AnimationExportFormat::PngSequence => "png",
+            });
+        let parent_dir = out_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let temp_path = parent_dir.join(format!(
+            ".chromoth_tmp_{}_{}.{}",
+            std::process::id(),
+            ts,
+            ext
+        ));
+
+        // Pre-create the temporary sibling with restrictive/matching permissions BEFORE spawning
+        // FFmpeg so a private destination (e.g. 0600) is never staged with wider umask permissions.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let existing_mode = std::fs::metadata(out_path)
+                .ok()
+                .map(|m| m.permissions().mode() & 0o777);
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            if let Some(mode) = existing_mode {
+                opts.mode(mode);
+            }
+            let f = opts
+                .open(&temp_path)
+                .map_err(|e| format!("Failed to create temporary video staging file: {e}"))?;
+            if let Some(mode) = existing_mode {
+                f.set_permissions(std::fs::Permissions::from_mode(mode))
+                    .map_err(|e| {
+                        let _ = std::fs::remove_file(&temp_path);
+                        format!("Failed to preserve staging file permissions: {e}")
+                    })?;
+            }
+        }
+
         let mut cmd = Command::new("ffmpeg");
         cmd.args([
             "-y",
@@ -504,7 +559,7 @@ impl AnimationStreamEncoder {
                     "-movflags",
                     "+faststart",
                 ])
-                .arg(out_path);
+                .arg(&temp_path);
             }
             AnimationExportFormat::Webm => {
                 let vf = format!("pad={even_w}:{even_h}:0:0:black");
@@ -520,14 +575,14 @@ impl AnimationStreamEncoder {
                     "-pix_fmt",
                     "yuv420p",
                 ])
-                .arg(out_path);
+                .arg(&temp_path);
             }
             AnimationExportFormat::Gif => {
                 cmd.args([
                     "-filter_complex",
                     "[0:v] split [a][b];[a] palettegen=stats_mode=diff [p];[b][p] paletteuse=dither=none",
                 ])
-                .arg(out_path);
+                .arg(&temp_path);
             }
             AnimationExportFormat::PngSequence => unreachable!(),
         }
@@ -536,16 +591,21 @@ impl AnimationStreamEncoder {
             .stdin(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Failed to spawn ffmpeg encoder: {e}"))?;
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&temp_path);
+                format!("Failed to spawn ffmpeg encoder: {e}")
+            })?;
 
         let stdin = child.stdin.take();
         let stderr_handle = Some(spawn_stderr_drain(child.stderr.take()));
 
         Ok(Self::Ffmpeg {
             out_path: out_path.to_path_buf(),
+            temp_path,
             child,
             stdin,
             stderr_handle,
+            committed: false,
         })
     }
 
@@ -569,9 +629,11 @@ impl AnimationStreamEncoder {
                 Ok(())
             }
             Self::Ffmpeg {
+                temp_path,
                 child,
                 stdin,
                 stderr_handle,
+                committed,
                 ..
             } => {
                 if let Some(pipe) = stdin.as_mut() {
@@ -583,6 +645,8 @@ impl AnimationStreamEncoder {
                             .take()
                             .and_then(|h| h.join().ok())
                             .unwrap_or_default();
+                        let _ = std::fs::remove_file(temp_path);
+                        *committed = true;
                         return Err(if stderr.is_empty() {
                             format!("Failed writing frame to ffmpeg: {e}")
                         } else {
@@ -606,9 +670,11 @@ impl AnimationStreamEncoder {
                 let _ = std::fs::remove_dir_all(staging_dir);
             }
             Self::Ffmpeg {
+                temp_path,
                 child,
                 stdin,
                 stderr_handle,
+                committed,
                 ..
             } => {
                 drop(stdin.take());
@@ -617,6 +683,8 @@ impl AnimationStreamEncoder {
                 if let Some(h) = stderr_handle.take() {
                     let _ = h.join();
                 }
+                let _ = std::fs::remove_file(temp_path);
+                *committed = true;
             }
         }
     }
@@ -643,9 +711,11 @@ impl AnimationStreamEncoder {
             }
             Self::Ffmpeg {
                 out_path,
+                temp_path,
                 child,
                 stdin,
                 stderr_handle,
+                committed,
             } => {
                 drop(stdin.take());
                 let status = child
@@ -656,12 +726,27 @@ impl AnimationStreamEncoder {
                     .and_then(|h| h.join().ok())
                     .unwrap_or_default();
                 if !status.success() {
+                    let _ = std::fs::remove_file(&*temp_path);
+                    *committed = true;
                     return Err(if stderr.is_empty() {
                         format!("ffmpeg export exited with status {status}")
                     } else {
                         format!("ffmpeg export failed: {stderr}")
                     });
                 }
+                if let Ok(existing_meta) = std::fs::metadata(&*out_path) {
+                    std::fs::set_permissions(&*temp_path, existing_meta.permissions()).map_err(
+                        |e| {
+                            let _ = std::fs::remove_file(&*temp_path);
+                            format!("Failed to preserve destination file permissions: {e}")
+                        },
+                    )?;
+                }
+                std::fs::rename(&*temp_path, &*out_path).map_err(|e| {
+                    let _ = std::fs::remove_file(&*temp_path);
+                    format!("Failed to finalize video export: {e}")
+                })?;
+                *committed = true;
                 let meta = std::fs::metadata(out_path).map_err(|e| e.to_string())?;
                 Ok(meta.len())
             }
@@ -682,9 +767,11 @@ impl Drop for AnimationStreamEncoder {
                 }
             }
             Self::Ffmpeg {
+                temp_path,
                 child,
                 stdin,
                 stderr_handle,
+                committed,
                 ..
             } => {
                 drop(stdin.take());
@@ -694,6 +781,9 @@ impl Drop for AnimationStreamEncoder {
                 }
                 if let Some(h) = stderr_handle.take() {
                     let _ = h.join();
+                }
+                if !*committed {
+                    let _ = std::fs::remove_file(temp_path);
                 }
             }
         }
@@ -759,6 +849,92 @@ mod tests {
         assert!(dir.join("frame_0001.png").exists());
         assert!(dir.join("frame_0002.png").exists());
         assert_ne!(std::fs::read(&existing_f1).unwrap(), b"PRIOR_FRAME_ONE");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffmpeg_mp4_preserves_existing_file_on_abort_and_replaces_on_finish() {
+        if Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| !s.success())
+            .unwrap_or(true)
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "chromoth_ffmpeg_atomic_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let dest = dir.join("loop.mp4");
+        std::fs::write(&dest, b"PRIOR_GOOD_MP4_BYTES").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let frame = generate_sample_image(32, 24);
+
+        // 1. Start re-export and ABORT mid-stream -> prior file untouched, no temp sibling left behind
+        let mut enc = AnimationStreamEncoder::start(
+            32,
+            24,
+            24.0,
+            &dest,
+            AnimationExportFormat::Mp4,
+        )
+        .unwrap();
+        enc.write_frame(&frame).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let staged_mode = std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .find(|e| e.file_name().to_string_lossy().starts_with(".chromoth_tmp_"))
+                .map(|e| std::fs::metadata(e.path()).unwrap().permissions().mode() & 0o777);
+            assert_eq!(
+                staged_mode,
+                Some(0o600),
+                "temp staging file must match 0600 permissions while encoding"
+            );
+        }
+        enc.abort();
+
+        assert_eq!(std::fs::read(&dest).unwrap(), b"PRIOR_GOOD_MP4_BYTES");
+        let leftover_tmp = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().starts_with(".chromoth_tmp_"));
+        assert!(!leftover_tmp, "temp video sibling must be cleaned up on abort");
+
+        // 2. Start and FINISH -> destination atomically replaced with valid encoded MP4
+        let mut enc2 = AnimationStreamEncoder::start(
+            32,
+            24,
+            24.0,
+            &dest,
+            AnimationExportFormat::Mp4,
+        )
+        .unwrap();
+        enc2.write_frame(&frame).unwrap();
+        enc2.write_frame(&frame).unwrap();
+        let bytes = enc2.finish().unwrap();
+        assert!(bytes > 0);
+        assert_ne!(std::fs::read(&dest).unwrap(), b"PRIOR_GOOD_MP4_BYTES");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "re-export must preserve existing destination file mode");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

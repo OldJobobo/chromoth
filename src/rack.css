@@ -313,9 +313,13 @@
 }
 
 .pb-popover-fx {
+  position: fixed;
   left: auto;
-  right: 0;
-  min-width: 218px;
+  right: auto;
+  min-width: 224px;
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
+  z-index: 95;
 }
 
 .pb-popover-export {
@@ -1185,6 +1189,8 @@ body.is-knob-dragging * {
 .rk-addfx-popover {
   right: 16px;
   width: 226px;
+  max-height: calc(100vh - 270px);
+  overflow-y: auto;
 }
 
 .rk-temporal-popover {
@@ -1418,6 +1424,26 @@ body.is-knob-dragging * {
   top: auto;
   bottom: 16px;
   right: 328px;
+  max-height: calc(100vh - 72px);
+}
+
+.rk-pop-empty,
+.empty-search-state {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 8px;
+  color: var(--text-muted);
+  font-family: var(--font-rack);
+  font-size: 11px;
+}
+
+.tl-dd-item.is-highlighted {
+  background: rgba(165, 255, 86, 0.14);
+  color: var(--text-primary);
+  outline: 1px solid rgba(165, 255, 86, 0.35);
 }
 
 /* ── DARK NATIVE SELECT OVERRIDE + CUSTOM TIMELINE DROPDOWNS (WebKitGTK safe) ── */

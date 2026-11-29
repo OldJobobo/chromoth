@@ -388,17 +388,35 @@ pub fn snap_config_to_seamless_loop(cfg: &mut PipelineConfig) -> usize {
         changes += 1;
     }
 
-    // 4. Close every keyframe track so end_frame returns cleanly to start value
+    // 4. Close every keyframe track so end_frame returns cleanly to start value (and dedupe per frame)
+    let dedupe_clamped = |keyframes: &mut Vec<Keyframe>, max_f: u32| -> bool {
+        keyframes.sort_by_key(|k| k.frame);
+        let mut changed = false;
+        let mut deduped: Vec<Keyframe> = Vec::with_capacity(keyframes.len());
+        for mut kf in keyframes.drain(..) {
+            if kf.frame > max_f {
+                kf.frame = max_f;
+                changed = true;
+            }
+            if let Some(prev) = deduped.last_mut() {
+                if prev.frame == kf.frame {
+                    *prev = kf;
+                    changed = true;
+                    continue;
+                }
+            }
+            deduped.push(kf);
+        }
+        *keyframes = deduped;
+        changed
+    };
+
     for track in &mut cfg.timeline.tracks {
+        if dedupe_clamped(&mut track.keyframes, end_frame) {
+            changes += 1;
+        }
         if track.keyframes.len() < 2 {
             continue;
-        }
-        track.keyframes.sort_by_key(|k| k.frame);
-        for kf in &mut track.keyframes {
-            if kf.frame > end_frame {
-                kf.frame = end_frame;
-                changes += 1;
-            }
         }
         let first_val = track.keyframes[0].value;
         let last = track.keyframes.last().unwrap().clone();
@@ -429,7 +447,40 @@ pub fn snap_config_to_seamless_loop(cfg: &mut PipelineConfig) -> usize {
             }
             changes += 1;
         }
+        let _ = dedupe_clamped(&mut track.keyframes, end_frame);
     }
 
     changes
+}
+
+#[cfg(test)]
+mod snap_tests {
+    use super::*;
+    use crate::types::{AnimatableParam, KeyframeTrack};
+
+    #[test]
+    fn snap_config_deduplicates_clamped_out_of_range_keyframes() {
+        let mut cfg = PipelineConfig::default();
+        cfg.timeline.total_frames = 24;
+        cfg.timeline.trim_start = 0;
+        cfg.timeline.trim_end = 23;
+        cfg.timeline.tracks = vec![KeyframeTrack {
+            param: AnimatableParam::Brightness,
+            target_fx_id: None,
+            keyframes: vec![
+                Keyframe { frame: 0, value: 0.0, easing: Easing::Linear },
+                Keyframe { frame: 23, value: 0.2, easing: Easing::Linear },
+                Keyframe { frame: 41, value: 0.5, easing: Easing::Linear },
+                Keyframe { frame: 47, value: 0.8, easing: Easing::Linear },
+            ],
+        }];
+
+        let changes = snap_config_to_seamless_loop(&mut cfg);
+        assert!(changes > 0);
+        let frames: Vec<u32> = cfg.timeline.tracks[0].keyframes.iter().map(|k| k.frame).collect();
+        let mut unique = frames.clone();
+        unique.dedup();
+        assert_eq!(frames, unique, "keyframes must have unique ascending frames: {frames:?}");
+        assert!(frames.iter().all(|&f| f <= 23));
+    }
 }

@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
 import type { ExportFormat, SourceInfo, SvgExportMode } from "../types";
+import { useModalDismiss } from "../lib/useDismissableLayer";
 
 interface ExportModalProps {
   source: SourceInfo;
@@ -8,7 +10,7 @@ interface ExportModalProps {
   onSwitchToVideo: () => void;
   onExportRaster: (format: ExportFormat, upscaleFactor: number) => void;
   onExportSvg: (mode: SvgExportMode) => void;
-  onExportAsciiTxt: () => void;
+  onExportAsciiTxt: () => Promise<boolean> | void;
 }
 
 const UPSCALE_OPTIONS = [1, 2, 3, 4, 8];
@@ -38,10 +40,19 @@ export function ExportModal({
     kind === "svg_plotter";
   const isText = kind === "ascii_txt";
 
-  const handleSave = () => {
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleSave = async () => {
+    if (isExporting) return;
     if (kind === "ascii_txt") {
-      onExportAsciiTxt();
-      onClose();
+      const saved = await onExportAsciiTxt();
+      if (saved && mountedRef.current) onClose();
     } else if (kind === "svg_black") {
       onExportSvg({
         mode: "black_embroidery",
@@ -61,6 +72,8 @@ export function ExportModal({
     }
   };
 
+  const { backdropProps, dialogRef } = useModalDismiss({ onClose, disabled: isExporting });
+
   const MAX_EXPORT_MIB = 1024;
   const estExportW = source.width * upscale;
   const estExportH = source.height * upscale;
@@ -68,30 +81,44 @@ export function ExportModal({
   const exceedsMemoryBudget = !isSvg && !isText && estExportMib > MAX_EXPORT_MIB;
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" {...backdropProps}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="modal-card modal-card-wide"
         role="dialog"
         aria-modal="true"
         aria-labelledby="export-modal-title"
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="exp-modal-hdr">
           <h2 id="export-modal-title" className="modal-title">
             Export Studio
           </h2>
-          <div className="exp-mode-tabs" role="tablist">
-            <button type="button" role="tab" aria-selected="true" className="exp-mode-tab is-active">
-              Still / Vector / Text
-            </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div className="exp-mode-tabs" role="tablist">
+              <button type="button" role="tab" aria-selected="true" className="exp-mode-tab is-active">
+                Still / Vector / Text
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="false"
+                className="exp-mode-tab"
+                disabled={isExporting}
+                onClick={onSwitchToVideo}
+              >
+                Video / GIF / Seq
+              </button>
+            </div>
             <button
               type="button"
-              role="tab"
-              aria-selected="false"
-              className="exp-mode-tab"
-              onClick={onSwitchToVideo}
+              className="btn btn-icon btn-xs"
+              onClick={onClose}
+              disabled={isExporting}
+              title="Close (Esc)"
+              aria-label="Close export modal"
             >
-              Video / GIF / Seq
+              <X size={13} />
             </button>
           </div>
         </div>
@@ -257,7 +284,7 @@ export function ExportModal({
             type="button"
             className="btn btn-primary"
             disabled={isExporting || exceedsMemoryBudget}
-            onClick={handleSave}
+            onClick={() => void handleSave()}
           >
             {isExporting
               ? "Exporting…"

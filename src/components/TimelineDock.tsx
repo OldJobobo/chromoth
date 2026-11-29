@@ -33,6 +33,16 @@ import type {
   TemporalPattern,
 } from "../types";
 import { snapConfigToSeamlessLoop } from "../lib/loopUtils";
+import {
+  applyDitherFadesToUserTracks,
+  detectDitherFadeFlags,
+  inferDitherFadeFrames,
+  resizeTimelineTracksWithFades,
+  stripDitherFadesFromConfig,
+  syncDitherFadeOnKeyMove,
+  syncDitherFadeOnKeyRelease,
+} from "../lib/ditherFade";
+import { isImeComposing, useDismissablePopover } from "../lib/useDismissableLayer";
 
 interface TimelineDockProps {
   source: SourceInfo | null;
@@ -262,51 +272,121 @@ function DarkDropdown<T extends string | number>({
   value,
   options,
   title,
+  formatFallback,
   onChange,
 }: {
   value: T;
   options: { value: T; label: string }[];
   title?: string;
+  formatFallback?: (value: T) => string;
   onChange: (value: T) => void;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const exactIdx = options.findIndex((o) => o.value === value);
+  const active = exactIdx >= 0 ? options[exactIdx] : null;
+  const [highlightedIdx, setHighlightedIdx] = useState<number>(Math.max(0, exactIdx));
 
   useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
-  }, [open]);
+    if (open) {
+      const startIdx = exactIdx >= 0 ? exactIdx : 0;
+      setHighlightedIdx(startIdx);
+    }
+  }, [open, exactIdx]);
 
-  const active = options.find((o) => o.value === value) ?? options[0];
+  useDismissablePopover({
+    open,
+    onClose: () => setOpen(false),
+    isInside: (target) => Boolean(ref.current && target instanceof Node && ref.current.contains(target)),
+    returnFocusRef: btnRef,
+  });
+
+  const commitIndex = (idx: number) => {
+    const opt = options[idx];
+    if (opt) {
+      onChange(opt.value);
+    }
+    setOpen(false);
+    btnRef.current?.focus({ preventScroll: true });
+  };
+
+  const focusOption = (idx: number) => {
+    setHighlightedIdx(idx);
+    optionRefs.current[idx]?.focus({ preventScroll: true });
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (isImeComposing(e)) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (options.length === 0) return;
+      if (!open) {
+        const startIdx = exactIdx >= 0 ? exactIdx : 0;
+        setHighlightedIdx(startIdx);
+        setOpen(true);
+        window.requestAnimationFrame(() => {
+          optionRefs.current[startIdx]?.focus({ preventScroll: true });
+        });
+        return;
+      }
+      const delta = e.key === "ArrowDown" ? 1 : -1;
+      const focusedIdx = optionRefs.current.findIndex((el) => el === document.activeElement);
+      const baseIdx = focusedIdx >= 0 ? focusedIdx : highlightedIdx;
+      const nextIdx = (baseIdx + delta + options.length) % options.length;
+      focusOption(nextIdx);
+    } else if (e.key === "Home" && open && options.length > 0) {
+      e.preventDefault();
+      focusOption(0);
+    } else if (e.key === "End" && open && options.length > 0) {
+      e.preventDefault();
+      focusOption(options.length - 1);
+    } else if ((e.key === "Enter" || e.key === " ") && open) {
+      // Allow Enter/Space on the trigger button to toggle, and on an option or open menu to commit highlighted choice
+      const focusedIdx = optionRefs.current.findIndex((el) => el === document.activeElement);
+      if (focusedIdx >= 0) {
+        e.preventDefault();
+        commitIndex(focusedIdx);
+      } else if (e.key === "Enter" && options[highlightedIdx]) {
+        e.preventDefault();
+        commitIndex(highlightedIdx);
+      }
+    }
+  };
 
   return (
-    <div className="tl-dd-anchor" ref={ref}>
+    <div className="tl-dd-anchor" ref={ref} onKeyDown={handleKeyDown}>
       <button
+        ref={btnRef}
         type="button"
         className={`timeline-select tl-dd-btn ${open ? "is-open" : ""}`}
         title={title}
+        aria-expanded={open}
+        aria-haspopup="listbox"
         onClick={() => setOpen((v) => !v)}
       >
-        <span>{active?.label ?? String(value)}</span>
+        <span>{active?.label ?? (formatFallback ? formatFallback(value) : String(value))}</span>
         <ChevronDown size={11} className="tl-dd-chev" />
       </button>
       {open && (
-        <div className="tl-dd-menu">
-          {options.map((opt) => (
+        <div className="tl-dd-menu" role="listbox">
+          {options.map((opt, idx) => (
             <button
-              type="button"
-              key={String(opt.value)}
-              className={`tl-dd-item ${opt.value === value ? "is-selected" : ""}`}
-              onClick={() => {
-                onChange(opt.value);
-                setOpen(false);
+              ref={(el) => {
+                optionRefs.current[idx] = el;
               }}
+              type="button"
+              role="option"
+              aria-selected={opt.value === value}
+              key={String(opt.value)}
+              className={`tl-dd-item ${opt.value === value ? "is-selected" : ""} ${
+                idx === highlightedIdx ? "is-highlighted" : ""
+              }`}
+              onMouseEnter={() => setHighlightedIdx(idx)}
+              onFocus={() => setHighlightedIdx(idx)}
+              onClick={() => commitIndex(idx)}
             >
               {opt.label}
             </button>
@@ -458,7 +538,8 @@ export function TimelineDock({
   const tl = config.timeline;
   const tracksRef = useRef(tl.tracks);
   tracksRef.current = tl.tracks;
-  const maxFrame = Math.max(1, tl.totalFrames - 1);
+  const lastFrame = Math.max(0, tl.totalFrames - 1);
+  const maxFrame = Math.max(1, lastFrame);
 
   const [selectedKf, setSelectedKf] = useState<{
     param: AnimatableParam;
@@ -467,6 +548,7 @@ export function TimelineDock({
   } | null>(null);
   const [addTrackOpen, setAddTrackOpen] = useState(false);
   const addTrackRef = useRef<HTMLDivElement | null>(null);
+  const addTrackBtnRef = useRef<HTMLButtonElement | null>(null);
 
   // Drag state for moving a keyframe diamond horizontally or scrubbing ruler
   const dragRef = useRef<
@@ -482,22 +564,19 @@ export function TimelineDock({
     | null
   >(null);
 
-  useEffect(() => {
-    if (!addTrackOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (addTrackRef.current && !addTrackRef.current.contains(e.target as Node)) {
-        setAddTrackOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
-  }, [addTrackOpen]);
+  useDismissablePopover({
+    open: addTrackOpen,
+    onClose: () => setAddTrackOpen(false),
+    isInside: (target) =>
+      Boolean(addTrackRef.current && target instanceof Node && addTrackRef.current.contains(target)),
+    returnFocusRef: addTrackBtnRef,
+  });
 
   // Global pointer drag handler for smooth scrubbing & keyframe moving
   useEffect(() => {
     const frameFromX = (clientX: number, rect: DOMRect) => {
       const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-      return Math.round(ratio * maxFrame);
+      return Math.round(ratio * lastFrame);
     };
 
     const finishDrag = () => {
@@ -533,25 +612,40 @@ export function TimelineDock({
           return;
         }
         d.curFrame = targetFrame;
-        onChangeConfig((prev) => ({
-          ...prev,
-          timeline: {
-            ...prev.timeline,
-            tracks: prev.timeline.tracks.map((tr) => {
-              if (!trackMatches(tr, d.param, d.targetFxId)) return tr;
-              if (tr.keyframes.some((k) => k.frame === targetFrame)) return tr;
-              const moving = tr.keyframes.find((k) => k.frame === fromFrame);
-              if (!moving) return tr;
-              const others = tr.keyframes.filter((k) => k.frame !== fromFrame);
-              return {
-                ...tr,
-                keyframes: [...others, { ...moving, frame: targetFrame }].sort(
-                  (a, b) => a.frame - b.frame
-                ),
-              };
-            }),
-          },
-        }));
+        onChangeConfig((prev) => {
+          let moved = false;
+          const nextTracks = prev.timeline.tracks.map((tr) => {
+            if (!trackMatches(tr, d.param, d.targetFxId)) return tr;
+            if (tr.keyframes.some((k) => k.frame === targetFrame)) return tr;
+            const moving = tr.keyframes.find((k) => k.frame === fromFrame);
+            if (!moving) return tr;
+            moved = true;
+            const others = tr.keyframes.filter((k) => k.frame !== fromFrame);
+            return {
+              ...tr,
+              keyframes: [...others, { ...moving, frame: targetFrame }].sort(
+                (a, b) => a.frame - b.frame
+              ),
+            };
+          });
+          if (!moved) return prev;
+          const nextDitherFade = syncDitherFadeOnKeyMove(
+            prev.timeline.ditherFade,
+            d.param,
+            fromFrame,
+            targetFrame
+          );
+          return {
+            ...prev,
+            timeline: {
+              ...prev.timeline,
+              tracks: nextTracks,
+              ...(nextDitherFade !== prev.timeline.ditherFade
+                ? { ditherFade: nextDitherFade }
+                : {}),
+            },
+          };
+        });
         setSelectedKf({ param: d.param, targetFxId: d.targetFxId, frame: targetFrame });
         onSeekFrame(targetFrame);
       }
@@ -568,14 +662,14 @@ export function TimelineDock({
       window.removeEventListener("blur", finishDrag);
       document.body.classList.remove("is-scrubbing");
     };
-  }, [maxFrame, onChangeConfig, onSeekFrame]);
+  }, [lastFrame, onChangeConfig, onSeekFrame]);
 
   const startScrub = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-    const target = Math.round(ratio * maxFrame);
+    const target = Math.round(ratio * lastFrame);
     dragRef.current = { kind: "scrub", rect, lastFrame: target };
     document.body.classList.add("is-scrubbing");
     onSeekFrame(target);
@@ -599,10 +693,11 @@ export function TimelineDock({
 
   const upsertKeyframe = (
     param: AnimatableParam,
-    frame: number,
+    rawFrame: number,
     explicitValue?: number,
     targetFxId?: string | null
   ) => {
+    const frame = Math.max(0, Math.min(lastFrame, rawFrame));
     const spec = resolveTrackSpec(param, targetFxId, config);
     const existingTrack = tl.tracks.find((t) => trackMatches(t, param, targetFxId));
     const value =
@@ -623,46 +718,70 @@ export function TimelineDock({
           ].sort((a, b) => a.frame - b.frame),
         };
       } else {
-        // Adding a brand-new track seeds Start (F0) + Current/Mid + End so motion is immediately editable
+        // Adding a brand-new track seeds distinct keys within [0, lastFrame]
         const baseVal = spec.read(prev);
-        const midFrame =
-          frame > 2 && frame < maxFrame - 2 ? frame : Math.round(maxFrame / 2);
-        if (param === "fx_mix") {
-          tracks.push({
-            param,
-            targetFxId: targetFxId ?? null,
-            keyframes: [
-              { frame: 0, value: 0, easing: "ease_in_out" as const },
-              { frame: midFrame, value: Math.max(0.25, baseVal), easing: "ease_in_out" as const },
-              { frame: maxFrame, value: 0, easing: "ease_in_out" as const },
-            ],
-          });
+        const clampedFrame = Math.max(0, Math.min(lastFrame, frame));
+        const midVal =
+          param === "fx_mix"
+            ? Math.max(0.25, baseVal)
+            : param === "scale"
+            ? Math.min(spec.max, Math.max(1, baseVal + 3))
+            : param === "depth"
+            ? Math.max(2, baseVal - 2)
+            : param === "compositor_opacity"
+            ? 0.25
+            : Math.min(spec.max, baseVal + (spec.max - spec.min) * 0.22);
+        const endVal = param === "fx_mix" ? 0 : baseVal;
+        let keyframes: Keyframe[];
+        if (lastFrame <= 0) {
+          keyframes = [{ frame: 0, value: baseVal, easing: "ease_in_out" as const }];
+        } else if (lastFrame === 1) {
+          keyframes = [
+            { frame: 0, value: endVal, easing: "ease_in_out" as const },
+            { frame: 1, value: midVal, easing: "ease_in_out" as const },
+          ];
         } else {
-          const midVal =
-            param === "scale"
-              ? Math.min(spec.max, Math.max(1, baseVal + 3))
-              : param === "depth"
-              ? Math.max(2, baseVal - 2)
-              : param === "compositor_opacity"
-              ? 0.25
-              : Math.min(spec.max, baseVal + (spec.max - spec.min) * 0.22);
-          tracks.push({
-            param,
-            keyframes: [
-              { frame: 0, value: baseVal, easing: "ease_in_out" as const },
-              { frame: midFrame, value: midVal, easing: "ease_in_out" as const },
-              { frame: maxFrame, value: baseVal, easing: "ease_in_out" as const },
-            ],
-          });
+          const midFrame =
+            clampedFrame > 0 && clampedFrame < lastFrame
+              ? clampedFrame
+              : Math.round(lastFrame / 2);
+          keyframes = [
+            { frame: 0, value: endVal, easing: "ease_in_out" as const },
+            { frame: midFrame, value: midVal, easing: "ease_in_out" as const },
+            { frame: lastFrame, value: endVal, easing: "ease_in_out" as const },
+          ];
         }
+        tracks.push({
+          param,
+          ...(param === "fx_mix" ? { targetFxId: targetFxId ?? null } : {}),
+          keyframes,
+        });
       }
-      return { ...prev, timeline: { ...prev.timeline, tracks } };
+      const nextDitherFade =
+        idx >= 0
+          ? syncDitherFadeOnKeyRelease(prev.timeline.ditherFade, param, frame)
+          : prev.timeline.ditherFade;
+      return {
+        ...prev,
+        timeline: {
+          ...prev.timeline,
+          tracks,
+          ...(nextDitherFade !== prev.timeline.ditherFade
+            ? { ditherFade: nextDitherFade }
+            : {}),
+        },
+      };
     });
 
+    const clampedFrame = Math.max(0, Math.min(lastFrame, frame));
     const targetF =
-      existingTrack || (frame > 2 && frame < maxFrame - 2)
-        ? frame
-        : Math.round(maxFrame / 2);
+      existingTrack || lastFrame <= 0
+        ? clampedFrame
+        : lastFrame === 1
+        ? 1
+        : clampedFrame > 0 && clampedFrame < lastFrame
+        ? clampedFrame
+        : Math.round(lastFrame / 2);
     setSelectedKf({ param, targetFxId: targetFxId ?? null, frame: targetF });
     onSeekFrame(targetF);
   };
@@ -670,35 +789,50 @@ export function TimelineDock({
   const updateSelectedKey = (patch: Partial<Keyframe>) => {
     if (!activeKeyObj) return;
     const { param, targetFxId, kf } = activeKeyObj;
-    const nextFrame = patch.frame !== undefined ? Math.max(0, Math.min(maxFrame, patch.frame)) : kf.frame;
+    const nextFrame = patch.frame !== undefined ? Math.max(0, Math.min(lastFrame, patch.frame)) : kf.frame;
     if (patch.frame !== undefined && nextFrame !== kf.frame) {
       const trNow = tl.tracks.find((t) => trackMatches(t, param, targetFxId));
       if (trNow?.keyframes.some((k) => k.frame === nextFrame)) {
         return;
       }
     }
-    onChangeConfig((prev) => ({
-      ...prev,
-      timeline: {
-        ...prev.timeline,
-        tracks: prev.timeline.tracks.map((tr) => {
-          if (!trackMatches(tr, param, targetFxId)) return tr;
-          if (
-            nextFrame !== kf.frame &&
-            tr.keyframes.some((k) => k.frame === nextFrame)
-          ) {
-            return tr;
-          }
-          const others = tr.keyframes.filter((k) => k.frame !== kf.frame);
-          return {
-            ...tr,
-            keyframes: [...others, { ...kf, ...patch, frame: nextFrame }].sort(
-              (a, b) => a.frame - b.frame
-            ),
-          };
-        }),
-      },
-    }));
+    const editedContent = patch.value !== undefined || patch.easing !== undefined;
+    onChangeConfig((prev) => {
+      let moved = false;
+      const nextTracks = prev.timeline.tracks.map((tr) => {
+        if (!trackMatches(tr, param, targetFxId)) return tr;
+        if (
+          nextFrame !== kf.frame &&
+          tr.keyframes.some((k) => k.frame === nextFrame)
+        ) {
+          return tr;
+        }
+        if (nextFrame !== kf.frame) moved = true;
+        const others = tr.keyframes.filter((k) => k.frame !== kf.frame);
+        return {
+          ...tr,
+          keyframes: [...others, { ...kf, ...patch, frame: nextFrame }].sort(
+            (a, b) => a.frame - b.frame
+          ),
+        };
+      });
+      let nextDitherFade = moved
+        ? syncDitherFadeOnKeyMove(prev.timeline.ditherFade, param, kf.frame, nextFrame)
+        : prev.timeline.ditherFade;
+      if (editedContent) {
+        nextDitherFade = syncDitherFadeOnKeyRelease(nextDitherFade, param, nextFrame);
+      }
+      return {
+        ...prev,
+        timeline: {
+          ...prev.timeline,
+          tracks: nextTracks,
+          ...(nextDitherFade !== prev.timeline.ditherFade
+            ? { ditherFade: nextDitherFade }
+            : {}),
+        },
+      };
+    });
     setSelectedKf({ param, targetFxId, frame: nextFrame });
     if (patch.frame !== undefined) {
       onSeekFrame(nextFrame);
@@ -708,32 +842,62 @@ export function TimelineDock({
   const deleteSelectedKey = () => {
     if (!activeKeyObj) return;
     const { param, targetFxId, kf } = activeKeyObj;
-    onChangeConfig((prev) => ({
-      ...prev,
-      timeline: {
-        ...prev.timeline,
-        tracks: prev.timeline.tracks
-          .map((tr) =>
-            !trackMatches(tr, param, targetFxId)
-              ? tr
-              : { ...tr, keyframes: tr.keyframes.filter((k) => k.frame !== kf.frame) }
-          )
-          .filter((tr) => tr.keyframes.length > 0),
-      },
-    }));
+    onChangeConfig((prev) => {
+      const nextDitherFade = syncDitherFadeOnKeyRelease(
+        prev.timeline.ditherFade,
+        param,
+        kf.frame
+      );
+      return {
+        ...prev,
+        timeline: {
+          ...prev.timeline,
+          tracks: prev.timeline.tracks
+            .map((tr) =>
+              !trackMatches(tr, param, targetFxId)
+                ? tr
+                : { ...tr, keyframes: tr.keyframes.filter((k) => k.frame !== kf.frame) }
+            )
+            .filter((tr) => tr.keyframes.length > 0),
+          ...(nextDitherFade !== prev.timeline.ditherFade
+            ? { ditherFade: nextDitherFade }
+            : {}),
+        },
+      };
+    });
     setSelectedKf(null);
   };
 
   const removeTrack = (param: AnimatableParam, targetFxId?: string | null) => {
-    onChangeConfig((prev) => ({
-      ...prev,
-      timeline: {
-        ...prev.timeline,
-        tracks: prev.timeline.tracks.filter(
-          (tr) => !trackMatches(tr, param, targetFxId)
-        ),
-      },
-    }));
+    onChangeConfig((prev) => {
+      let nextDitherFade = prev.timeline.ditherFade;
+      if (nextDitherFade && (param === "brightness" || param === "scale")) {
+        const nextB = param === "brightness" ? [] : nextDitherFade.brightnessFrames;
+        const nextS = param === "scale" ? [] : nextDitherFade.scaleFrames;
+        const nextRB = param === "brightness" ? [] : nextDitherFade.replacedBrightness;
+        const nextRS = param === "scale" ? [] : nextDitherFade.replacedScale;
+        nextDitherFade =
+          nextB.length === 0 && nextS.length === 0
+            ? null
+            : {
+                ...nextDitherFade,
+                brightnessFrames: nextB,
+                scaleFrames: nextS,
+                replacedBrightness: nextRB,
+                replacedScale: nextRS,
+              };
+      }
+      return {
+        ...prev,
+        timeline: {
+          ...prev.timeline,
+          tracks: prev.timeline.tracks.filter(
+            (tr) => !trackMatches(tr, param, targetFxId)
+          ),
+          ...(prev.timeline.ditherFade !== undefined ? { ditherFade: nextDitherFade } : {}),
+        },
+      };
+    });
     if (selectedKf && trackMatches(selectedKf, param, targetFxId)) {
       setSelectedKf(null);
     }
@@ -787,12 +951,15 @@ export function TimelineDock({
       };
     });
 
+    const activeLayerIds = new Set(layers.map((l) => l.id));
     onChangeConfig((prev) => ({
       ...prev,
       timeline: {
         ...prev.timeline,
         tracks: [
-          ...prev.timeline.tracks.filter((t) => t.param !== "fx_mix"),
+          ...prev.timeline.tracks.filter(
+            (t) => !(t.param === "fx_mix" && t.targetFxId && activeLayerIds.has(t.targetFxId))
+          ),
           ...fxTracks,
         ],
       },
@@ -805,93 +972,65 @@ export function TimelineDock({
   };
 
   // Detect whether Dither In / Dither Out intro/outro fades are currently active
-  const { hasDitherIn, hasDitherOut } = useMemo(() => {
-    const bTrack = tl.tracks.find((t) => t.param === "brightness");
-    if (!bTrack || bTrack.keyframes.length < 2) {
-      return { hasDitherIn: false, hasDitherOut: false };
-    }
-    const sorted = [...bTrack.keyframes].sort((a, b) => a.frame - b.frame);
-    const first = sorted[0];
-    const last = sorted[sorted.length - 1];
-    const darkCutoff = Math.min(-0.4, config.preAdjust.brightness - 0.35);
-    const hasIn =
-      first.frame <= tl.trimStart + 1 &&
-      first.value <= darkCutoff &&
-      sorted.some((k) => k.frame > first.frame && k.value > darkCutoff + 0.15);
-    const hasOut =
-      last.frame >= tl.trimEnd - 1 &&
-      last.value <= darkCutoff &&
-      sorted.some((k) => k.frame < last.frame && k.value > darkCutoff + 0.15);
-    return { hasDitherIn: hasIn, hasDitherOut: hasOut };
-  }, [tl.tracks, tl.trimStart, tl.trimEnd, config.preAdjust.brightness]);
+  const { hasDitherIn, hasDitherOut } = useMemo(
+    () => detectDitherFadeFlags(config),
+    [config]
+  );
+
+  // Infer fade duration from existing ditherFade frames if an older project omitted `fadeFrames`
+  const activeFadeFrames = useMemo(
+    () => inferDitherFadeFrames(config, fadeFrames),
+    [config, fadeFrames]
+  );
 
   // Non-destructively apply/toggle Dither In and/or Dither Out over a configurable transition window,
-  // preserving all other keyframe tracks and letting In + Out coexist cleanly.
+  // storing fade ownership & displaced user keyframes inside `timeline.ditherFade` so it stays
+  // StrictMode-pure, survives timeline unmount/remount, and never leaks across projects.
   const rebuildDitherFades = (
     enableIn: boolean,
     enableOut: boolean,
     durFrames: number
   ) => {
-    const darkVal = -0.78;
-    const baseVal = config.preAdjust.brightness;
-    const baseScale = config.algorithm.scale;
-    const coarseScale = Math.min(12, baseScale + 4);
-
-    const start0 = tl.trimStart;
-    const end0 = Math.max(start0 + 1, tl.trimEnd);
+    const start0 = Math.max(0, tl.trimStart);
+    const end0 = Math.max(start0, tl.trimEnd);
     const span0 = end0 - start0;
+    if (span0 < 1 && (enableIn || enableOut)) {
+      return;
+    }
+    const effOut0 = span0 < 2 && enableIn ? false : enableOut;
     const maxSingle0 =
-      enableIn && enableOut ? Math.max(1, Math.floor(span0 / 2)) : span0;
+      enableIn && effOut0 ? Math.max(1, Math.floor(span0 / 2)) : Math.max(1, span0);
     const len0 =
-      durFrames < 0 ? maxSingle0 : Math.max(2, Math.min(durFrames, maxSingle0));
+      durFrames < 0 ? maxSingle0 : Math.max(1, Math.min(durFrames, maxSingle0));
     const focusFrame: number | null =
-      enableIn ? start0 + len0 : enableOut ? end0 - len0 : null;
+      span0 < 1
+        ? null
+        : enableIn
+        ? Math.min(end0, start0 + len0)
+        : effOut0
+        ? Math.max(start0, end0 - len0)
+        : null;
 
     onChangeConfig((prev) => {
-      const start = prev.timeline.trimStart;
-      const end = Math.max(start + 1, prev.timeline.trimEnd);
-      const span = end - start;
-      const maxSingle = enableIn && enableOut ? Math.max(1, Math.floor(span / 2)) : span;
-      const len =
-        durFrames < 0 ? maxSingle : Math.max(2, Math.min(durFrames, maxSingle));
-
-      const otherTracks = prev.timeline.tracks.filter(
-        (t) => t.param !== "brightness" && t.param !== "scale"
+      const stripped = stripDitherFadesFromConfig(prev);
+      const includeBrightness = stripped.hadActiveFade ? stripped.hadBrightnessTrack : true;
+      const includeScale = stripped.hadActiveFade ? stripped.hadScaleTrack : true;
+      const { tracks, ditherFade } = applyDitherFadesToUserTracks(
+        prev,
+        stripped.otherTracks,
+        stripped.baseBrightnessKfs,
+        stripped.baseScaleKfs,
+        enableIn,
+        enableOut,
+        durFrames,
+        { includeBrightness, includeScale }
       );
-
-      if (!enableIn && !enableOut) {
-        return {
-          ...prev,
-          timeline: { ...prev.timeline, tracks: otherTracks },
-        };
-      }
-
-      const buildKfs = (edgeVal: number, holdVal: number): Keyframe[] => {
-        const kfs: Keyframe[] = [];
-        const inEnd = start + len;
-        const outStart = end - len;
-        if (enableIn) {
-          kfs.push({ frame: start, value: edgeVal, easing: "ease_in_out" });
-          kfs.push({ frame: inEnd, value: holdVal, easing: "ease_in_out" });
-        }
-        if (enableOut) {
-          if (!enableIn || outStart > inEnd) {
-            kfs.push({ frame: outStart, value: holdVal, easing: "ease_in_out" });
-          }
-          kfs.push({ frame: end, value: edgeVal, easing: "ease_in_out" });
-        }
-        return kfs.sort((a, b) => a.frame - b.frame);
-      };
-
       return {
         ...prev,
         timeline: {
           ...prev.timeline,
-          tracks: [
-            ...otherTracks,
-            { param: "brightness", keyframes: buildKfs(darkVal, baseVal) },
-            { param: "scale", keyframes: buildKfs(coarseScale, baseScale) },
-          ],
+          tracks,
+          ditherFade,
         },
       };
     });
@@ -907,9 +1046,18 @@ export function TimelineDock({
   };
 
   const toggleDitherTransition = (kind: "in" | "out") => {
-    const nextIn = kind === "in" ? !hasDitherIn : hasDitherIn;
-    const nextOut = kind === "out" ? !hasDitherOut : hasDitherOut;
-    rebuildDitherFades(nextIn, nextOut, fadeFrames);
+    const span = Math.max(0, tl.trimEnd - tl.trimStart);
+    let nextIn = kind === "in" ? !hasDitherIn : hasDitherIn;
+    let nextOut = kind === "out" ? !hasDitherOut : hasDitherOut;
+    if (span < 1 && (nextIn || nextOut)) {
+      return;
+    }
+    // On a 2-frame trim (span < 2), In and Out cannot both fit cleanly, so keep them mutually exclusive
+    if (span < 2) {
+      if (kind === "in" && nextIn) nextOut = false;
+      if (kind === "out" && nextOut) nextIn = false;
+    }
+    rebuildDitherFades(nextIn, nextOut, activeFadeFrames);
   };
 
   const availableToAdd = PARAM_SPECS.filter(
@@ -927,11 +1075,18 @@ export function TimelineDock({
 
   const playheadPct = (Math.min(currentFrame, maxFrame) / maxFrame) * 100;
 
-  // Frame ruler ticks (start, 25%, 50%, 75%, end)
-  const rulerTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => ({
-    pct: r * 100,
-    frame: Math.round(r * maxFrame) + 1,
-  }));
+  // Frame ruler ticks (start, 25%, 50%, 75%, end — aligned to exact diamond frame positions)
+  const rulerTicks =
+    lastFrame <= 0
+      ? [{ pct: 0, frame: 1 }]
+      : Array.from(
+          new Set([0, 0.25, 0.5, 0.75, 1].map((r) => Math.round(r * lastFrame)))
+        )
+          .sort((a, b) => a - b)
+          .map((f) => ({
+            pct: (f / maxFrame) * 100,
+            frame: f + 1,
+          }));
 
   return (
     <section className="timeline-dock tl-nle">
@@ -965,12 +1120,16 @@ export function TimelineDock({
             F{String(currentFrame + 1).padStart(3, "0")} / {tl.totalFrames}
           </span>
           <DarkDropdown
-            value={Math.round(tl.fps)}
+            value={Number(tl.fps.toFixed(3))}
             title="Playback & export FPS"
-            options={[12, 15, 24, 30, 60].map((fps) => ({
-              value: fps,
-              label: `${fps} fps`,
-            }))}
+            formatFallback={(fps) => `${fps} fps`}
+            options={Array.from(new Set([12, 15, 24, 30, 60, Number(tl.fps.toFixed(3))]))
+              .filter((fps) => fps > 0)
+              .sort((a, b) => a - b)
+              .map((fps) => ({
+                value: fps,
+                label: `${fps} fps`,
+              }))}
             onChange={(fps) =>
               onChangeConfig((prev) => ({
                 ...prev,
@@ -982,22 +1141,39 @@ export function TimelineDock({
             <DarkDropdown
               value={tl.totalFrames}
               title="Still-image animation length"
-              options={[24, 48, 72, 96, 120, 240].map((n) => ({
-                value: n,
-                label: `${n} frames`,
-              }))}
+              formatFallback={(n) => `${n} frames`}
+              options={Array.from(new Set([24, 48, 72, 96, 120, 240, tl.totalFrames]))
+                .filter((n) => n > 0)
+                .sort((a, b) => a - b)
+                .map((n) => ({
+                  value: n,
+                  label: `${n} frames`,
+                }))}
               onChange={(total) => {
-                onChangeConfig((prev) => ({
-                  ...prev,
-                  timeline: {
-                    ...prev.timeline,
-                    totalFrames: total,
-                    trimStart: 0,
-                    trimEnd: total - 1,
-                  },
-                }));
+                if (total === tl.totalFrames) return;
+                const nextEnd = Math.max(0, total - 1);
+                onChangeConfig((prev) => {
+                  if (prev.timeline.totalFrames === total) return prev;
+                  const resized = resizeTimelineTracksWithFades(prev, nextEnd, activeFadeFrames);
+                  return {
+                    ...prev,
+                    timeline: {
+                      ...prev.timeline,
+                      totalFrames: total,
+                      trimStart: 0,
+                      trimEnd: nextEnd,
+                      tracks: resized.tracks,
+                      ...(resized.ditherFade !== undefined
+                        ? { ditherFade: resized.ditherFade }
+                        : {}),
+                    },
+                  };
+                });
+                if (selectedKf && selectedKf.frame > nextEnd) {
+                  setSelectedKf({ ...selectedKf, frame: nextEnd });
+                }
                 if (currentFrame >= total) {
-                  onSeekFrame(Math.max(0, total - 1));
+                  onSeekFrame(nextEnd);
                 }
               }}
             />
@@ -1093,7 +1269,11 @@ export function TimelineDock({
         <div className="timeline-group">
           <div className="tl-dd-anchor" ref={addTrackRef}>
             <button
+              ref={addTrackBtnRef}
+              type="button"
               className="btn btn-xs btn-active"
+              aria-expanded={addTrackOpen}
+              aria-haspopup="menu"
               onClick={() => setAddTrackOpen((v) => !v)}
               disabled={!hasAnyAddableTrack}
               title="Add a keyframe animation track (Engine or FX Mix)"
@@ -1143,9 +1323,12 @@ export function TimelineDock({
 
           <button
             className={`btn btn-xs ${hasDitherIn ? "btn-active" : ""}`}
+            disabled={tl.trimEnd <= tl.trimStart && !hasDitherIn}
             onClick={() => toggleDitherTransition("in")}
             title={
-              hasDitherIn
+              tl.trimEnd <= tl.trimStart && !hasDitherIn
+                ? "Dither In requires at least 2 frames"
+                : hasDitherIn
                 ? "Dither In active — click to remove intro reveal (or drag diamonds on timeline)"
                 : "Add a non-destructive Dither In reveal at start of clip (keeps other tracks & Dither Out)"
             }
@@ -1154,9 +1337,12 @@ export function TimelineDock({
           </button>
           <button
             className={`btn btn-xs ${hasDitherOut ? "btn-active" : ""}`}
+            disabled={tl.trimEnd <= tl.trimStart && !hasDitherOut}
             onClick={() => toggleDitherTransition("out")}
             title={
-              hasDitherOut
+              tl.trimEnd <= tl.trimStart && !hasDitherOut
+                ? "Dither Out requires at least 2 frames"
+                : hasDitherOut
                 ? "Dither Out active — click to remove outro dissolve (or drag diamonds on timeline)"
                 : "Add a non-destructive Dither Out dissolve at end of clip (keeps other tracks & Dither In)"
             }
@@ -1165,14 +1351,15 @@ export function TimelineDock({
           </button>
           {(hasDitherIn || hasDitherOut) && (
             <DarkDropdown
-              value={fadeFrames}
+              value={activeFadeFrames}
               title="Dither In / Out transition duration"
+              formatFallback={(d) => (d < 0 ? "Fade Full" : `Fade ${d}f`)}
               options={[
-                { value: 6, label: "Fade 6f" },
-                { value: 12, label: "Fade 12f" },
-                { value: 18, label: "Fade 18f" },
-                { value: 24, label: "Fade 24f" },
-                { value: 36, label: "Fade 36f" },
+                ...Array.from(
+                  new Set([6, 12, 18, 24, 36, ...(activeFadeFrames > 0 ? [activeFadeFrames] : [])])
+                )
+                  .sort((a, b) => a - b)
+                  .map((d) => ({ value: d, label: `Fade ${d}f` })),
                 { value: -1, label: "Fade Full" },
               ]}
               onChange={(dur) => {
@@ -1189,7 +1376,7 @@ export function TimelineDock({
               onClick={() => {
                 onChangeConfig((prev) => ({
                   ...prev,
-                  timeline: { ...prev.timeline, tracks: [] },
+                  timeline: { ...prev.timeline, tracks: [], ditherFade: null },
                 }));
                 setSelectedKf(null);
               }}
@@ -1400,7 +1587,7 @@ export function TimelineDock({
                     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
                     upsertKeyframe(
                       track.param,
-                      Math.round(ratio * maxFrame),
+                      Math.round(ratio * lastFrame),
                       undefined,
                       track.targetFxId
                     );
@@ -1432,6 +1619,15 @@ export function TimelineDock({
                         className={`tl-kf-node ${isSel ? "is-selected" : ""}`}
                         style={{ left: `${pct}%` }}
                         title={`${spec.label} = ${spec.format(kf.value)} @ F${kf.frame + 1} (${kf.easing}) — Click to edit, drag to move`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedKf({
+                            param: track.param,
+                            targetFxId: track.targetFxId ?? null,
+                            frame: kf.frame,
+                          });
+                          onSeekFrame(kf.frame);
+                        }}
                         onPointerDown={(e) => {
                           if (e.button !== 0) return;
                           e.preventDefault();
@@ -1487,7 +1683,7 @@ export function TimelineDock({
             <button
               className="tl-kfi-nudge"
               onClick={() => updateSelectedKey({ frame: activeKeyObj.kf.frame + 1 })}
-              disabled={activeKeyObj.kf.frame >= maxFrame}
+              disabled={activeKeyObj.kf.frame >= lastFrame}
             >
               +
             </button>

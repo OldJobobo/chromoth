@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { Check, Film, FolderOpen, Zap } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Check, Film, FolderOpen, X, Zap } from "lucide-react";
 import type {
   AnimationExportFormat,
   LastAnimExport,
@@ -8,6 +8,7 @@ import type {
   SourceInfo,
 } from "../types";
 import { effectiveLoopFrameCount } from "../lib/loopUtils";
+import { useModalDismiss } from "../lib/useDismissableLayer";
 
 interface AnimationExportModalProps {
   source: SourceInfo;
@@ -94,20 +95,15 @@ export function AnimationExportModal({
   const [format, setFormat] = useState<AnimationExportFormat>(
     lastExport?.format ?? "mp4"
   );
-  const [fps, setFps] = useState<number>(Math.round(config.timeline.fps));
+  const [fps, setFps] = useState<number>(() => Number(config.timeline.fps.toFixed(3)));
   const [startFrame, setStartFrame] = useState<number>(config.timeline.trimStart);
   const [endFrame, setEndFrame] = useState<number>(config.timeline.trimEnd);
 
   const loopMode: LoopMode = config.timeline.loopMode ?? "normal";
   const loopBlendFrames: number = config.timeline.loopBlendFrames ?? 16;
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  // Background video renders run in the corner HUD, so this dialog stays safely dismissible via X, Close, Escape, or backdrop.
+  const { backdropProps, dialogRef } = useModalDismiss({ onClose, disabled: false });
 
   const frameCount = effectiveLoopFrameCount(
     startFrame,
@@ -123,25 +119,45 @@ export function AnimationExportModal({
   );
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card modal-card-wide exp-modal" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop" {...backdropProps}>
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="modal-card modal-card-wide exp-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="anim-export-modal-title"
+      >
         <div className="exp-modal-hdr">
           <div className="exp-modal-title-wrap">
             <Film size={15} className="exp-modal-icon" />
-            <h2 className="modal-title">Export Studio</h2>
+            <h2 id="anim-export-modal-title" className="modal-title">
+              Export Studio
+            </h2>
           </div>
-          <div className="exp-mode-tabs" role="tablist">
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div className="exp-mode-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected="false"
+                className="exp-mode-tab"
+                onClick={onSwitchToStill}
+              >
+                Still / Vector / Text
+              </button>
+              <button type="button" role="tab" aria-selected="true" className="exp-mode-tab is-active">
+                Video / GIF / Seq
+              </button>
+            </div>
             <button
               type="button"
-              role="tab"
-              aria-selected="false"
-              className="exp-mode-tab"
-              onClick={onSwitchToStill}
+              className="btn btn-icon btn-xs"
+              onClick={onClose}
+              title="Close (Esc)"
+              aria-label="Close export modal"
             >
-              Still / Vector / Text
-            </button>
-            <button type="button" role="tab" aria-selected="true" className="exp-mode-tab is-active">
-              Video / GIF / Seq
+              <X size={13} />
             </button>
           </div>
         </div>
@@ -221,9 +237,24 @@ export function AnimationExportModal({
             type="range"
             min={6}
             max={60}
-            step={1}
+            step="any"
             value={fps}
-            onChange={(e) => setFps(parseInt(e.target.value, 10))}
+            onChange={(e) => {
+              const raw = parseFloat(e.target.value);
+              if (!Number.isFinite(raw)) return;
+              // Keep exact fractional fps untouched unless user moves to a new position; snap drag to whole fps
+              const rounded = Math.round(raw);
+              setFps(Math.max(6, Math.min(60, rounded)));
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+                e.preventDefault();
+                setFps((prev) => Number(Math.min(60, prev + 1).toFixed(3)));
+              } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+                e.preventDefault();
+                setFps((prev) => Number(Math.max(6, prev - 1).toFixed(3)));
+              }
+            }}
           />
         </label>
 

@@ -14,6 +14,7 @@ import { SignalChainBar } from "./components/SignalChainBar";
 import { TimelineDock } from "./components/TimelineDock";
 import { Viewport } from "./components/Viewport";
 import { effectiveLoopBlend, snapConfigToSeamlessLoop } from "./lib/loopUtils";
+import { resizeTimelineTracksWithFades } from "./lib/ditherFade";
 import {
   cancelAnimationExport,
   clearAudioTrack,
@@ -490,6 +491,8 @@ export function App() {
     palette: Palette;
   } | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [isStillExporting, setIsStillExporting] = useState(false);
+  const exportModalSessionRef = useRef(0);
   const [isAnimExporting, setIsAnimExporting] = useState(false);
   const [animExportProgress, setAnimExportProgress] =
     useState<AnimationExportProgress | null>(null);
@@ -511,8 +514,12 @@ export function App() {
   const MAX_CACHE_FRAMES = 240;
 
   const configCacheKey = useMemo(() => JSON.stringify(config), [config]);
+  const activePaletteSig = useMemo(() => {
+    const active = palettes.find((p) => p.id === config.color.paletteId);
+    return active ? JSON.stringify(active.colors) : "";
+  }, [palettes, config.color.paletteId]);
   const wantVideoSplitOrig = Boolean(splitCompare && source?.isVideo);
-  const cacheSignature = `${source?.sourceId ?? 0}:${audioTrack?.audioRevision ?? 0}:${audioTrack?.name ?? ""}:${wantVideoSplitOrig ? 1 : 0}:${configCacheKey}`;
+  const cacheSignature = `${source?.sourceId ?? 0}:${audioTrack?.audioRevision ?? 0}:${audioTrack?.name ?? ""}:${wantVideoSplitOrig ? 1 : 0}:${activePaletteSig}:${configCacheKey}`;
 
   const generationRef = useRef(0);
   const activeSourceIdRef = useRef(0);
@@ -702,32 +709,54 @@ export function App() {
     [notify]
   );
 
-  const applySource = useCallback((info: SourceInfo) => {
-    activeSourceIdRef.current = info.sourceId;
-    activeSourceDimRef.current = Math.max(info.width, info.height);
-    generationRef.current = 0;
-    pendingRenderRef.current = null;
-    frameCacheRef.current = { sig: "", frames: new Map() };
-    setCachedFrames(new Set());
-    setIsPlaying(false);
-    setCurrentFrame(0);
-    setAudioTrack(info.audioTrack ?? null);
-    setSource(info);
-    setPreview(null);
-    if (info.isVideo) {
-      setShowTimeline(true);
-      setConfig((prev) => ({
-        ...prev,
-        timeline: {
-          ...prev.timeline,
-          fps: Math.round(info.fps),
-          totalFrames: info.frameCount,
-          trimStart: 0,
-          trimEnd: Math.max(0, info.frameCount - 1),
-        },
-      }));
-    }
-  }, []);
+  const applySource = useCallback(
+    (info: SourceInfo, opts?: { keepGenerator?: boolean }) => {
+      activeSourceIdRef.current = info.sourceId;
+      activeSourceDimRef.current = Math.max(info.width, info.height);
+      generationRef.current = 0;
+      pendingRenderRef.current = null;
+      frameCacheRef.current = { sig: "", frames: new Map() };
+      setCachedFrames(new Set());
+      setIsPlaying(false);
+      setCurrentFrame(0);
+      setAudioTrack(info.audioTrack ?? null);
+      setSource(info);
+      setPreview(null);
+      if (info.isVideo) {
+        setShowTimeline(true);
+      }
+      setConfig((prev) => {
+        const shouldDisableGen = !opts?.keepGenerator && Boolean(prev.generator?.enabled);
+        if (!info.isVideo && !shouldDisableGen) return prev;
+        return {
+          ...prev,
+          ...(shouldDisableGen
+            ? { generator: { ...prev.generator, enabled: false } }
+            : {}),
+          ...(info.isVideo
+            ? (() => {
+                const nextEnd = Math.max(0, info.frameCount - 1);
+                const resized = resizeTimelineTracksWithFades(prev, nextEnd);
+                return {
+                  timeline: {
+                    ...prev.timeline,
+                    fps: Number(info.fps.toFixed(3)),
+                    totalFrames: info.frameCount,
+                    trimStart: 0,
+                    trimEnd: nextEnd,
+                    tracks: resized.tracks,
+                    ...(resized.ditherFade !== undefined
+                      ? { ditherFade: resized.ditherFade }
+                      : {}),
+                  },
+                };
+              })()
+            : {}),
+        };
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -755,7 +784,7 @@ export function App() {
               if (cancelled) return;
               setPalettes(res.palettes);
               setConfig(res.config);
-              applySource(res.source);
+              applySource(res.source, { keepGenerator: true });
               notify(`Opened project "${res.source.name}"`);
               return;
             }
@@ -836,7 +865,7 @@ export function App() {
       setSplitCompare(p.splitCompare);
       setShowTimeline(p.showTimeline);
       if (p.source) {
-        applySource(p.source);
+        applySource(p.source, { keepGenerator: true });
       }
       setCurrentFrame(p.currentFrame);
       setAgentAction(p.action);
@@ -1005,15 +1034,6 @@ export function App() {
         directPath ?? (await pickAnimationExportPath(stem, format, lastDir));
       if (!path) return;
 
-      const remembered: LastAnimExport = { format, fps, path };
-      setLastAnimExport(remembered);
-      try {
-        window.localStorage.setItem(
-          "chromoth.lastAnimExport",
-          JSON.stringify(remembered)
-        );
-      } catch {}
-
       // Close modal immediately so background rendering never traps the UI
       setShowAnimExport(false);
       setIsAnimExporting(true);
@@ -1036,6 +1056,14 @@ export function App() {
           startFrame,
           endFrame,
         });
+        const remembered: LastAnimExport = { format, fps, path: res.path };
+        setLastAnimExport(remembered);
+        try {
+          window.localStorage.setItem(
+            "chromoth.lastAnimExport",
+            JSON.stringify(remembered)
+          );
+        } catch {}
         const mb = (res.bytesWritten / (1024 * 1024)).toFixed(2);
         const fileLabel = res.path.split(/[\\/]/).pop() ?? res.path;
         notify(`Exported ${fileLabel} (${res.framesExported}f · ${mb} MB)`);
@@ -1059,7 +1087,8 @@ export function App() {
       setShowAnimExport(true);
       return;
     }
-    const fps = Math.round(config.timeline.fps) || lastAnimExport.fps || 24;
+    const rawFps = config.timeline.fps || lastAnimExport.fps || 24;
+    const fps = Number(rawFps.toFixed(3));
     void handleExportAnimation(
       lastAnimExport.format,
       fps,
@@ -1110,7 +1139,7 @@ export function App() {
           const res = await openProjectPath(path);
           setPalettes(res.palettes);
           setConfig(res.config);
-          applySource(res.source);
+          applySource(res.source, { keepGenerator: true });
           notify(`Opened project "${res.source.name}"`);
           return;
         }
@@ -1212,7 +1241,7 @@ export function App() {
   const handleNewGeneratorCanvas = useCallback(async () => {
     try {
       const info = await loadGeneratorCanvas(1024, 1024);
-      applySource(info);
+      applySource(info, { keepGenerator: true });
       setConfig((prev) => ({
         ...prev,
         generator: { ...prev.generator, enabled: true },
@@ -1266,15 +1295,23 @@ export function App() {
     }
   }, [source, config, currentFrame, notify]);
 
-  const handleExport = useCallback(
-    async (format: ExportFormat, upscaleFactor: number) => {
-      if (!source) return;
-      const stem = source.name.replace(/\.[^.]+$/, "").replace(/\s+/g, "-").toLowerCase();
-      const path = await pickExportPath(stem || "chromoth", format);
-      if (!path) return;
+  const openExportStudio = useCallback(() => {
+    exportModalSessionRef.current += 1;
+    setShowExport(true);
+  }, []);
 
-      setBusyAction("export");
+  const exportInFlightRef = useRef(false);
+
+  const handleExport = useCallback(
+    async (format: ExportFormat, upscaleFactor: number, closeModalOnSuccess = true) => {
+      if (!source || exportInFlightRef.current) return;
+      const modalSession = exportModalSessionRef.current;
+      exportInFlightRef.current = true;
+      setIsStillExporting(true);
       try {
+        const stem = source.name.replace(/\.[^.]+$/, "").replace(/\s+/g, "-").toLowerCase();
+        const path = await pickExportPath(stem || "chromoth", format);
+        if (!path) return;
         const res = await exportRenderedImage({
           sourceId: source.sourceId,
           path,
@@ -1283,25 +1320,30 @@ export function App() {
           upscaleFactor,
           frameIndex: currentFrame,
         });
-        setShowExport(false);
+        if (closeModalOnSuccess && exportModalSessionRef.current === modalSession) {
+          setShowExport(false);
+        }
         const kb = (res.bytesWritten / 1024).toFixed(1);
         notify(`Saved ${res.width}×${res.height} (${kb} KB)`);
       } catch (err) {
         notify(`Export failed: ${String(err)}`, true);
       } finally {
-        setBusyAction(null);
+        exportInFlightRef.current = false;
+        setIsStillExporting(false);
       }
     },
     [source, config, currentFrame, notify]
   );
 
   const handleExportSvg = useCallback(
-    async (mode: SvgExportMode) => {
-      if (!source) return;
+    async (mode: SvgExportMode, closeModalOnSuccess = true) => {
+      if (!source || exportInFlightRef.current) return;
+      const modalSession = exportModalSessionRef.current;
+      exportInFlightRef.current = true;
       const stem =
         source.name.replace(/\.[^.]+$/, "").replace(/\s+/g, "-").toLowerCase() ||
         "chromoth";
-      setBusyAction("export");
+      setIsStillExporting(true);
       try {
         const res = await exportSvgWithDialog({
           sourceId: source.sourceId,
@@ -1311,7 +1353,9 @@ export function App() {
           frameIndex: currentFrame,
         });
         if (!res) return;
-        setShowExport(false);
+        if (closeModalOnSuccess && exportModalSessionRef.current === modalSession) {
+          setShowExport(false);
+        }
         const kb = (res.bytesWritten / 1024).toFixed(1);
         notify(
           `Saved SVG (${res.layerCount} layer(s), ${res.contourCount} contours, ${kb} KB)`
@@ -1319,7 +1363,8 @@ export function App() {
       } catch (err) {
         notify(`SVG export failed: ${String(err)}`, true);
       } finally {
-        setBusyAction(null);
+        exportInFlightRef.current = false;
+        setIsStillExporting(false);
       }
     },
     [source, config, currentFrame, notify]
@@ -1327,29 +1372,39 @@ export function App() {
 
   const handleSaveProject = useCallback(async () => {
     if (!source) return;
-    if (source.isVideo && source.frameCount > 1) {
-      const ok = window.confirm(
-        `Project bundles (.chromoth) currently save only frame 1 as a still-frame project (${source.frameCount} video frames and audio reactivity will not be embedded). Continue saving still-frame project?`
-      );
-      if (!ok) return;
-    }
-    const stem =
-      source.name.replace(/\.[^.]+$/, "").replace(/\s+/g, "-").toLowerCase() ||
-      "chromoth";
+    const hasMultiFrameVideo = Boolean(source.isVideo && source.frameCount > 1);
+    const hasAudio = Boolean(audioTrack);
     try {
+      if (hasMultiFrameVideo || hasAudio) {
+        const omitted: string[] = [];
+        if (hasMultiFrameVideo) omitted.push(`${source.frameCount} video frames`);
+        if (hasAudio) omitted.push(`imported audio reactivity ("${audioTrack!.name}")`);
+        // Tauri's dialog plugin overrides window.confirm to return a Promise<boolean> on Linux
+        const ok = await Promise.resolve(
+          window.confirm(
+            `Project bundles (.chromoth) currently save only a single still-frame PNG and pipeline config (${omitted.join(" and ")} will not be embedded). Continue saving project?`
+          )
+        );
+        if (!ok) return;
+      }
+      const stem =
+        source.name.replace(/\.[^.]+$/, "").replace(/\s+/g, "-").toLowerCase() ||
+        "chromoth";
       const res = await saveProjectWithDialog(source.sourceId, stem, config);
       if (res) {
         const kb = (res.bytesWritten / 1024).toFixed(1);
         notify(
-          source.isVideo && source.frameCount > 1
+          hasMultiFrameVideo
             ? `Saved still-frame project (frame 1, ${kb} KB)`
+            : hasAudio
+            ? `Saved project without embedded audio (${kb} KB)`
             : `Saved project (${kb} KB)`
         );
       }
     } catch (err) {
       notify(`Project save failed: ${String(err)}`, true);
     }
-  }, [source, config, notify]);
+  }, [source, audioTrack, config, notify]);
 
   const handleOpenProject = useCallback(async () => {
     try {
@@ -1357,7 +1412,7 @@ export function App() {
       if (!res) return;
       setPalettes(res.palettes);
       setConfig(res.config);
-      applySource(res.source);
+      applySource(res.source, { keepGenerator: true });
       notify(`Opened project "${res.source.name}"`);
     } catch (err) {
       notify(`Project open failed: ${String(err)}`, true);
@@ -1553,17 +1608,25 @@ export function App() {
     }
   }, [notify]);
 
-  const handleExportAsciiTxt = useCallback(async () => {
-    if (!source) return;
+  const handleExportAsciiTxt = useCallback(async (): Promise<boolean> => {
+    if (!source || exportInFlightRef.current) return false;
+    exportInFlightRef.current = true;
     const stem =
       source.name.replace(/\.[^.]+$/, "").replace(/\s+/g, "-").toLowerCase() || "chromoth";
+    setIsStillExporting(true);
     try {
       const res = await exportAsciiTxtWithDialog(source.sourceId, stem, config, currentFrame);
       if (res) {
         notify(`Saved ASCII .TXT (${(res.bytesWritten / 1024).toFixed(1)} KB)`);
+        return true;
       }
+      return false;
     } catch (err) {
       notify(`TXT export failed: ${String(err)}`, true);
+      return false;
+    } finally {
+      exportInFlightRef.current = false;
+      setIsStillExporting(false);
     }
   }, [source, config, currentFrame, notify]);
 
@@ -1636,6 +1699,9 @@ export function App() {
       ) {
         return;
       }
+      if (anyModalOpen) {
+        return;
+      }
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === "o") {
         e.preventDefault();
@@ -1653,8 +1719,10 @@ export function App() {
         if (source) setShowAnimExport(true);
       } else if (mod && e.key.toLowerCase() === "e") {
         e.preventDefault();
-        if (source) setShowExport(true);
-      } else if (anyModalOpen) {
+        if (source) openExportStudio();
+      } else if (
+        document.querySelector(".pb-popover, .rk-up-popover, .tl-dd-menu, .tl-add-menu")
+      ) {
         return;
       } else if (!mod && e.key.toLowerCase() === "b") {
         setSplitCompare((v) => !v);
@@ -1662,8 +1730,7 @@ export function App() {
         setShowPresets((v) => !v);
       } else if (!mod && e.key.toLowerCase() === "t") {
         setShowTimeline((v) => !v);
-      } else if (!mod && !e.shiftKey && e.key === "Tab" && target === document.body) {
-        e.preventDefault();
+      } else if (!mod && !e.shiftKey && e.key.toLowerCase() === "r") {
         setShowRack((v) => !v);
       } else if (
         !mod &&
@@ -1680,6 +1747,7 @@ export function App() {
     handleOpenFile,
     handlePasteClipboard,
     handleCopyClipboard,
+    openExportStudio,
     source,
     showExport,
     showAnimExport,
@@ -1748,7 +1816,7 @@ export function App() {
         activeModule={activeModule}
         agentAction={agentAction}
         controlSocket={controlSocket}
-        busyAction={isAnimExporting ? "anim_export" : busyAction}
+        busyAction={isAnimExporting ? "anim_export" : isStillExporting ? "export" : busyAction}
         lastAnimExport={lastAnimExport}
         animExportProgress={animExportProgress}
         onFocusModule={handleFocusModule}
@@ -1765,19 +1833,27 @@ export function App() {
         onLoadSample={() => void handleLoadSample()}
         onNewGeneratorCanvas={() => void handleNewGeneratorCanvas()}
         onOpenPresets={() => setShowPresets(true)}
-        onOpenExport={() => setShowExport(true)}
-        onQuickExportPng={() => void handleExport({ format: "png" }, 1)}
-        onQuickExportSvg={(mode) => void handleExportSvg(mode)}
+        onOpenExport={openExportStudio}
+        onQuickExportPng={() => void handleExport({ format: "png" }, 1, false)}
+        onQuickExportSvg={(mode) => void handleExportSvg(mode, false)}
         onExportAsciiTxt={() => void handleExportAsciiTxt()}
         onOpenAnimExport={() => setShowAnimExport(true)}
         onQuickReExportAnim={handleQuickReExportAnim}
-        onCopyAgentInfo={() => {
-          if (controlSocket && navigator.clipboard) {
-            void navigator.clipboard.writeText(controlSocket);
-            notify(`Control socket copied: ${controlSocket}`);
-          } else {
-            notify(`Control socket: ${controlSocket}`);
+        onCopyAgentInfo={async () => {
+          if (!controlSocket) {
+            notify("Control socket unavailable", true);
+            return;
           }
+          if (navigator.clipboard?.writeText) {
+            try {
+              await navigator.clipboard.writeText(controlSocket);
+              notify(`Control socket copied: ${controlSocket}`);
+              return;
+            } catch {
+              // Fall through to selectable path display below
+            }
+          }
+          notify(`Copy failed — control socket: ${controlSocket}`, true);
         }}
       />
 
@@ -1869,7 +1945,7 @@ export function App() {
             onShuffleSliders={handleShuffleSliders}
             onOpenPaletteStudio={handleOpenPaletteStudio}
             onImportPalette={() => void handleImportPalette()}
-            onExportAsciiTxt={() => void handleExportAsciiTxt()}
+            onExportAsciiTxt={() => handleExportAsciiTxt()}
             onImportCustomShape={() => void handleImportCustomShape()}
             onAddEffect={handleAddEffect}
             onTogglePlay={() => setIsPlaying((v) => !v)}
@@ -1881,7 +1957,7 @@ export function App() {
       {showExport && source && (
         <ExportModal
           source={source}
-          isExporting={busyAction === "export"}
+          isExporting={isStillExporting}
           onClose={() => setShowExport(false)}
           onSwitchToVideo={() => {
             setShowExport(false);
@@ -1889,7 +1965,7 @@ export function App() {
           }}
           onExportRaster={(f, u) => void handleExport(f, u)}
           onExportSvg={(m) => void handleExportSvg(m)}
-          onExportAsciiTxt={() => void handleExportAsciiTxt()}
+          onExportAsciiTxt={() => handleExportAsciiTxt()}
         />
       )}
 
@@ -1925,7 +2001,7 @@ export function App() {
           onClose={() => setShowAnimExport(false)}
           onSwitchToStill={() => {
             setShowAnimExport(false);
-            setShowExport(true);
+            openExportStudio();
           }}
           onChangeLoopSettings={(loopMode, loopBlendFrames) =>
             setConfig((prev) => ({
@@ -1986,7 +2062,13 @@ export function App() {
       )}
 
       {toast && (
-        <div className={`toast ${toast.isError ? "error" : ""}`}>{toast.text}</div>
+        <div
+          className={`toast ${toast.isError ? "error" : ""}`}
+          role={toast.isError ? "alert" : "status"}
+          aria-live={toast.isError ? "assertive" : "polite"}
+        >
+          {toast.text}
+        </div>
       )}
     </div>
   );

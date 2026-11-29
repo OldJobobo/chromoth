@@ -123,7 +123,16 @@ export function Viewport({
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement
+        e.target instanceof HTMLSelectElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
+      ) {
+        return;
+      }
+      // Never zoom/fit canvas while a modal dialog or popup menu is open
+      if (
+        document.querySelector(
+          ".modal-backdrop, .pb-popover, .rk-up-popover, .tl-dd-menu, .tl-add-menu"
+        )
       ) {
         return;
       }
@@ -492,10 +501,7 @@ export function Viewport({
 
       {/* Floating Top-Left Compact Telemetry Pill */}
       {source && (
-        <div
-          className="vp-float-tl"
-          onMouseDown={(e) => e.stopPropagation()}
-        >
+        <div className="vp-float-tl">
           <span className={`vp-live-dot ${isRendering ? "is-busy" : ""}`} />
           <span className="vp-file">{source.name}</span>
           <span className="vp-sep">/</span>
@@ -516,10 +522,7 @@ export function Viewport({
       )}
 
       {/* Floating Top-Right Compact View & Surface Controls */}
-      <div
-        className="vp-float-tr"
-        onMouseDown={(e) => e.stopPropagation()}
-      >
+      <div className="vp-float-tr">
         <button
           className={`vp-pill-btn ${splitCompare ? "is-acid" : ""}`}
           onClick={onToggleSplit}
@@ -604,7 +607,7 @@ export function Viewport({
         <button
           className={`vp-pill-btn ${showRack ? "is-acid" : ""}`}
           onClick={onToggleRack}
-          title="Show/hide Modular Rack for full-screen canvas (Tab)"
+          title="Show/hide Modular Rack for full-screen canvas (R)"
         >
           <span>RACK</span>
           {rackLayout === "side" ? (
@@ -619,10 +622,7 @@ export function Viewport({
 
       {/* Minimal Floating Bottom-Left Transport Pill when Rack is hidden */}
       {!showRack && source && (
-        <div
-          className="vp-float-bl"
-          onMouseDown={(e) => e.stopPropagation()}
-        >
+        <div className="vp-float-bl">
           <button
             className={`vp-pill-btn ${isPlaying ? "is-acid" : ""}`}
             onClick={onTogglePlay}
@@ -634,7 +634,7 @@ export function Viewport({
             F{String(currentFrame + 1).padStart(3, "0")}/{totalFrames}
           </span>
           <button className="vp-pill-btn" onClick={onToggleRack}>
-            OPEN RACK (TAB)
+            OPEN RACK (R)
           </button>
         </div>
       )}

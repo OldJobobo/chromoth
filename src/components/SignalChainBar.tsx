@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useDismissablePopover } from "../lib/useDismissableLayer";
 import {
   Bookmark,
   Bot,
@@ -176,22 +177,71 @@ export function SignalChainBar({
   onQuickReExportAnim,
   onCopyAgentInfo,
 }: SignalChainBarProps) {
-  const [fileMenuOpen, setFileMenuOpen] = useState(false);
-  const [fxMenuOpen, setFxMenuOpen] = useState(false);
-  const [exportMenuOpen, setExportMenuOpen] = useState(false);
-  const barRef = useRef<HTMLElement | null>(null);
+  const [openMenu, setOpenMenu] = useState<"file" | "fx" | "export" | null>(null);
+  const closeMenus = () => setOpenMenu(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const fxBtnRef = useRef<HTMLButtonElement | null>(null);
+  const activeMenuTriggerRef = useRef<HTMLElement | null>(null);
+  const [fxMenuPos, setFxMenuPos] = useState<{ top: number; left: number } | null>(null);
+
+  // Restore focus to the surviving menu trigger BEFORE launching a modal or dialog from a menu item
+  const closeMenusForDialog = () => {
+    const trigger = activeMenuTriggerRef.current;
+    if (trigger && trigger.isConnected) {
+      trigger.focus({ preventScroll: true });
+    }
+    setOpenMenu(null);
+  };
 
   useEffect(() => {
-    const onDocDown = (e: MouseEvent) => {
-      if (barRef.current && !barRef.current.contains(e.target as Node)) {
-        setFileMenuOpen(false);
-        setFxMenuOpen(false);
-        setExportMenuOpen(false);
-      }
+    if (!openMenu) {
+      activeMenuTriggerRef.current = null;
+      setFxMenuPos(null);
+      return;
+    }
+    const trigger = headerRef.current?.querySelector<HTMLElement>(
+      `[data-pb-menu="${openMenu}"] button`
+    );
+    activeMenuTriggerRef.current = trigger ?? null;
+
+    if (openMenu !== "fx") {
+      setFxMenuPos(null);
+      return;
+    }
+    const updateFxPos = () => {
+      const rect = fxBtnRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const menuW = 224;
+      const clampedLeft = Math.max(
+        8,
+        Math.min(window.innerWidth - menuW - 8, rect.right - menuW)
+      );
+      setFxMenuPos({ top: rect.bottom + 6, left: clampedLeft });
     };
-    window.addEventListener("mousedown", onDocDown);
-    return () => window.removeEventListener("mousedown", onDocDown);
-  }, []);
+    updateFxPos();
+    window.addEventListener("resize", updateFxPos);
+    window.addEventListener("scroll", updateFxPos, true);
+    return () => {
+      window.removeEventListener("resize", updateFxPos);
+      window.removeEventListener("scroll", updateFxPos, true);
+    };
+  }, [openMenu]);
+
+  useDismissablePopover({
+    open: openMenu !== null,
+    onClose: closeMenus,
+    isInside: (target) =>
+      Boolean(
+        openMenu &&
+          target instanceof Element &&
+          target.closest(`[data-pb-menu="${openMenu}"]`)
+      ),
+    returnFocusRef: activeMenuTriggerRef,
+  });
+
+  const fileMenuOpen = openMenu === "file";
+  const fxMenuOpen = openMenu === "fx";
+  const exportMenuOpen = openMenu === "export";
 
   const activeAlgo = algorithms.find((a) => a.id === config.algorithm.id);
   const activePalette = palettes.find((p) => p.id === config.color.paletteId);
@@ -215,7 +265,7 @@ export function SignalChainBar({
       config.compositor.mask !== "none");
 
   return (
-    <header className="rack-patchbar" ref={barRef}>
+    <header className="rack-patchbar" ref={headerRef}>
       {/* Left: Brand + File Menu */}
       <div className="pb-left">
         <div className="pb-brand">
@@ -223,24 +273,23 @@ export function SignalChainBar({
           <span className="pb-title">CHROMOTH</span>
         </div>
 
-        <div className="pb-dropdown-anchor">
+        <div className="pb-dropdown-anchor" data-pb-menu="file">
           <button
             className={`rk-btn ${fileMenuOpen ? "is-acid" : ""}`}
-            onClick={() => {
-              setFileMenuOpen((v) => !v);
-              setFxMenuOpen(false);
-            }}
+            aria-expanded={fileMenuOpen}
+            aria-haspopup="menu"
+            onClick={() => setOpenMenu((v) => (v === "file" ? null : "file"))}
           >
             <span>FILE</span>
             <ChevronDown size={11} />
           </button>
 
           {fileMenuOpen && (
-            <div className="pb-popover">
+            <div className="pb-popover" role="menu">
               <button
                 className="pb-pop-item"
                 onClick={() => {
-                  setFileMenuOpen(false);
+                  closeMenus();
                   onOpenFile();
                 }}
               >
@@ -251,7 +300,7 @@ export function SignalChainBar({
               <button
                 className="pb-pop-item"
                 onClick={() => {
-                  setFileMenuOpen(false);
+                  closeMenus();
                   onOpenVideo();
                 }}
               >
@@ -263,7 +312,7 @@ export function SignalChainBar({
               <button
                 className="pb-pop-item"
                 onClick={() => {
-                  setFileMenuOpen(false);
+                  closeMenus();
                   onOpenProject();
                 }}
               >
@@ -274,7 +323,7 @@ export function SignalChainBar({
                 className="pb-pop-item"
                 disabled={!source}
                 onClick={() => {
-                  setFileMenuOpen(false);
+                  closeMenus();
                   onSaveProject();
                 }}
               >
@@ -284,7 +333,7 @@ export function SignalChainBar({
               <button
                 className="pb-pop-item"
                 onClick={() => {
-                  setFileMenuOpen(false);
+                  closeMenusForDialog();
                   onOpenBatch();
                 }}
               >
@@ -295,7 +344,7 @@ export function SignalChainBar({
               <button
                 className="pb-pop-item"
                 onClick={() => {
-                  setFileMenuOpen(false);
+                  closeMenus();
                   onPasteClipboard();
                 }}
               >
@@ -307,7 +356,7 @@ export function SignalChainBar({
                 className="pb-pop-item"
                 disabled={!source}
                 onClick={() => {
-                  setFileMenuOpen(false);
+                  closeMenus();
                   onCopyClipboard();
                 }}
               >
@@ -318,7 +367,7 @@ export function SignalChainBar({
               <button
                 className="pb-pop-item"
                 onClick={() => {
-                  setFileMenuOpen(false);
+                  closeMenus();
                   onNewGeneratorCanvas();
                 }}
               >
@@ -329,7 +378,7 @@ export function SignalChainBar({
               <button
                 className="pb-pop-item"
                 onClick={() => {
-                  setFileMenuOpen(false);
+                  closeMenus();
                   onLoadSample();
                 }}
               >
@@ -445,39 +494,49 @@ export function SignalChainBar({
 
         <span className="sc-wire" aria-hidden="true" />
 
-        <div className="pb-dropdown-anchor">
+        <div className="pb-dropdown-anchor" data-pb-menu="fx">
           <button
+            ref={fxBtnRef}
             className={`sc-add ${fxMenuOpen ? "is-open" : ""}`}
-            onClick={() => {
-              setFxMenuOpen((v) => !v);
-              setFileMenuOpen(false);
-            }}
+            aria-expanded={fxMenuOpen}
+            aria-haspopup="menu"
+            onClick={() => setOpenMenu((v) => (v === "fx" ? null : "fx"))}
             title="Patch a new Post-FX module into the signal chain"
           >
             <Plus size={11} />
             <span>FX</span>
           </button>
-
-          {fxMenuOpen && (
-            <div className="pb-popover pb-popover-fx">
-              <div className="pb-pop-title">PATCH POST-FX MODULE</div>
-              {FX_MENU.map((item) => (
-                <button
-                  key={item.kind}
-                  className="pb-pop-item"
-                  onClick={() => {
-                    setFxMenuOpen(false);
-                    onAddEffect(item.kind);
-                  }}
-                >
-                  <span>{item.label}</span>
-                  <kbd>{item.group}</kbd>
-                </button>
-              ))}
-            </div>
-          )}
         </div>
       </nav>
+
+      {/* Rendered outside the scrolling .signal-chain nav so all 24 FX entries stay unclipped */}
+      {fxMenuOpen && (
+        <div
+          className="pb-popover pb-popover-fx"
+          data-pb-menu="fx"
+          role="menu"
+          style={
+            fxMenuPos
+              ? { top: `${fxMenuPos.top}px`, left: `${fxMenuPos.left}px` }
+              : { top: "48px", right: "16px" }
+          }
+        >
+          <div className="pb-pop-title">PATCH POST-FX MODULE</div>
+          {FX_MENU.map((item) => (
+            <button
+              key={item.kind}
+              className="pb-pop-item"
+              onClick={() => {
+                closeMenus();
+                onAddEffect(item.kind);
+              }}
+            >
+              <span>{item.label}</span>
+              <kbd>{item.group}</kbd>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Right: Presets + Agent LED + Export */}
       <div className="pb-right">
@@ -496,14 +555,10 @@ export function SignalChainBar({
           <span>{agentAction ? agentAction.toUpperCase() : "AGENT"}</span>
         </button>
 
-        <div className="pb-dropdown-anchor">
+        <div className="pb-dropdown-anchor" data-pb-menu="export">
           <button
             className={`rk-btn rk-export ${exportMenuOpen ? "is-open" : ""}`}
-            onClick={() => {
-              setExportMenuOpen((v) => !v);
-              setFileMenuOpen(false);
-              setFxMenuOpen(false);
-            }}
+            onClick={() => setOpenMenu((v) => (v === "export" ? null : "export"))}
             disabled={!source}
             title="Export PNG, JPG, WebP, SVG, Riso Plates, Plotter Strokes, ASCII .txt, MP4, WebM, GIF, or PNG Sequence"
             aria-expanded={exportMenuOpen}
@@ -536,7 +591,7 @@ export function SignalChainBar({
                 className="pb-pop-item is-accent-item"
                 disabled={busyAction === "export"}
                 onClick={() => {
-                  setExportMenuOpen(false);
+                  closeMenus();
                   onQuickExportPng();
                 }}
               >
@@ -547,7 +602,7 @@ export function SignalChainBar({
               <button
                 className="pb-pop-item"
                 onClick={() => {
-                  setExportMenuOpen(false);
+                  closeMenusForDialog();
                   onOpenExport();
                 }}
               >
@@ -559,7 +614,7 @@ export function SignalChainBar({
                 className="pb-pop-item"
                 disabled={busyAction === "copy"}
                 onClick={() => {
-                  setExportMenuOpen(false);
+                  closeMenus();
                   onCopyClipboard();
                 }}
               >
@@ -573,7 +628,7 @@ export function SignalChainBar({
               <button
                 className="pb-pop-item"
                 onClick={() => {
-                  setExportMenuOpen(false);
+                  closeMenusForDialog();
                   onOpenAnimExport();
                 }}
               >
@@ -586,7 +641,7 @@ export function SignalChainBar({
                   className="pb-pop-item"
                   disabled={busyAction === "anim_export"}
                   onClick={() => {
-                    setExportMenuOpen(false);
+                    closeMenus();
                     onQuickReExportAnim();
                   }}
                   title={`Quick overwrite ${lastAnimExport.path}`}
@@ -606,7 +661,7 @@ export function SignalChainBar({
                 className="pb-pop-item"
                 disabled={busyAction === "export"}
                 onClick={() => {
-                  setExportMenuOpen(false);
+                  closeMenus();
                   onQuickExportSvg({ mode: "black_embroidery", threshold: 0.5, invert: false });
                 }}
               >
@@ -618,7 +673,7 @@ export function SignalChainBar({
                 className="pb-pop-item"
                 disabled={busyAction === "export"}
                 onClick={() => {
-                  setExportMenuOpen(false);
+                  closeMenus();
                   onQuickExportSvg({ mode: "color_layers" });
                 }}
               >
@@ -630,7 +685,7 @@ export function SignalChainBar({
                 className="pb-pop-item"
                 disabled={busyAction === "export"}
                 onClick={() => {
-                  setExportMenuOpen(false);
+                  closeMenus();
                   onQuickExportSvg({ mode: "riso_plates", registrationMarks: true });
                 }}
               >
@@ -642,7 +697,7 @@ export function SignalChainBar({
                 className="pb-pop-item"
                 disabled={busyAction === "export"}
                 onClick={() => {
-                  setExportMenuOpen(false);
+                  closeMenus();
                   onQuickExportSvg({ mode: "plotter_strokes" });
                 }}
               >
@@ -652,8 +707,9 @@ export function SignalChainBar({
               </button>
               <button
                 className="pb-pop-item"
+                disabled={busyAction === "export"}
                 onClick={() => {
-                  setExportMenuOpen(false);
+                  closeMenus();
                   onExportAsciiTxt();
                 }}
               >
@@ -667,7 +723,7 @@ export function SignalChainBar({
               <button
                 className="pb-pop-item"
                 onClick={() => {
-                  setExportMenuOpen(false);
+                  closeMenus();
                   onSaveProject();
                 }}
               >
@@ -678,7 +734,7 @@ export function SignalChainBar({
               <button
                 className="pb-pop-item"
                 onClick={() => {
-                  setExportMenuOpen(false);
+                  closeMenusForDialog();
                   onOpenBatch();
                 }}
               >

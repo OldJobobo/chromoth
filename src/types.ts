@@ -482,6 +482,16 @@ export interface KeyframeTrack {
 
 export type LoopMode = "normal" | "seamless_crossfade" | "ping_pong";
 
+export interface DitherFadeState {
+  inEnabled: boolean;
+  outEnabled: boolean;
+  fadeFrames?: number;
+  brightnessFrames: number[];
+  scaleFrames: number[];
+  replacedBrightness: Keyframe[];
+  replacedScale: Keyframe[];
+}
+
 export interface TimelineConfig {
   fps: number;
   totalFrames: number;
@@ -491,6 +501,7 @@ export interface TimelineConfig {
   modulators?: Modulator[];
   loopMode?: LoopMode;
   loopBlendFrames?: number;
+  ditherFade?: DitherFadeState | null;
 }
 
 export type RenderMode =

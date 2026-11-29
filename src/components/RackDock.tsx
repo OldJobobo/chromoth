@@ -55,6 +55,7 @@ import {
   resolveRisoDrumsFromPalette,
   rgbToHex,
 } from "../lib/paletteUtils";
+import { isImeComposing, useDismissablePopover } from "../lib/useDismissableLayer";
 import type { PaletteStudioTab } from "./PaletteStudioModal";
 import { RotaryKnob } from "./RotaryKnob";
 
@@ -304,17 +305,38 @@ export function RackDock({
     }
   }, [focusSeq]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Close popovers on outside click
+  const activePopoverTriggerRef = useRef<HTMLElement | null>(null);
+
   useEffect(() => {
-    if (!openPopover) return;
-    const onDown = (e: MouseEvent) => {
-      if (dockRef.current && !dockRef.current.contains(e.target as Node)) {
-        setOpenPopover(null);
-      }
-    };
-    window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
+    if (!openPopover) {
+      activePopoverTriggerRef.current = null;
+      return;
+    }
+    const trigger = dockRef.current?.querySelector<HTMLElement>(
+      `[data-rk-popover-trigger="${openPopover}"], [data-rk-popover="${openPopover}"] > button, [data-rk-popover="${openPopover}"] button`
+    );
+    activePopoverTriggerRef.current = trigger ?? null;
   }, [openPopover]);
+
+  // Close active popover on Escape, focus-out, or outside click (capture-phase, scoped to the active popover anchor)
+  useDismissablePopover({
+    open: openPopover !== null,
+    onClose: () => setOpenPopover(null),
+    isInside: (target) =>
+      Boolean(
+        openPopover &&
+          target instanceof Element &&
+          target.closest(`[data-rk-popover="${openPopover}"]`)
+      ),
+    returnFocusRef: activePopoverTriggerRef,
+  });
+
+  // Reset search queries cleanly whenever popovers close so next open shows full catalog
+  useEffect(() => {
+    if (openPopover !== "algo" && algoQuery) setAlgoQuery("");
+    if (openPopover !== "ascii" && asciiQuery) setAsciiQuery("");
+    if (openPopover !== "palette" && palQuery) setPalQuery("");
+  }, [openPopover, algoQuery, asciiQuery, palQuery]);
 
   const filteredAlgos = useMemo(() => {
     const q = algoQuery.trim().toLowerCase();
@@ -1051,9 +1073,11 @@ export function RackDock({
 
           {config.mode === "dither" && (
             <div className="rk-mod-body">
-              <div className="rk-pop-anchor">
+              <div className="rk-pop-anchor" data-rk-popover="algo">
                 <button
                   className="rk-select-btn"
+                  aria-expanded={openPopover === "algo"}
+                  aria-haspopup="listbox"
                   onClick={(e) => {
                     e.stopPropagation();
                     setOpenPopover((v) => (v === "algo" ? null : "algo"));
@@ -1073,10 +1097,20 @@ export function RackDock({
                       <input
                         className="rk-pop-search"
                         type="text"
-                        placeholder="Search 63 algorithms…"
+                        placeholder={`Search ${algorithms.length} algorithms…`}
                         value={algoQuery}
                         autoFocus
                         onChange={(e) => setAlgoQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !isImeComposing(e) && filteredAlgos.length > 0) {
+                            e.preventDefault();
+                            onChangeConfig((p) => ({
+                              ...p,
+                              algorithm: { ...p.algorithm, id: filteredAlgos[0].id },
+                            }));
+                            setOpenPopover(null);
+                          }
+                        }}
                       />
                       <div className="rk-cat-bar">
                         {CATEGORIES.map((c) => (
@@ -1096,24 +1130,37 @@ export function RackDock({
                       </div>
                     </div>
                     <div className="rk-pop-grid">
-                      {filteredAlgos.map((a) => (
-                        <button
-                          key={a.id}
-                          className={`rk-pop-option ${
-                            a.id === config.algorithm.id ? "is-selected" : ""
-                          }`}
-                          onClick={() => {
-                            onChangeConfig((p) => ({
-                              ...p,
-                              algorithm: { ...p.algorithm, id: a.id },
-                            }));
-                            setOpenPopover(null);
-                          }}
-                          title={a.description}
-                        >
-                          {a.name}
-                        </button>
-                      ))}
+                      {filteredAlgos.length === 0 ? (
+                        <div className="rk-pop-empty">
+                          <span>No algorithms match &ldquo;{algoQuery.trim()}&rdquo;.</span>
+                          <button
+                            type="button"
+                            className="rk-chip-btn"
+                            onClick={() => setAlgoQuery("")}
+                          >
+                            CLEAR
+                          </button>
+                        </div>
+                      ) : (
+                        filteredAlgos.map((a) => (
+                          <button
+                            key={a.id}
+                            className={`rk-pop-option ${
+                              a.id === config.algorithm.id ? "is-selected" : ""
+                            }`}
+                            onClick={() => {
+                              onChangeConfig((p) => ({
+                                ...p,
+                                algorithm: { ...p.algorithm, id: a.id },
+                              }));
+                              setOpenPopover(null);
+                            }}
+                            title={a.description}
+                          >
+                            {a.name}
+                          </button>
+                        ))
+                      )}
                     </div>
                   </div>
                 )}
@@ -1288,9 +1335,11 @@ export function RackDock({
 
           {config.mode === "ascii" && (
             <div className="rk-mod-body">
-              <div className="rk-pop-anchor">
+              <div className="rk-pop-anchor" data-rk-popover="ascii">
                 <button
                   className="rk-select-btn"
+                  aria-expanded={openPopover === "ascii"}
+                  aria-haspopup="listbox"
                   onClick={(e) => {
                     e.stopPropagation();
                     setOpenPopover((v) => (v === "ascii" ? null : "ascii"));
@@ -1308,30 +1357,53 @@ export function RackDock({
                       <input
                         className="rk-pop-search"
                         type="text"
-                        placeholder="Search 48 ASCII charsets…"
+                        placeholder={`Search ${asciiCharsets.length} ASCII charsets…`}
                         value={asciiQuery}
                         autoFocus
                         onChange={(e) => setAsciiQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !isImeComposing(e) && filteredCharsets.length > 0) {
+                            e.preventDefault();
+                            onChangeConfig((p) => ({
+                              ...p,
+                              ascii: { ...p.ascii, charsetId: filteredCharsets[0].id },
+                            }));
+                            setOpenPopover(null);
+                          }
+                        }}
                       />
                     </div>
                     <div className="rk-pop-grid">
-                      {filteredCharsets.map((cs) => (
-                        <button
-                          key={cs.id}
-                          className={`rk-pop-option ${
-                            cs.id === config.ascii.charsetId ? "is-selected" : ""
-                          }`}
-                          onClick={() => {
-                            onChangeConfig((p) => ({
-                              ...p,
-                              ascii: { ...p.ascii, charsetId: cs.id },
-                            }));
-                            setOpenPopover(null);
-                          }}
-                        >
-                          {cs.name}
-                        </button>
-                      ))}
+                      {filteredCharsets.length === 0 ? (
+                        <div className="rk-pop-empty">
+                          <span>No charsets match &ldquo;{asciiQuery.trim()}&rdquo;.</span>
+                          <button
+                            type="button"
+                            className="rk-chip-btn"
+                            onClick={() => setAsciiQuery("")}
+                          >
+                            CLEAR
+                          </button>
+                        </div>
+                      ) : (
+                        filteredCharsets.map((cs) => (
+                          <button
+                            key={cs.id}
+                            className={`rk-pop-option ${
+                              cs.id === config.ascii.charsetId ? "is-selected" : ""
+                            }`}
+                            onClick={() => {
+                              onChangeConfig((p) => ({
+                                ...p,
+                                ascii: { ...p.ascii, charsetId: cs.id },
+                              }));
+                              setOpenPopover(null);
+                            }}
+                          >
+                            {cs.name}
+                          </button>
+                        ))
+                      )}
                     </div>
                   </div>
                 )}
@@ -1575,10 +1647,11 @@ export function RackDock({
 
                 <span className="rk-seg-sep" />
 
-                <div className="rk-pop-anchor">
+                <div className="rk-pop-anchor" data-rk-popover="shapes">
                   <div className="rk-seg-row">
                     <button
-                      className="rk-seg-btn"
+                      className={`rk-seg-btn ${openPopover === "shapes" ? "is-acid" : ""}`}
+                      aria-expanded={openPopover === "shapes"}
                       onClick={(e) => {
                         e.stopPropagation();
                         setOpenPopover((v) => (v === "shapes" ? null : "shapes"));
@@ -1778,21 +1851,24 @@ export function RackDock({
 
                 <span className="rk-seg-sep" />
 
-                <div className="rk-pop-anchor">
-                  <div className="rk-seg-row">
+                <div className="rk-seg-row">
+                  <button
+                    className={`rk-seg-btn ${risoSynced ? "is-acid" : ""}`}
+                    title={
+                      risoSynced
+                        ? "Riso drums live-synced to Palette Bank (click to unlink for custom spot inks)"
+                        : "Link Riso drum colors to active Palette Bank"
+                    }
+                    onClick={toggleRisoPaletteSync}
+                  >
+                    {risoSynced ? <Link2 size={10} /> : <Unlink size={10} />} PAL
+                  </button>
+                  <div className="rk-pop-anchor" data-rk-popover="riso" style={{ display: "inline-flex" }}>
                     <button
-                      className={`rk-seg-btn ${risoSynced ? "is-acid" : ""}`}
-                      title={
-                        risoSynced
-                          ? "Riso drums live-synced to Palette Bank (click to unlink for custom spot inks)"
-                          : "Link Riso drum colors to active Palette Bank"
-                      }
-                      onClick={toggleRisoPaletteSync}
-                    >
-                      {risoSynced ? <Link2 size={10} /> : <Unlink size={10} />} PAL
-                    </button>
-                    <button
+                      data-rk-popover-trigger="riso"
                       className={`rk-seg-btn ${openPopover === "riso" ? "is-acid" : ""}`}
+                      aria-expanded={openPopover === "riso"}
+                      aria-haspopup="dialog"
                       onClick={(e) => {
                         e.stopPropagation();
                         setOpenPopover((v) => (v === "riso" ? null : "riso"));
@@ -1813,26 +1889,6 @@ export function RackDock({
                       DRUMS ({resolvedRisoDrums.filter((d) => d.enabled).length}/
                       {config.riso.drums.length})
                     </button>
-                    <button
-                      className="rk-seg-btn"
-                      title="Randomize subtle physical drum misregistration"
-                      onClick={() =>
-                        onChangeConfig((p) => ({
-                          ...p,
-                          riso: {
-                            ...p.riso,
-                            drums: p.riso.drums.map((d) => ({
-                              ...d,
-                              offsetX: Math.round((Math.random() * 8 - 4) * 2) / 2,
-                              offsetY: Math.round((Math.random() * 8 - 4) * 2) / 2,
-                            })),
-                          },
-                        }))
-                      }
-                    >
-                      <Dices size={10} /> MISREG
-                    </button>
-                  </div>
 
                 {openPopover === "riso" && (
                   <div className="rk-up-popover rk-riso-popover">
@@ -2257,7 +2313,27 @@ export function RackDock({
                     })}
                   </div>
                 )}
-              </div>
+                  </div>
+                  <button
+                    className="rk-seg-btn"
+                    title="Randomize subtle physical drum misregistration"
+                    onClick={() =>
+                      onChangeConfig((p) => ({
+                        ...p,
+                        riso: {
+                          ...p.riso,
+                          drums: p.riso.drums.map((d) => ({
+                            ...d,
+                            offsetX: Math.round((Math.random() * 8 - 4) * 2) / 2,
+                            offsetY: Math.round((Math.random() * 8 - 4) * 2) / 2,
+                          })),
+                        },
+                      }))
+                    }
+                  >
+                    <Dices size={10} /> MISREG
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -2566,9 +2642,11 @@ export function RackDock({
           </div>
 
           <div className="rk-mod-body">
-            <div className="rk-pop-anchor">
+            <div className="rk-pop-anchor" data-rk-popover="palette">
               <button
                 className="rk-select-btn"
+                aria-expanded={openPopover === "palette"}
+                aria-haspopup="listbox"
                 onClick={(e) => {
                   e.stopPropagation();
                   setOpenPopover((v) => (v === "palette" ? null : "palette"));
@@ -2593,6 +2671,26 @@ export function RackDock({
                       value={palQuery}
                       autoFocus
                       onChange={(e) => setPalQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !isImeComposing(e) && filteredPalettes.length > 0) {
+                          e.preventDefault();
+                          const pal = filteredPalettes[0];
+                          onChangeConfig((p) => ({
+                            ...p,
+                            color: {
+                              ...p.color,
+                              paletteId: pal.id,
+                              customColors: null,
+                              depth: Math.max(2, Math.min(32, pal.colors.length)),
+                            },
+                            riso: {
+                              ...p.riso,
+                              drums: p.riso.drums.map((d) => ({ ...d, paletteSlot: null })),
+                            },
+                          }));
+                          setOpenPopover(null);
+                        }
+                      }}
                     />
                     <div className="rk-cat-bar">
                       <button
@@ -2613,42 +2711,63 @@ export function RackDock({
                     </div>
                   </div>
                   <div className="rk-pal-pop-list">
-                    {filteredPalettes.map((pal) => (
-                      <button
-                        key={pal.id}
-                        className={`rk-pal-pop-item ${
-                          pal.id === config.color.paletteId && !config.color.customColors
-                            ? "is-selected"
-                            : ""
-                        }`}
-                        onClick={() => {
-                          onChangeConfig((p) => ({
-                            ...p,
-                            color: {
-                              ...p.color,
-                              paletteId: pal.id,
-                              customColors: null,
-                              depth: Math.max(2, Math.min(32, pal.colors.length)),
-                            },
-                            riso: {
-                              ...p.riso,
-                              drums: p.riso.drums.map((d) => ({ ...d, paletteSlot: null })),
-                            },
-                          }));
-                          setOpenPopover(null);
-                        }}
-                      >
-                        <span>{pal.name}</span>
-                        <div className="rk-mini-swatches">
-                          {pal.colors.slice(0, 8).map((rgb, i) => (
-                            <span
-                              key={i}
-                              style={{ background: rgbToHex(rgb) }}
-                            />
-                          ))}
-                        </div>
-                      </button>
-                    ))}
+                    {filteredPalettes.length === 0 ? (
+                      <div className="rk-pop-empty">
+                        <span>
+                          No palettes match{palQuery.trim() ? ` "${palQuery.trim()}"` : ""}
+                          {palCat !== "All" ? ` in ${palCat}` : ""}.
+                        </span>
+                        {(palQuery.trim() || palCat !== "All") && (
+                          <button
+                            type="button"
+                            className="rk-chip-btn"
+                            onClick={() => {
+                              setPalQuery("");
+                              setPalCat("All");
+                            }}
+                          >
+                            CLEAR
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      filteredPalettes.map((pal) => (
+                        <button
+                          key={pal.id}
+                          className={`rk-pal-pop-item ${
+                            pal.id === config.color.paletteId && !config.color.customColors
+                              ? "is-selected"
+                              : ""
+                          }`}
+                          onClick={() => {
+                            onChangeConfig((p) => ({
+                              ...p,
+                              color: {
+                                ...p.color,
+                                paletteId: pal.id,
+                                customColors: null,
+                                depth: Math.max(2, Math.min(32, pal.colors.length)),
+                              },
+                              riso: {
+                                ...p.riso,
+                                drums: p.riso.drums.map((d) => ({ ...d, paletteSlot: null })),
+                              },
+                            }));
+                            setOpenPopover(null);
+                          }}
+                        >
+                          <span>{pal.name}</span>
+                          <div className="rk-mini-swatches">
+                            {pal.colors.slice(0, 8).map((rgb, i) => (
+                              <span
+                                key={i}
+                                style={{ background: rgbToHex(rgb) }}
+                              />
+                            ))}
+                          </div>
+                        </button>
+                      ))
+                    )}
                   </div>
                 </div>
               )}
@@ -3087,9 +3206,11 @@ export function RackDock({
           </div>
 
           <div className="rk-mod-body">
-            <div className="rk-pop-anchor">
+            <div className="rk-pop-anchor" data-rk-popover="temporal">
               <button
                 className="rk-select-btn"
+                aria-expanded={openPopover === "temporal"}
+                aria-haspopup="listbox"
                 onClick={(e) => {
                   e.stopPropagation();
                   setOpenPopover((v) => (v === "temporal" ? null : "temporal"));
@@ -3187,9 +3308,11 @@ export function RackDock({
         </div>
 
         {/* ═══ + ADD FX MODULE SLOT ═══ */}
-        <div className="rk-pop-anchor rk-add-anchor">
+        <div className="rk-pop-anchor rk-add-anchor" data-rk-popover="add_fx">
           <button
             className="rk-add-slot"
+            aria-expanded={openPopover === "add_fx"}
+            aria-haspopup="menu"
             onClick={(e) => {
               e.stopPropagation();
               setOpenPopover((v) => (v === "add_fx" ? null : "add_fx"));

@@ -132,7 +132,8 @@ export async function exportPaletteWithDialog(
   });
   if (!path) return null;
   const bytesWritten = await invoke<number>("export_palette_file", {
-    paletteId: palette.id,
+    paletteId: palette.id || null,
+    palette,
     path,
     format,
   });

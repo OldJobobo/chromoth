@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { isImeComposing, useModalDismiss } from "../lib/useDismissableLayer";
 import {
   ArrowLeft,
   ArrowRight,
@@ -140,14 +141,16 @@ export function PaletteStudioModal({
     };
   }, [onLivePreviewColors]);
 
-  // Keep hex text input synced with selected swatch
+  const hexEditingRef = useRef(false);
+
+  // Keep hex text input synced with selected swatch whenever user isn't actively typing
   useEffect(() => {
     const safeIdx = Math.min(selectedIdx, Math.max(0, draftColors.length - 1));
     if (safeIdx !== selectedIdx) {
       setSelectedIdx(safeIdx);
       return;
     }
-    if (draftColors[safeIdx]) {
+    if (draftColors[safeIdx] && !hexEditingRef.current) {
       setHexInput(rgbToHex(draftColors[safeIdx]));
     }
   }, [selectedIdx, draftColors]);
@@ -277,13 +280,21 @@ export function PaletteStudioModal({
   const handleExportSingle = async (format: PaletteFileFormat) => {
     try {
       const target: Palette =
-        !initialPalette.builtin && draftId === initialPalette.id
+        tab === "extract" && extractedColors && extractedColors.length >= 2
           ? {
-              ...initialPalette,
-              name: draftName.trim() || initialPalette.name,
-              colors: draftColors,
+              id: "",
+              name: extractedName.trim() || "Extracted Palette",
+              category: "Extracted",
+              colors: extractedColors,
+              builtin: false,
             }
-          : initialPalette;
+          : {
+              id: draftId || initialPalette.id,
+              name: draftName.trim() || initialPalette.name,
+              category: draftCategory.trim() || initialPalette.category || "User",
+              colors: draftColors,
+              builtin: false,
+            };
       const res = await exportPaletteWithDialog(target, format);
       if (res) {
         onNotify(`Exported ${format.toUpperCase()} (${res.bytesWritten} B)`);
@@ -304,18 +315,26 @@ export function PaletteStudioModal({
     }
   };
 
+  const { backdropProps, dialogRef } = useModalDismiss({ onClose, disabled: isSaving });
+
   const activeMethodMeta = EXTRACTION_METHODS.find((m) => m.id === extractMethod)!;
   const activeSwatch = draftColors[selectedIdx] ?? [0, 0, 0];
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" {...backdropProps}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="modal-card modal-card-wide"
-        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="palette-studio-modal-title"
       >
         <div className="modal-header">
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <h2 className="modal-title">Palette Studio</h2>
+            <h2 id="palette-studio-modal-title" className="modal-title">
+              Palette Studio
+            </h2>
             <div className="studio-tabs">
               <button
                 className={`studio-tab ${tab === "extract" ? "active" : ""}`}
@@ -341,7 +360,14 @@ export function PaletteStudioModal({
             >
               Live Preview: {livePreview ? "ON" : "OFF"}
             </button>
-            <button className="btn btn-icon btn-xs" onClick={onClose} title="Close">
+            <button
+              type="button"
+              className="btn btn-icon btn-xs"
+              onClick={onClose}
+              disabled={isSaving}
+              title="Close (Esc)"
+              aria-label="Close palette studio"
+            >
               <X size={13} />
             </button>
           </div>
@@ -564,10 +590,40 @@ export function PaletteStudioModal({
                 className="search-input"
                 style={{ width: 108, fontFamily: "var(--font-mono)" }}
                 value={hexInput}
+                onFocus={() => {
+                  hexEditingRef.current = true;
+                }}
                 onChange={(e) => {
-                  setHexInput(e.target.value);
-                  const rgb = hexToRgb(e.target.value);
-                  if (rgb) updateSwatch(selectedIdx, rgb);
+                  const raw = e.target.value;
+                  setHexInput(raw);
+                  // Only live-apply complete 6-digit hex so typing #123456 never rewrites #123 -> #112233 mid-entry
+                  if (/^#?[0-9a-fA-F]{6}$/.test(raw.trim())) {
+                    const rgb = hexToRgb(raw);
+                    if (rgb) updateSwatch(selectedIdx, rgb);
+                  }
+                }}
+                onBlur={() => {
+                  hexEditingRef.current = false;
+                  const rgb = hexToRgb(hexInput);
+                  if (rgb) {
+                    updateSwatch(selectedIdx, rgb);
+                    setHexInput(rgbToHex(rgb));
+                  } else {
+                    setHexInput(rgbToHex(activeSwatch));
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !isImeComposing(e)) {
+                    e.preventDefault();
+                    const rgb = hexToRgb(hexInput);
+                    if (rgb) {
+                      updateSwatch(selectedIdx, rgb);
+                      setHexInput(rgbToHex(rgb));
+                    } else {
+                      setHexInput(rgbToHex(activeSwatch));
+                    }
+                    hexEditingRef.current = false;
+                  }
                 }}
                 placeholder="#rrggbb"
               />
@@ -654,6 +710,7 @@ export function PaletteStudioModal({
                   <button
                     className="btn"
                     style={{ color: "var(--danger)" }}
+                    disabled={isSaving}
                     onClick={async () => {
                       await onDeletePalette(initialPalette.id);
                       onClose();
@@ -665,7 +722,7 @@ export function PaletteStudioModal({
                 )}
               </div>
               <div style={{ display: "flex", gap: 8 }}>
-                <button className="btn" onClick={onClose}>
+                <button className="btn" onClick={onClose} disabled={isSaving}>
                   Cancel
                 </button>
                 <button

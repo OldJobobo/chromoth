@@ -2,6 +2,18 @@
 
 All notable changes to **Chromoth** are documented in this file.
 
+## [0.2.0-alpha.3] - 2026-11-28
+
+### Fixed
+- **Non-Destructive, Project-Scoped Dither In/Out Fades:** Moved fade ownership into tri-state `timeline.ditherFade` metadata persisted through `.chromoth` project bundles (`None` = legacy omitted, `Some(None)` = explicit `null`, `Some(Some(state))` = active). Preserves hand-authored keyframes across StrictMode double-invokes, timeline remounts, project switches, keyframe drags/nudges/edits, timeline shortening, and 1-/2-frame video imports, with safe bit-exact legacy fade detection and stripping.
+- **LIFO Escape Dismissal & Modal Focus/Accessibility:** Added a shared LIFO dismissal stack (`useDismissableLayer`) so `Escape` closes only the topmost popover/modal layer and global shortcuts are gated while modals are open. Added focus entry, `Tab`/`Shift+Tab` focus traps, menu→modal & stacked-modal focus restore, two-way backdrop drag guards, IME `isComposing` guards, keyboard-accessible Batch `Normalize` switch & Timeline keyframe diamonds, and consistent busy-state close locks across all modals.
+- **Atomic Video Exports & Permission Preservation:** FFmpeg MP4/WebM/GIF exports now stage via a pre-created temp sibling, preserve Unix file permissions (`0600`), clean up temp artifacts on abort or spawn failure, and only record `lastAnimExport` after success.
+- **Palette Studio & Lossy `.chromoth` Warnings:** Palette Studio now exports live unsaved `draftColors` (`.HEX`/`.GPL`/`.JSON`), preserves mid-typing hex strings, and invalidates native/frontend render caches on same-ID RGB edits. Lossy `.chromoth` save warnings now cover both multi-frame video and still + imported audio and properly await Tauri's async confirmation dialog.
+- **Crossfade FX, Fractional FPS, Viewport Clipping & QoL:** Crossfade FX preserves bypassed layers' `fx_mix` tracks; fractional FPS (`23.976` / `29.97`) is preserved through timeline controls, Animation Export, and Quick Re-Export; Rust & TS `snap_config_to_seamless_loop` match on clamped keyframe deduplication; `Add FX` pickers no longer clip on 1440×900 / 1024×680; Riso `DRUMS` trigger is isolated; error toasts sit above modal backdrops with selectable text; Rack toggle moved to `R` (`OPEN RACK (R)`); short-clip ruler ticks and 1-frame controls align cleanly; plus scrollable Batch error lists and empty-search Clear buttons.
+
+### Added
+- **Automated Frontend & Bundle Regression Suites:** Added 41 Vitest tests (with `happy-dom` React interaction tests for `TimelineDock` and `useDismissableLayer`, plus `ditherFade` and `loopUtils` unit tests) and Rust tests for atomic FFmpeg staging and tri-state `ditherFade` `.chromoth` bundle round-trips.
+
 ## [0.2.0-alpha.2] - 2026-11-27
 
 ### Fixed

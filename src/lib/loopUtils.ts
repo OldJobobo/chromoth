@@ -1,4 +1,30 @@
-import type { EffectParams, LoopMode, PipelineConfig } from "../types";
+import type { EffectParams, Keyframe, LoopMode, PipelineConfig } from "../types";
+
+/**
+ * Clamp all keyframes into `[0, endFrame]`, sort ascending by frame, and ensure
+ * at most one keyframe exists per frame (later entries win on collision).
+ */
+export function clampAndDedupeKeyframes(
+  keyframes: Keyframe[],
+  endFrame: number
+): { keyframes: Keyframe[]; changed: boolean } {
+  let changed = false;
+  const maxFrame = Math.max(0, endFrame);
+  const byFrame = new Map<number, Keyframe>();
+  const sorted = [...keyframes].sort((a, b) => a.frame - b.frame);
+  for (const kf of sorted) {
+    const clamped = Math.max(0, Math.min(maxFrame, Math.round(kf.frame)));
+    if (clamped !== kf.frame) {
+      changed = true;
+    }
+    if (byFrame.has(clamped)) {
+      changed = true;
+    }
+    byFrame.set(clamped, clamped === kf.frame ? { ...kf } : { ...kf, frame: clamped });
+  }
+  const result = Array.from(byFrame.values()).sort((a, b) => a.frame - b.frame);
+  return { keyframes: result, changed };
+}
 
 export function effectiveLoopBlend(
   span: number,
@@ -155,18 +181,16 @@ export function snapConfigToSeamlessLoop(prev: PipelineConfig): {
     }
   }
 
-  // 4. Close every keyframe track so endFrame returns cleanly to start value
+  // 4. Close every keyframe track so endFrame returns cleanly to start value (and dedupe per frame)
   const nextTracks = prev.timeline.tracks.map((track) => {
-    if (track.keyframes.length < 2) return track;
-    const kfs = [...track.keyframes]
-      .sort((a, b) => a.frame - b.frame)
-      .map((kf) => {
-        if (kf.frame > endFrame) {
-          changes += 1;
-          return { ...kf, frame: endFrame };
-        }
-        return { ...kf };
-      });
+    const clamped = clampAndDedupeKeyframes(track.keyframes, endFrame);
+    if (clamped.changed) {
+      changes += 1;
+    }
+    const kfs = clamped.keyframes;
+    if (kfs.length < 2) {
+      return clamped.changed ? { ...track, keyframes: kfs } : track;
+    }
     const firstVal = kfs[0].value;
     const last = kfs[kfs.length - 1];
     if (Math.abs(last.value - firstVal) > 1e-4) {
@@ -191,7 +215,8 @@ export function snapConfigToSeamlessLoop(prev: PipelineConfig): {
       }
       changes += 1;
     }
-    return { ...track, keyframes: kfs };
+    const deduped = clampAndDedupeKeyframes(kfs, endFrame).keyframes;
+    return { ...track, keyframes: deduped };
   });
 
   return {

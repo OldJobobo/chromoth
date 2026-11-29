@@ -910,6 +910,33 @@ fn default_loop_blend_frames() -> u32 {
     16
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DitherFadeState {
+    #[serde(default)]
+    pub in_enabled: bool,
+    #[serde(default)]
+    pub out_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_frames: Option<i32>,
+    #[serde(default)]
+    pub brightness_frames: Vec<u32>,
+    #[serde(default)]
+    pub scale_frames: Vec<u32>,
+    #[serde(default)]
+    pub replaced_brightness: Vec<Keyframe>,
+    #[serde(default)]
+    pub replaced_scale: Vec<Keyframe>,
+}
+
+fn deserialize_optional_nullable<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineConfig {
@@ -925,6 +952,15 @@ pub struct TimelineConfig {
     pub loop_mode: LoopMode,
     #[serde(default = "default_loop_blend_frames")]
     pub loop_blend_frames: u32,
+    /// `None` = omitted in legacy projects (pre-ownership metadata);
+    /// `Some(None)` = explicit JSON `null` (current project, fades explicitly off);
+    /// `Some(Some(state))` = active fade ownership metadata.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    pub dither_fade: Option<Option<DitherFadeState>>,
 }
 
 impl Default for TimelineConfig {
@@ -938,6 +974,7 @@ impl Default for TimelineConfig {
             modulators: Vec::new(),
             loop_mode: LoopMode::Normal,
             loop_blend_frames: default_loop_blend_frames(),
+            dither_fade: Some(None),
         }
     }
 }
