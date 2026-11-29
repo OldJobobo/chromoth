@@ -59,8 +59,8 @@ pub fn apply_temporal_variation(
                 let delta = match pattern {
                     TemporalPattern::BlueNoiseShift => {
                         // Golden-ratio R1 temporal shift over Interleaved Gradient Noise
-                        let phi = 1.61803398875f32;
-                        let ign = (52.9829189 * ((0.06711056 * xf + 0.00583715 * yf).fract())).fract();
+                        let phi = 0.5 * (1.0 + 5.0_f32.sqrt());
+                        let ign = (52.982_918 * ((0.06711056 * xf + 0.00583715 * yf).fract())).fract();
                         ((ign + (step_frame as f32) * phi).fract() - 0.5) * amt
                     }
                     TemporalPattern::BayerPhaseOffset => {

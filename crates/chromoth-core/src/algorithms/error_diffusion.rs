@@ -331,69 +331,118 @@ fn run_riemersma(
     let bias = cfg.threshold.clamp(-0.5, 0.5);
 
     let side = width.max(height).next_power_of_two();
-    let total = (side as u64) * (side as u64);
-
     let mut err_queue = [[0.0f32; 3]; QUEUE_LEN];
     let mut q_head = 0usize;
 
-    for d in 0..total {
-        let (hx, hy) = hilbert_d2xy(side, d);
-        if hx >= width || hy >= height {
-            continue;
+    // Top-down recursive Hilbert traversal matching hilbert_d2xy order while pruning
+    // any sub-quadrant outside [0..width) x [0..height), bounding work to O(width * height)
+    // even on extreme narrow strips like 16384x1.
+    #[allow(clippy::too_many_arguments)]
+    fn visit_hilbert(
+        x0: u32,
+        y0: u32,
+        size: u32,
+        orient: u8,
+        width: u32,
+        height: u32,
+        w: usize,
+        pixels: &[[f32; 4]],
+        out: &mut [u8],
+        sampler: &PaletteSampler,
+        weights: &[f32; QUEUE_LEN],
+        strength: f32,
+        bias: f32,
+        err_queue: &mut [[f32; 3]; QUEUE_LEN],
+        q_head: &mut usize,
+    ) {
+        if x0 >= width || y0 >= height {
+            return;
         }
-        let idx = (hy as usize) * w + (hx as usize);
-        let p = pixels[idx];
+        if size == 1 {
+            let idx = (y0 as usize) * w + (x0 as usize);
+            let p = pixels[idx];
 
-        let mut acc = [0.0f32; 3];
-        if strength > 0.0 {
-            for i in 0..QUEUE_LEN {
-                let qi = (q_head + i) % QUEUE_LEN;
-                let wt = weights[i] * strength;
-                acc[0] += err_queue[qi][0] * wt;
-                acc[1] += err_queue[qi][1] * wt;
-                acc[2] += err_queue[qi][2] * wt;
+            let mut acc = [0.0f32; 3];
+            if strength > 0.0 {
+                for (i, wt_base) in weights.iter().enumerate() {
+                    let qi = (*q_head + i) % QUEUE_LEN;
+                    let wt = *wt_base * strength;
+                    acc[0] += err_queue[qi][0] * wt;
+                    acc[1] += err_queue[qi][1] * wt;
+                    acc[2] += err_queue[qi][2] * wt;
+                }
             }
+
+            let target = [
+                (p[0] + acc[0]).clamp(-0.5, 1.5),
+                (p[1] + acc[1]).clamp(-0.5, 1.5),
+                (p[2] + acc[2]).clamp(-0.5, 1.5),
+            ];
+
+            let (chosen, err) = sampler.quantize(target, bias);
+            let oi = idx * 4;
+            out[oi] = chosen[0];
+            out[oi + 1] = chosen[1];
+            out[oi + 2] = chosen[2];
+            out[oi + 3] = sampler.alpha_u8(p[3]);
+
+            err_queue[*q_head] = err;
+            *q_head = (*q_head + 1) % QUEUE_LEN;
+            return;
         }
 
-        let target = [
-            (p[0] + acc[0]).clamp(-0.5, 1.5),
-            (p[1] + acc[1]).clamp(-0.5, 1.5),
-            (p[2] + acc[2]).clamp(-0.5, 1.5),
-        ];
-
-        let (chosen, err) = sampler.quantize(target, bias);
-        let oi = idx * 4;
-        out[oi] = chosen[0];
-        out[oi + 1] = chosen[1];
-        out[oi + 2] = chosen[2];
-        out[oi + 3] = sampler.alpha_u8(p[3]);
-
-        err_queue[q_head] = err;
-        q_head = (q_head + 1) % QUEUE_LEN;
+        let h = size >> 1;
+        let children: [(u32, u32, u8); 4] = match orient {
+            0 => [
+                (x0, y0, 1),
+                (x0, y0 + h, 0),
+                (x0 + h, y0 + h, 0),
+                (x0 + h, y0, 3),
+            ],
+            1 => [
+                (x0, y0, 0),
+                (x0 + h, y0, 1),
+                (x0 + h, y0 + h, 1),
+                (x0, y0 + h, 2),
+            ],
+            2 => [
+                (x0 + h, y0 + h, 3),
+                (x0 + h, y0, 2),
+                (x0, y0, 2),
+                (x0, y0 + h, 1),
+            ],
+            _ => [
+                (x0 + h, y0 + h, 2),
+                (x0, y0 + h, 3),
+                (x0, y0, 3),
+                (x0 + h, y0, 0),
+            ],
+        };
+        for (cx, cy, co) in children {
+            visit_hilbert(
+                cx, cy, h, co, width, height, w, pixels, out, sampler, weights, strength, bias,
+                err_queue, q_head,
+            );
+        }
     }
+
+    visit_hilbert(
+        0,
+        0,
+        side,
+        0,
+        width,
+        height,
+        w,
+        pixels,
+        &mut out,
+        sampler,
+        &weights,
+        strength,
+        bias,
+        &mut err_queue,
+        &mut q_head,
+    );
 
     out
-}
-
-#[inline]
-fn hilbert_d2xy(n: u32, mut d: u64) -> (u32, u32) {
-    let mut x = 0u32;
-    let mut y = 0u32;
-    let mut s = 1u32;
-    while s < n {
-        let rx = 1 & (d / 2) as u32;
-        let ry = 1 & ((d as u32) ^ rx);
-        if ry == 0 {
-            if rx == 1 {
-                x = s - 1 - x;
-                y = s - 1 - y;
-            }
-            std::mem::swap(&mut x, &mut y);
-        }
-        x += s * rx;
-        y += s * ry;
-        d /= 4;
-        s <<= 1;
-    }
-    (x, y)
 }

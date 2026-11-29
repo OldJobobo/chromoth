@@ -433,6 +433,26 @@ pub enum AnimationStreamEncoder {
     },
 }
 
+fn is_chromoth_sequence_frame_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("frame_") else {
+        return false;
+    };
+    let Some(digits) = rest.strip_suffix(".png") else {
+        return false;
+    };
+    if digits.len() < 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    // Exact bijection with `format!("frame_{:04}.png", 1..)`:
+    // - 4 digits: 0001..=9999 (never 0000)
+    // - 5+ digits: 10000+ (no leading zero, so unrelated frame_00001.png is untouched)
+    if digits.len() == 4 {
+        digits != "0000"
+    } else {
+        !digits.starts_with('0')
+    }
+}
+
 impl AnimationStreamEncoder {
     pub fn start(
         width: u32,
@@ -621,7 +641,11 @@ impl AnimationStreamEncoder {
                 let png = encode_png_bytes(frame).map_err(|e| e.to_string())?;
                 let file_name = format!("frame_{:04}.png", *next_idx);
                 let file_path = staging_dir.join(&file_name);
-                std::fs::write(&file_path, &png)
+                let mut f = std::fs::File::create(&file_path)
+                    .map_err(|e| format!("Failed to create frame PNG: {e}"))?;
+                f.write_all(&png)
+                    .and_then(|()| f.flush())
+                    .and_then(|()| f.sync_all())
                     .map_err(|e| format!("Failed to write frame PNG: {e}"))?;
                 staged_names.push(file_name);
                 *next_idx += 1;
@@ -699,13 +723,128 @@ impl AnimationStreamEncoder {
                 committed,
                 ..
             } => {
+                // Preflight: ensure no destination frame path is occupied by a non-file (e.g. directory)
+                for name in staged_names.iter() {
+                    let dst = out_dir.join(name);
+                    if let Ok(meta) = std::fs::symlink_metadata(&dst) {
+                        if !meta.file_type().is_file() {
+                            let _ = std::fs::remove_dir_all(&*staging_dir);
+                            *committed = true;
+                            return Err(format!(
+                                "Cannot overwrite non-file destination '{}' when finalizing PNG sequence",
+                                dst.display()
+                            ));
+                        }
+                    }
+                }
+
+                // Collect all existing Chromoth-numbered frames (both replaced and excess trailing frames)
+                let mut existing_frames: Vec<String> = Vec::new();
+                if let Ok(entries) = std::fs::read_dir(&*out_dir) {
+                    for entry in entries.flatten() {
+                        if let Ok(ft) = entry.file_type() {
+                            if ft.is_file() {
+                                if let Some(name) = entry.file_name().to_str() {
+                                    if is_chromoth_sequence_frame_name(name) {
+                                        existing_frames.push(name.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Move existing Chromoth frames into a sibling backup folder so commit is transactional
+                // and any mid-commit failure rolls back completely without leaving a half-replaced sequence.
+                static BACKUP_SEQ_COUNTER: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                let backup_dir = out_dir.join(format!(
+                    ".chromoth_backup_{}_{}",
+                    std::process::id(),
+                    BACKUP_SEQ_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                ));
+                let mut backed_up: Vec<String> = Vec::new();
+                let mut moved_new: Vec<String> = Vec::new();
+
+                let rollback = |out_dir: &Path,
+                                backup_dir: &Path,
+                                moved_new: &[String],
+                                backed_up: &[String]|
+                 -> Vec<String> {
+                    let mut rollback_errors = Vec::new();
+                    for name in moved_new {
+                        let p = out_dir.join(name);
+                        if let Err(err) = std::fs::remove_file(&p) {
+                            rollback_errors.push(format!(
+                                "failed to remove staged frame '{}': {err}",
+                                p.display()
+                            ));
+                        }
+                    }
+                    for name in backed_up {
+                        let src = backup_dir.join(name);
+                        let dst = out_dir.join(name);
+                        if let Err(err) = std::fs::rename(&src, &dst) {
+                            rollback_errors.push(format!(
+                                "failed to restore '{}' from surviving backup '{}': {err}",
+                                dst.display(),
+                                src.display()
+                            ));
+                        }
+                    }
+                    if rollback_errors.is_empty() {
+                        let _ = std::fs::remove_dir(backup_dir);
+                    }
+                    rollback_errors
+                };
+
+                if !existing_frames.is_empty() {
+                    if let Err(e) = std::fs::create_dir(&backup_dir) {
+                        let _ = std::fs::remove_dir_all(&*staging_dir);
+                        *committed = true;
+                        return Err(format!("Failed to prepare PNG sequence backup dir: {e}"));
+                    }
+                    for name in &existing_frames {
+                        if let Err(e) =
+                            std::fs::rename(out_dir.join(name), backup_dir.join(name))
+                        {
+                            let rb_errs = rollback(out_dir, &backup_dir, &moved_new, &backed_up);
+                            let _ = std::fs::remove_dir_all(&*staging_dir);
+                            *committed = true;
+                            let mut msg = format!(
+                                "Failed to stage replacement of existing frame {name}: {e}"
+                            );
+                            if !rb_errs.is_empty() {
+                                msg.push_str("; rollback incomplete: ");
+                                msg.push_str(&rb_errs.join("; "));
+                            }
+                            return Err(msg);
+                        }
+                        backed_up.push(name.clone());
+                    }
+                }
+
                 for name in staged_names.iter() {
                     let src = staging_dir.join(name);
                     let dst = out_dir.join(name);
-                    std::fs::rename(&src, &dst)
-                        .map_err(|e| format!("Failed to commit staged frame {name}: {e}"))?;
+                    if let Err(e) = std::fs::rename(&src, &dst) {
+                        let rb_errs = rollback(out_dir, &backup_dir, &moved_new, &backed_up);
+                        let _ = std::fs::remove_dir_all(&*staging_dir);
+                        *committed = true;
+                        let mut msg = format!("Failed to commit staged frame {name}: {e}");
+                        if !rb_errs.is_empty() {
+                            msg.push_str("; rollback incomplete: ");
+                            msg.push_str(&rb_errs.join("; "));
+                        }
+                        return Err(msg);
+                    }
+                    moved_new.push(name.clone());
                 }
-                let _ = std::fs::remove_dir_all(staging_dir);
+
+                if !backed_up.is_empty() {
+                    let _ = std::fs::remove_dir_all(&backup_dir);
+                }
+                let _ = std::fs::remove_dir_all(&*staging_dir);
                 *committed = true;
                 Ok(*total_bytes)
             }
@@ -734,6 +873,12 @@ impl AnimationStreamEncoder {
                         format!("ffmpeg export failed: {stderr}")
                     });
                 }
+                std::fs::File::open(&*temp_path)
+                    .and_then(|f| f.sync_all())
+                    .map_err(|e| {
+                        let _ = std::fs::remove_file(&*temp_path);
+                        format!("Failed to sync video export to disk: {e}")
+                    })?;
                 if let Ok(existing_meta) = std::fs::metadata(&*out_path) {
                     std::fs::set_permissions(&*temp_path, existing_meta.permissions()).map_err(
                         |e| {
@@ -804,10 +949,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        // Seed an unrelated file that matches `frame_*.png` plus a prior frame_0001.png
+        // Seed an unrelated file that matches `frame_*.png` plus frame_0000.png & frame_00001.png (never generated)
         let ref_file = dir.join("frame_reference.png");
+        let zero_file = dir.join("frame_0000.png");
+        let five_digit_leading_zero = dir.join("frame_00001.png");
         let existing_f1 = dir.join("frame_0001.png");
         std::fs::write(&ref_file, b"USER_REFERENCE_BYTES").unwrap();
+        std::fs::write(&zero_file, b"USER_ZERO_FRAME").unwrap();
+        std::fs::write(&five_digit_leading_zero, b"USER_FIVE_DIGIT_ZERO").unwrap();
         std::fs::write(&existing_f1, b"PRIOR_FRAME_ONE").unwrap();
 
         let frame = generate_sample_image(32, 24);
@@ -849,6 +998,49 @@ mod tests {
         assert!(dir.join("frame_0001.png").exists());
         assert!(dir.join("frame_0002.png").exists());
         assert_ne!(std::fs::read(&existing_f1).unwrap(), b"PRIOR_FRAME_ONE");
+
+        // 3. Re-export a shorter 1-frame sequence -> stale frame_0002.png is removed, frame_reference.png kept!
+        let mut enc3 = AnimationStreamEncoder::start(
+            32,
+            24,
+            24.0,
+            &dir,
+            AnimationExportFormat::PngSequence,
+        )
+        .unwrap();
+        enc3.write_frame(&frame).unwrap();
+        enc3.finish().unwrap();
+        assert!(dir.join("frame_0001.png").exists());
+        assert!(
+            !dir.join("frame_0002.png").exists(),
+            "stale trailing frame_0002.png must be removed on shorter re-export"
+        );
+        assert_eq!(std::fs::read(&ref_file).unwrap(), b"USER_REFERENCE_BYTES");
+        assert_eq!(std::fs::read(&zero_file).unwrap(), b"USER_ZERO_FRAME");
+        assert_eq!(
+            std::fs::read(&five_digit_leading_zero).unwrap(),
+            b"USER_FIVE_DIGIT_ZERO"
+        );
+
+        // 4. Occupied target (directory at frame_0002.png) -> fails cleanly without replacing frame_0001.png!
+        let prior_f1_bytes = std::fs::read(dir.join("frame_0001.png")).unwrap();
+        std::fs::create_dir(dir.join("frame_0002.png")).unwrap();
+        let mut enc4 = AnimationStreamEncoder::start(
+            32,
+            24,
+            24.0,
+            &dir,
+            AnimationExportFormat::PngSequence,
+        )
+        .unwrap();
+        enc4.write_frame(&frame).unwrap();
+        enc4.write_frame(&frame).unwrap();
+        assert!(enc4.finish().is_err(), "finish must fail when frame_0002.png is a directory");
+        assert_eq!(
+            std::fs::read(dir.join("frame_0001.png")).unwrap(),
+            prior_f1_bytes,
+            "failed commit must not modify existing frame_0001.png"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

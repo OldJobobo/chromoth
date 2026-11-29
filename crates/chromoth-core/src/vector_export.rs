@@ -347,13 +347,31 @@ pub fn export_plotter_to_svg(
     config: &PipelineConfig,
     frame_index: u32,
 ) -> SvgExportResult {
-    let effective = evaluate_config_at_frame(config, frame_index);
-    let adjusted = apply_pre_adjust(source, &effective.pre_adjust);
-    let spatial_scale = compute_spatial_scale(source.width, source.height, source.width, source.height);
-    let drawing = generate_plotter_drawing_scaled(
-        &adjusted,
+    let mut effective = evaluate_config_at_frame(config, frame_index);
+    apply_modulators_to_config(&mut effective, frame_index, None);
+    let generated = if effective.generator.enabled {
+        Some(render_generator_frame(
+            source.width,
+            source.height,
+            &effective.generator,
+            frame_index,
+            effective.timeline.total_frames,
+        ))
+    } else {
+        None
+    };
+    let working = generated.as_ref().unwrap_or(source);
+    let adjusted = apply_pre_adjust(working, &effective.pre_adjust);
+    let spatial_scale = compute_spatial_scale(
         source.width,
         source.height,
+        working.width,
+        working.height,
+    );
+    let drawing = generate_plotter_drawing_scaled(
+        &adjusted,
+        working.width,
+        working.height,
         &effective.plotter,
         spatial_scale,
     );
@@ -579,9 +597,24 @@ fn trace_mask_to_svg_path(
     (path_d, loops)
 }
 
+fn is_valid_xml_1_0_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{09}'
+            | '\u{0A}'
+            | '\u{0D}'
+            | '\u{20}'..='\u{D7FF}'
+            | '\u{E000}'..='\u{FFFD}'
+            | '\u{10000}'..='\u{10FFFF}'
+    )
+}
+
 fn escape_xml_attr(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
+        if !is_valid_xml_1_0_char(ch) {
+            continue;
+        }
         match ch {
             '&' => out.push_str("&amp;"),
             '"' => out.push_str("&quot;"),

@@ -2,7 +2,7 @@
 
 **Print, Raster & Signal Studio** — a standalone Linux creative dithering, Risograph press, pen plotter, ASCII, analog signal, procedural generator, and looping video studio built with **Rust**, **Tauri v2**, **React + TypeScript**, and **FFmpeg**.
 
-> **Alpha Release (`v0.2.0`):** Built and tested for Linux (Arch / Omarchy primary). Native Arch package (`PKGBUILD`) and local user installer (`./install.sh`) included.
+> **Release `v0.2.0`:** Built and tested for Linux (Arch / Omarchy primary). Native reproducible Arch package (`PKGBUILD`) and local user installer (`./install.sh`) included.
 
 Designed around a tactile hardware-rack workflow with a pure `#000000` canvas, real-time Rust/Rayon rendering, full vector & video export, and an agent-ready CLI + local Unix socket control plane.
 
@@ -98,7 +98,7 @@ sudo pacman -Rns chromoth
 
 ### Local User Install (Other Linux Distros)
 
-Requires **Rust** (`1.85+`), **Node** (`20+`), **pnpm** (`9+`), **FFmpeg** (for video/audio/animation export), and standard [Tauri v2 WebKitGTK libraries](https://v2.tauri.app/start/prerequisites/).
+Requires **Rust** (`1.90+`), **Node** (`20+`), **pnpm** (`9+`), **FFmpeg** (for video/audio/animation export), and standard [Tauri v2 WebKitGTK libraries](https://v2.tauri.app/start/prerequisites/).
 
 ```bash
 # Build & install into ~/.local (binaries, icon, and desktop launcher)
@@ -128,7 +128,7 @@ chromoth-studio ./poster.chromoth
 `chromoth` works both **headlessly** (for scripts, CI, and batch pipelines) and as a **live remote controller** over a user-only (`0600`) Unix socket (`$XDG_RUNTIME_DIR/chromoth-control.sock`) to drive a running `chromoth-studio` window in real time.
 
 ```bash
-# Inspect complete machine-readable schema & catalogs (includes saved user palettes)
+# Inspect machine-readable built-in engine schema & catalogs (`list palettes` also includes saved user palettes)
 chromoth schema
 chromoth list algorithms --category hardware
 chromoth list palettes
@@ -181,7 +181,7 @@ chromoth live export -o ./plates.svg --format svg-riso
 | `B` | Toggle split before/after comparison |
 | `P` | Toggle Presets browser |
 | `T` | Toggle Timeline & Modulators dock |
-| `Tab` | Show / hide hardware rack dock |
+| `R` | Show / hide hardware rack dock |
 
 Drag and drop any image, video, or `.chromoth` / `.dproj` file onto the canvas, and scroll the mouse wheel over the Palette Bank swatch grid to cycle palettes live.
 

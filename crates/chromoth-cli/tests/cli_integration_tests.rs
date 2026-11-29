@@ -274,3 +274,193 @@ fn cli_batch_never_overwrites_input_file_and_explicit_palette_file_beats_saved_i
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_rejects_path_collisions_nan_flags_and_preserves_existing_mp4_and_feedback_parity() {
+    let dir = std::env::temp_dir().join(format!("chromoth_cli_v020_hardening_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Seed a real PNG source
+    let src_png = dir.join("input.png");
+    assert!(Command::new(cli_bin())
+        .args(["render", "sample", "-o"])
+        .arg(&src_png)
+        .status()
+        .unwrap()
+        .success());
+    let orig_src_bytes = std::fs::read(&src_png).unwrap();
+
+    // 1. `render` refusing to overwrite its own input file
+    let self_ow = Command::new(cli_bin())
+        .arg("render")
+        .arg(&src_png)
+        .arg("-o")
+        .arg(&src_png)
+        .output()
+        .unwrap();
+    assert!(!self_ow.status.success(), "render must refuse overwriting input");
+    assert_eq!(std::fs::read(&src_png).unwrap(), orig_src_bytes);
+
+    // 2. Non-finite `--brightness NaN` must fail cleanly
+    let nan_out = dir.join("nan.png");
+    let nan_cmd = Command::new(cli_bin())
+        .args(["render", "sample", "--brightness=NaN", "-o"])
+        .arg(&nan_out)
+        .output()
+        .unwrap();
+    assert!(!nan_cmd.status.success(), "--brightness NaN must be rejected");
+    assert!(!nan_out.exists());
+
+    // 3. `render-loop` rejects colliding --output and --project-out
+    let collide_mp4 = dir.join("collide.mp4");
+    std::fs::write(&collide_mp4, b"EXISTING_MP4_DATA").unwrap();
+    let collide_cmd = Command::new(cli_bin())
+        .args(["render-loop", "sample", "--frames", "2", "-o"])
+        .arg(&collide_mp4)
+        .arg("--project-out")
+        .arg(&collide_mp4)
+        .output()
+        .unwrap();
+    assert!(!collide_cmd.status.success(), "colliding video/project paths must fail");
+    assert_eq!(std::fs::read(&collide_mp4).unwrap(), b"EXISTING_MP4_DATA");
+
+    // 4. Failed `render-loop` (invalid x264 preset) must NOT truncate existing MP4
+    let fail_cmd = Command::new(cli_bin())
+        .args([
+            "render-loop",
+            "sample",
+            "--frames",
+            "2",
+            "--max-dim",
+            "64",
+            "--x264-preset",
+            "totally_invalid_preset_name",
+            "-o",
+        ])
+        .arg(&collide_mp4)
+        .output()
+        .unwrap();
+    assert!(!fail_cmd.status.success());
+    assert_eq!(
+        std::fs::read(&collide_mp4).unwrap(),
+        b"EXISTING_MP4_DATA",
+        "failed render-loop must preserve pre-existing MP4 bytes"
+    );
+
+    // 4b. `render-loop` with occupied directory at --project-out must fail WITHOUT replacing existing MP4
+    let occupied_proj_dir = dir.join("occupied.chromoth");
+    std::fs::create_dir_all(&occupied_proj_dir).unwrap();
+    let occ_cmd = Command::new(cli_bin())
+        .args(["render-loop", "sample", "--frames", "1", "--max-dim", "64", "-o"])
+        .arg(&collide_mp4)
+        .arg("--project-out")
+        .arg(&occupied_proj_dir)
+        .output()
+        .unwrap();
+    assert!(!occ_cmd.status.success());
+    assert_eq!(
+        std::fs::read(&collide_mp4).unwrap(),
+        b"EXISTING_MP4_DATA",
+        "failed --project-out sidecar must not overwrite pre-existing MP4"
+    );
+
+    // 4c. Expanded ping-pong schedule exceeding 18,000 frames must be rejected before encoding
+    let huge_pp = Command::new(cli_bin())
+        .args([
+            "render-loop",
+            "sample",
+            "--frames",
+            "9002",
+            "--loop-mode",
+            "ping_pong",
+            "-o",
+        ])
+        .arg(dir.join("huge_pp.mp4"))
+        .output()
+        .unwrap();
+    assert!(!huge_pp.status.success(), "18,002-frame ping-pong schedule must be rejected");
+
+    // 4d. `batch` with non-finite 1e100 brightness in config file must be rejected cleanly
+    let bad_cfg_path = dir.join("bad_1e100.json");
+    let mut cfg_json = serde_json::to_value(chromoth_core::PipelineConfig::default()).unwrap();
+    cfg_json["preAdjust"]["brightness"] = serde_json::json!(1e100);
+    std::fs::write(&bad_cfg_path, cfg_json.to_string()).unwrap();
+    let bad_batch = Command::new(cli_bin())
+        .args(["batch", "--out-dir"])
+        .arg(dir.join("bad_batch_out"))
+        .arg("--config")
+        .arg(&bad_cfg_path)
+        .arg(&src_png)
+        .output()
+        .unwrap();
+    assert!(!bad_batch.status.success(), "batch must reject non-finite 1e100 config");
+
+    // 5. `project render --frame 5` replays feedback history identically to `render_frame_deterministic`
+    let fb_proj = dir.join("feedback.chromoth");
+    let sample = chromoth_core::generate_sample_image(64, 48);
+    let mut fb_cfg = chromoth_core::PipelineConfig::default();
+    fb_cfg.effect_stack.push(
+        chromoth_core::build_effect_layer("feedback_loop", "fb1".into(), None).unwrap(),
+    );
+    let pbytes = chromoth_core::save_project_bytes(&sample, "sample.png", &fb_cfg, None).unwrap();
+    std::fs::write(&fb_proj, pbytes).unwrap();
+
+    let rendered_cli = dir.join("fb_f5.png");
+    let proj_res = Command::new(cli_bin())
+        .args(["project", "render"])
+        .arg(&fb_proj)
+        .args(["--frame", "5", "-o"])
+        .arg(&rendered_cli)
+        .output()
+        .unwrap();
+    assert!(proj_res.status.success(), "{}", String::from_utf8_lossy(&proj_res.stderr));
+    let cli_img = chromoth_core::decode_image_bytes(&std::fs::read(&rendered_cli).unwrap()).unwrap();
+    let expected = chromoth_core::render_frame_deterministic(
+        std::slice::from_ref(&sample),
+        false,
+        &fb_cfg,
+        &[],
+        None,
+        5,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        cli_img.rgba, expected.frame.rgba,
+        "CLI project render --frame 5 must match deterministic feedback replay pixel-for-pixel"
+    );
+
+    // 6. Ping-pong `render-loop --json` reports both sourceFrames and encodedFrames
+    if Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+    {
+        let pp_mp4 = dir.join("pingpong.mp4");
+        let pp_cmd = Command::new(cli_bin())
+            .args([
+                "render-loop",
+                "sample",
+                "--frames",
+                "4",
+                "--max-dim",
+                "64",
+                "--loop-mode",
+                "ping_pong",
+                "--json",
+                "-o",
+            ])
+            .arg(&pp_mp4)
+            .output()
+            .unwrap();
+        assert!(pp_cmd.status.success(), "{}", String::from_utf8_lossy(&pp_cmd.stderr));
+        let json: serde_json::Value = serde_json::from_slice(&pp_cmd.stdout).unwrap();
+        assert_eq!(json["sourceFrames"], 4);
+        assert_eq!(json["encodedFrames"], 6);
+        assert_eq!(json["frames"], 6);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -62,10 +62,16 @@ jobs:
       - name: Rust workspace tests
         run: cargo test --workspace --locked
 
-      - name: Verify release CLI & desktop binary compilation
+      - name: Verify production Studio & CLI release builds
         run: |
+          pnpm tauri build --no-bundle
           cargo build --release --locked -p chromoth-cli
-          cargo build --release --locked -p chromoth-studio
+          ./target/release/chromoth --version
+          ./target/release/chromoth schema > /dev/null
+          ./target/release/chromoth render sample -o /tmp/chromoth-ci-smoke.png
+          test -s /tmp/chromoth-ci-smoke.png
+          test -x ./target/release/chromoth-studio
+          ! ldd ./target/release/chromoth-studio | grep -q "not found"
 
       - name: Validate desktop entry
         run: desktop-file-validate packaging/arch/chromoth.desktop

@@ -1,26 +1,29 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 static AGENT_FX_COUNTER: AtomicU64 = AtomicU64::new(1);
 const MAX_CONTROL_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CONCURRENT_CLIENTS: usize = 32;
+const CLIENT_IDLE_READ_TIMEOUT: Duration = Duration::from_secs(60);
+const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 use chromoth_core::{
     algorithm_registry, apply_config_patch, ascii_charsets, build_effect_layer,
-    decode_image_bytes, encode_png_bytes, engine_schema_json,
-    export_frame_to_svg, export_image_to_path, export_plotter_to_svg,
-    export_riso_plates_to_svg_with_context, extract_palette,
-    generate_sample_image, import_palette_bytes, load_project_bytes, render_ascii_text,
-    save_project_bytes, ControlRequest, ControlResponse, ExportFormat,
-    Palette, PaletteExtractionMethod, PipelineConfig, RenderMode, SvgExportMode,
+    decode_image_bytes, encode_png_bytes, engine_schema_json, export_frame_to_svg,
+    export_image_to_path, export_plotter_to_svg, export_riso_plates_to_svg_with_context,
+    extract_palette, generate_sample_image, import_palette_bytes, load_project_file,
+    render_ascii_text, save_project_bytes, validate_pipeline_config, write_bytes_atomic,
+    ControlRequest, ControlResponse, ExportFormat, Palette, PaletteExtractionMethod,
+    PipelineConfig, RenderMode, SvgExportMode,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::video::decode_video_frames;
-use crate::{commit_frames_inner, AppState, SourceInfo};
+use crate::video::{decode_video_frames, extract_audio_envelopes};
+use crate::{commit_frames_inner, commit_frames_with_audio, AppState, SourceInfo};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,22 +90,40 @@ pub fn spawn_control_server(app: AppHandle, sock_path: PathBuf) {
             }
         }
 
-        // Only unlink an existing path if it is a STALE Unix socket (never delete regular files or hijack a live instance!)
+        // Only unlink an existing path if it is a CONFIRMED stale Unix socket
+        // (ConnectionRefused/NotFound). Never delete regular files, live instances, or sockets
+        // whose connect failed with PermissionDenied / WouldBlock / other unexpected errors.
         if let Ok(meta) = std::fs::symlink_metadata(&bind_path) {
             if meta.file_type().is_socket() {
-                if std::os::unix::net::UnixStream::connect(&bind_path).is_ok() {
-                    eprintln!(
-                        "[chromoth-control] another live Chromoth instance already owns {}; skipping control takeover",
-                        bind_path.display()
-                    );
-                    return;
-                }
-                if let Err(e) = std::fs::remove_file(&bind_path) {
-                    eprintln!(
-                        "[chromoth-control] failed to remove stale socket {}: {e}",
-                        bind_path.display()
-                    );
-                    return;
+                match std::os::unix::net::UnixStream::connect(&bind_path) {
+                    Ok(_) => {
+                        eprintln!(
+                            "[chromoth-control] another live Chromoth instance already owns {}; skipping control takeover",
+                            bind_path.display()
+                        );
+                        return;
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                        ) =>
+                    {
+                        if let Err(rem_err) = std::fs::remove_file(&bind_path) {
+                            eprintln!(
+                                "[chromoth-control] failed to remove stale socket {}: {rem_err}",
+                                bind_path.display()
+                            );
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "[chromoth-control] refusing to unlink socket {} after unexpected connect error: {e}",
+                            bind_path.display()
+                        );
+                        return;
+                    }
                 }
             } else {
                 eprintln!(
@@ -188,18 +209,21 @@ async fn handle_client(stream: tokio::net::UnixStream, app: AppHandle) {
 
     loop {
         raw_buf.clear();
-        let n = match (&mut reader)
-            .take((MAX_CONTROL_LINE_BYTES + 1) as u64)
-            .read_until(b'\n', &mut raw_buf)
-            .await
-        {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(_) => break,
+        let read_res = tokio::time::timeout(
+            CLIENT_IDLE_READ_TIMEOUT,
+            (&mut reader)
+                .take((MAX_CONTROL_LINE_BYTES + 1) as u64)
+                .read_until(b'\n', &mut raw_buf),
+        )
+        .await;
+        let n = match read_res {
+            Ok(Ok(0)) => break,
+            Ok(Ok(n)) => n,
+            Ok(Err(_)) | Err(_) => break,
         };
         if n > MAX_CONTROL_LINE_BYTES {
             let err_json = "{\"ok\":false,\"error\":\"Request exceeds 16 MiB limit\"}\n";
-            let _ = writer.write_all(err_json.as_bytes()).await;
+            let _ = tokio::time::timeout(CLIENT_WRITE_TIMEOUT, writer.write_all(err_json.as_bytes())).await;
             break;
         }
         let line = String::from_utf8_lossy(&raw_buf);
@@ -218,10 +242,14 @@ async fn handle_client(stream: tokio::net::UnixStream, app: AppHandle) {
                 e
             ),
         };
-        if writer.write_all(encoded.as_bytes()).await.is_err() {
+        let write_ok = tokio::time::timeout(CLIENT_WRITE_TIMEOUT, async {
+            writer.write_all(encoded.as_bytes()).await?;
+            writer.flush().await
+        })
+        .await;
+        if !matches!(write_ok, Ok(Ok(()))) {
             break;
         }
-        let _ = writer.flush().await;
     }
 }
 
@@ -379,21 +407,38 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
             };
             let expert = args.get("expertMode").and_then(|v| v.as_bool()).unwrap_or(false);
             let pb = PathBuf::from(path);
+            let pb_audio = pb.clone();
             let name = pb
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("Imported Video")
                 .to_string();
-            let decoded = match tokio::task::spawn_blocking(move || decode_video_frames(&pb, expert)).await {
+            let (decoded, audio_envs) = match tokio::task::spawn_blocking(move || {
+                let dec = decode_video_frames(&pb, expert)?;
+                let envs = extract_audio_envelopes(&pb_audio, dec.fps, dec.frames.len()).ok();
+                Ok::<_, String>((dec, envs))
+            })
+            .await
+            {
                 Ok(Ok(d)) => d,
                 Ok(Err(e)) => return ControlResponse::failure(e),
                 Err(e) => return ControlResponse::failure(format!("Video worker failed: {e}")),
             };
-            match commit_frames_inner(&state, decoded.frames, name, true, decoded.fps, decoded.truncated) {
+            let embedded_audio = audio_envs.map(|envs| (format!("{name} (Audio)"), envs));
+            match commit_frames_with_audio(
+                &state,
+                decoded.frames,
+                name,
+                true,
+                decoded.fps,
+                decoded.truncated,
+                embedded_audio,
+            ) {
                 Ok(info) => {
+                    let preserved_fps = (info.fps * 1000.0).round() / 1000.0;
                     if let Ok(mut g) = state.session.lock() {
                         g.show_timeline = true;
-                        g.live_config.timeline.fps = info.fps.round();
+                        g.live_config.timeline.fps = preserved_fps;
                         g.live_config.timeline.total_frames = info.frame_count;
                         g.live_config.timeline.trim_start = 0;
                         g.live_config.timeline.trim_end = info.frame_count.saturating_sub(1);
@@ -405,7 +450,8 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                         "width": info.width,
                         "height": info.height,
                         "frameCount": info.frame_count,
-                        "fps": info.fps,
+                        "fps": preserved_fps,
+                        "hasAudio": info.audio_track.is_some(),
                     }))
                 }
                 Err(e) => ControlResponse::failure(e),
@@ -436,6 +482,9 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                 Ok(c) => c,
                 Err(e) => return ControlResponse::failure(format!("Invalid PipelineConfig: {e}")),
             };
+            if let Err(e) = validate_pipeline_config(&next) {
+                return ControlResponse::failure(e.to_string());
+            }
             {
                 let Ok(mut g) = state.session.lock() else {
                     return ControlResponse::failure("Session lock poisoned");
@@ -740,7 +789,7 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                 "txt" | "ascii-txt" | "ascii_txt" => {
                     let source = inputs.frame_for(fidx)?;
                     let txt = render_ascii_text(source, &config, fidx).map_err(|e| e.to_string())?;
-                    std::fs::write(&out_pb, txt.as_bytes()).map_err(|e| e.to_string())?;
+                    write_bytes_atomic(&out_pb, txt.as_bytes()).map_err(|e| e.to_string())?;
                     Ok::<_, String>(json!({ "path": out_pb, "bytesWritten": txt.len(), "format": "txt" }))
                 }
                 "svg-riso" | "svg_riso" | "svg-riso-plates" | "svg_riso_plates" => {
@@ -755,7 +804,7 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                         1,
                     )
                     .map_err(|e| e.to_string())?;
-                    std::fs::write(&out_pb, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
+                    write_bytes_atomic(&out_pb, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
                     Ok(json!({
                         "path": out_pb,
                         "bytesWritten": svg.svg.len(),
@@ -766,7 +815,7 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                 "svg-plotter" | "svg_plotter" | "svg-strokes" | "svg_strokes" => {
                     let source = inputs.frame_for(fidx)?;
                     let svg = export_plotter_to_svg(source, &config, fidx);
-                    std::fs::write(&out_pb, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
+                    write_bytes_atomic(&out_pb, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
                     Ok(json!({
                         "path": out_pb,
                         "bytesWritten": svg.svg.len(),
@@ -778,7 +827,7 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                     if config.mode == RenderMode::Plotter {
                         let source = inputs.frame_for(fidx)?;
                         let svg = export_plotter_to_svg(source, &config, fidx);
-                        std::fs::write(&out_pb, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
+                        write_bytes_atomic(&out_pb, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
                         return Ok(json!({
                             "path": out_pb,
                             "bytesWritten": svg.svg.len(),
@@ -807,7 +856,7 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                         SvgExportMode::ColorLayers
                     };
                     let svg = export_frame_to_svg(&rendered.frame, mode, stride);
-                    std::fs::write(&out_pb, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
+                    write_bytes_atomic(&out_pb, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
                     Ok(json!({
                         "path": out_pb,
                         "bytesWritten": svg.svg.len(),
@@ -842,7 +891,7 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                     };
                     let written = if fmt_owned == "png" && factor <= 1 {
                         let png = encode_png_bytes(&rendered.frame).map_err(|e| e.to_string())?;
-                        std::fs::write(&out_pb, &png).map_err(|e| e.to_string())?;
+                        write_bytes_atomic(&out_pb, &png).map_err(|e| e.to_string())?;
                         png.len() as u64
                     } else {
                         export_image_to_path(&rendered.frame, &out_pb, exp_fmt, factor)
@@ -873,15 +922,50 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
             let Some(path) = args.get("path").and_then(|v| v.as_str()) else {
                 return ControlResponse::failure("Missing required argument 'path'");
             };
-            let (source, name, config) = {
+            let allow_lossy = args
+                .get("allowLossy")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let (source, name, config, saved_frame, omitted_video_frames, omitted_audio) = {
                 let Ok(g) = state.session.lock() else {
                     return ControlResponse::failure("Session lock poisoned");
                 };
-                let Some(f) = g.frame_for_index(0) else {
+                let saved_frame = g.current_frame;
+                let Some(f) = g.frame_for_index(saved_frame) else {
                     return ControlResponse::failure("No source loaded");
                 };
-                (f, g.source_name.clone(), g.live_config.clone())
+                let omitted_video_frames = if g.is_video && g.frames.len() > 1 {
+                    g.frames.len().saturating_sub(1)
+                } else {
+                    0
+                };
+                let omitted_audio = !g.audio_envelopes.is_empty();
+                (
+                    f,
+                    g.source_name.clone(),
+                    g.live_config.clone(),
+                    saved_frame,
+                    omitted_video_frames,
+                    omitted_audio,
+                )
             };
+            let is_lossy = omitted_video_frames > 0 || omitted_audio;
+            if is_lossy && !allow_lossy {
+                let mut details = Vec::new();
+                if omitted_video_frames > 0 {
+                    details.push(format!(
+                        "multi-frame video ({} extra frames will not be embedded)",
+                        omitted_video_frames
+                    ));
+                }
+                if omitted_audio {
+                    details.push("imported audio track (audio will not be embedded)".into());
+                }
+                return ControlResponse::failure(format!(
+                    "Refusing lossy .chromoth save: session has {}. Pass allowLossy=true (or --allow-lossy) to save only frame {saved_frame} and pipeline settings.",
+                    details.join(" and ")
+                ));
+            }
             let embedded = state
                 .palettes
                 .lock()
@@ -890,10 +974,17 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                 .filter(|p| !p.builtin);
             match save_project_bytes(&source, &name, &config, embedded) {
                 Ok(bytes) => {
-                    if let Err(e) = std::fs::write(path, &bytes) {
+                    if let Err(e) = write_bytes_atomic(Path::new(path), &bytes) {
                         return ControlResponse::failure(format!("Failed to write project file: {e}"));
                     }
-                    ControlResponse::success(json!({ "path": path, "bytesWritten": bytes.len() }))
+                    ControlResponse::success(json!({
+                        "path": path,
+                        "bytesWritten": bytes.len(),
+                        "lossy": is_lossy,
+                        "savedFrameIndex": saved_frame,
+                        "omittedVideoFrames": omitted_video_frames,
+                        "omittedAudio": omitted_audio,
+                    }))
                 }
                 Err(e) => ControlResponse::failure(e.to_string()),
             }
@@ -903,11 +994,7 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
             let Some(path) = args.get("path").and_then(|v| v.as_str()) else {
                 return ControlResponse::failure("Missing required argument 'path'");
             };
-            let bytes = match std::fs::read(path) {
-                Ok(b) => b,
-                Err(e) => return ControlResponse::failure(format!("Failed to read project file: {e}")),
-            };
-            let mut loaded = match load_project_bytes(&bytes) {
+            let mut loaded = match load_project_file(Path::new(path)) {
                 Ok(l) => l,
                 Err(e) => return ControlResponse::failure(e.to_string()),
             };

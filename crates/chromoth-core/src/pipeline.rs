@@ -257,6 +257,223 @@ pub fn encode_png_bytes(frame: &ImageFrame) -> Result<Vec<u8>, DitherError> {
     Ok(out)
 }
 
+/// Maximum uncompressed RGBA allocation allowed for a single raster export (1 GiB).
+pub const MAX_EXPORT_RGBA_BYTES: u64 = 1024 * 1024 * 1024;
+/// Bounded lookback frames replayed deterministically for sequential feedback exports.
+pub const FEEDBACK_EXPORT_LOOKBACK_FRAMES: u32 = 24;
+
+/// Validates that upscaled export dimensions do not overflow or exceed the RGBA safety budget.
+pub fn validate_export_memory_budget(
+    width: u32,
+    height: u32,
+    upscale_factor: u32,
+) -> Result<(u32, u32), DitherError> {
+    if width == 0 || height == 0 {
+        return Err(DitherError::InvalidDimensions(width, height));
+    }
+    let factor = upscale_factor.clamp(1, 8) as u64;
+    let out_w = (width as u64)
+        .checked_mul(factor)
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| {
+            DitherError::EncodeError(format!(
+                "Export dimensions {width}x{height} @ {factor}x overflow"
+            ))
+        })?;
+    let out_h = (height as u64)
+        .checked_mul(factor)
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| {
+            DitherError::EncodeError(format!(
+                "Export dimensions {width}x{height} @ {factor}x overflow"
+            ))
+        })?;
+    let rgba_bytes = (out_w as u64)
+        .checked_mul(out_h as u64)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| {
+            DitherError::EncodeError(format!("Export buffer {out_w}x{out_h} overflows"))
+        })?;
+    if rgba_bytes > MAX_EXPORT_RGBA_BYTES {
+        let mib = rgba_bytes as f64 / (1024.0 * 1024.0);
+        let limit_mib = MAX_EXPORT_RGBA_BYTES as f64 / (1024.0 * 1024.0);
+        return Err(DitherError::EncodeError(format!(
+            "Export size {out_w}×{out_h} ({mib:.0} MiB uncompressed RGBA) exceeds the {limit_mib:.0} MiB safety budget. Reduce print scale factor."
+        )));
+    }
+    Ok((out_w, out_h))
+}
+
+fn has_trailing_path_separator(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes().ends_with(b"/")
+    }
+    #[cfg(not(unix))]
+    {
+        let s = path.as_os_str().to_string_lossy();
+        s.ends_with('/') || s.ends_with('\\')
+    }
+}
+
+/// Atomically writes `bytes` to `path` via a unique temp sibling in the destination directory,
+/// preserving existing Unix file permissions on overwrite, syncing to disk before rename, and
+/// cleaning up on error so any existing destination is never truncated or replaced on failure.
+pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<u64, DitherError> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    if has_trailing_path_separator(path) || path.file_name().is_none() {
+        return Err(DitherError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Output path '{}' is not a valid file path", path.display()),
+        )));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_dir() => {
+            return Err(DitherError::Io(std::io::Error::new(
+                std::io::ErrorKind::IsADirectory,
+                format!("Output path '{}' is a directory", path.display()),
+            )));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+
+    let existing_perms = std::fs::metadata(path).ok().map(|m| m.permissions());
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("output");
+    let pid = std::process::id();
+    let mut tmp_path = None;
+    let mut file = None;
+    for _ in 0..32 {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".chromoth_tmp_{pid}_{seq}_{file_name}"));
+        let mut open_opts = std::fs::OpenOptions::new();
+        open_opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if existing_perms.is_some() {
+            use std::os::unix::fs::OpenOptionsExt;
+            open_opts.mode(0o600);
+        }
+        match open_opts.open(&candidate) {
+            Ok(f) => {
+                tmp_path = Some(candidate);
+                file = Some(f);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let tmp_path = tmp_path
+        .ok_or_else(|| DitherError::EncodeError("Failed to allocate temporary export file".into()))?;
+    let mut file = file.unwrap();
+
+    let write_res = (|| -> std::io::Result<()> {
+        file.write_all(bytes)?;
+        file.flush()?;
+        file.sync_all()?;
+        if let Some(perms) = existing_perms {
+            file.set_permissions(perms)?;
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e.into());
+    }
+    drop(file);
+
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e.into());
+    }
+    Ok(bytes.len() as u64)
+}
+
+/// Renders a single frame deterministically with full video-history, audio-envelope, and
+/// bounded sequential feedback replay so Studio exports, Live Control snapshots, and CLI
+/// `render` / `project render` produce identical artwork.
+pub fn render_frame_deterministic(
+    frames: &[ImageFrame],
+    is_video: bool,
+    config: &PipelineConfig,
+    extra_palettes: &[Palette],
+    audio: Option<&[crate::types::AudioFrameEnvelope]>,
+    frame_index: u32,
+    max_dim: Option<u32>,
+) -> Result<RenderOutput, DitherError> {
+    if frames.is_empty() {
+        return Err(DitherError::DecodeError("No source frame provided".into()));
+    }
+    let frame_for = |f: u32| -> &ImageFrame {
+        if is_video {
+            let idx = (f as usize).min(frames.len().saturating_sub(1));
+            &frames[idx]
+        } else {
+            &frames[0]
+        }
+    };
+    let video_slice: &[ImageFrame] = if is_video { frames } else { &[] };
+    let sequential = config_needs_sequential_frames(config);
+    if !sequential || frame_index == 0 {
+        let src = frame_for(frame_index);
+        let vctx = VideoFrameContext {
+            video_frames: video_slice,
+            prev_rendered: None,
+            audio,
+        };
+        return render_frame_with_context(
+            src,
+            config,
+            extra_palettes,
+            frame_index,
+            max_dim,
+            Some(&vctx),
+        );
+    }
+
+    let start_f = frame_index.saturating_sub(FEEDBACK_EXPORT_LOOKBACK_FRAMES);
+    let mut prev: Option<ImageFrame> = None;
+    let mut final_out: Option<RenderOutput> = None;
+    for f in start_f..=frame_index {
+        let src = frame_for(f);
+        let vctx = VideoFrameContext {
+            video_frames: video_slice,
+            prev_rendered: prev.as_ref(),
+            audio,
+        };
+        let out = render_frame_with_context(
+            src,
+            config,
+            extra_palettes,
+            f,
+            max_dim,
+            Some(&vctx),
+        )?;
+        if f < frame_index {
+            prev = Some(out.frame);
+        } else {
+            final_out = Some(out);
+        }
+    }
+    final_out.ok_or_else(|| DitherError::EncodeError("Failed to render frame".into()))
+}
+
 /// Exports an `ImageFrame` to disk with optional integer nearest-neighbor lossless print upscaling.
 pub fn export_image_to_path(
     frame: &ImageFrame,
@@ -265,9 +482,8 @@ pub fn export_image_to_path(
     upscale_factor: u32,
 ) -> Result<u64, DitherError> {
     let factor = upscale_factor.clamp(1, 8);
+    let (out_w, out_h) = validate_export_memory_budget(frame.width, frame.height, factor)?;
     let export_frame = if factor > 1 {
-        let out_w = frame.width * factor;
-        let out_h = frame.height * factor;
         let rgba = upscale_nearest(&frame.rgba, frame.width, frame.height, out_w, out_h, factor);
         ImageFrame::new(out_w, out_h, rgba)?
     } else {
@@ -327,6 +543,5 @@ pub fn export_image_to_path(
         }
     };
 
-    std::fs::write(path, &bytes)?;
-    Ok(bytes.len() as u64)
+    write_bytes_atomic(path, &bytes)
 }

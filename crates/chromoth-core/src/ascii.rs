@@ -279,16 +279,39 @@ pub fn render_ascii_text(
 ) -> Result<String, DitherError> {
     let mut effective = evaluate_config_at_frame(config, frame_index);
     crate::modulators::apply_modulators_to_config(&mut effective, frame_index, None);
-    let adjusted = apply_pre_adjust(source, &effective.pre_adjust);
+    let generated = if effective.generator.enabled {
+        Some(crate::generators::render_generator_frame(
+            source.width,
+            source.height,
+            &effective.generator,
+            frame_index,
+            effective.timeline.total_frames,
+        ))
+    } else {
+        None
+    };
+    let working = generated.as_ref().unwrap_or(source);
+    let adjusted = apply_pre_adjust(working, &effective.pre_adjust);
     let cell = effective.ascii.cell_size.clamp(6, 32);
-    let spatial_scale = compute_spatial_scale(source.width, source.height, source.width, source.height);
+    let spatial_scale = compute_spatial_scale(
+        source.width,
+        source.height,
+        working.width,
+        working.height,
+    );
     let (mut grid, cols, rows) = if (spatial_scale - 1.0).abs() <= 1e-4 {
-        downscale_virtual_grid(&adjusted, source.width, source.height, cell)
+        downscale_virtual_grid(&adjusted, working.width, working.height, cell)
     } else {
         let eff_cell = (cell as f32 * spatial_scale).max(2.0);
-        let target_cols = canonical_grid_dim(source.width, eff_cell);
-        let target_rows = canonical_grid_dim(source.height, eff_cell);
-        downscale_virtual_grid_to(&adjusted, source.width, source.height, target_cols, target_rows)
+        let target_cols = canonical_grid_dim(working.width, eff_cell);
+        let target_rows = canonical_grid_dim(working.height, eff_cell);
+        downscale_virtual_grid_to(
+            &adjusted,
+            working.width,
+            working.height,
+            target_cols,
+            target_rows,
+        )
     };
 
     apply_temporal_variation(

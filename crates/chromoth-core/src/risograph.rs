@@ -500,9 +500,9 @@ fn compute_riso_drum_offsets(
             if drift <= 1e-4 {
                 (ox, oy)
             } else {
-                let angle_off = di as f32 * 2.0943951; // 120 deg phase spread per drum
+                let angle_off = di as f32 * (std::f32::consts::TAU / 3.0); // 120 deg phase spread per drum
                 let jx = (phase + angle_off).sin() * drift;
-                let jy = (phase + angle_off + 1.5707963).sin() * drift * 0.72;
+                let jy = (phase + angle_off + std::f32::consts::FRAC_PI_2).sin() * drift * 0.72;
                 (ox + jx, oy + jy)
             }
         })

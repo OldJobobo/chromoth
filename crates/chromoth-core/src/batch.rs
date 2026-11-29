@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::adjust::resize_frame_if_needed;
 use crate::ascii::render_ascii_text;
-use crate::pipeline::{decode_image_bytes, export_image_to_path, render_frame_at_time};
+use crate::control::validate_pipeline_config;
+use crate::pipeline::{
+    decode_image_bytes, export_image_to_path, render_frame_at_time, write_bytes_atomic,
+};
 use crate::types::{ExportFormat, Palette, PipelineConfig, RenderMode};
 use crate::vector_export::{
     export_frame_to_svg, export_plotter_to_svg, export_riso_plates_to_svg_with_palettes,
@@ -50,6 +53,7 @@ pub fn run_batch_processing(
     output_format: BatchOutputFormat,
     upscale_factor: u32,
 ) -> Result<BatchReport, String> {
+    validate_pipeline_config(config).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(output_dir)
         .map_err(|e| format!("Failed to create output folder: {e}"))?;
 
@@ -130,24 +134,20 @@ pub fn run_batch_processing(
                 render_ascii_text(&source, config, 0)
                     .map_err(|e| e.to_string())
                     .and_then(|txt| {
-                        std::fs::write(out_p, txt.as_bytes()).map_err(|e| e.to_string())?;
-                        Ok(txt.len() as u64)
+                        write_bytes_atomic(out_p, txt.as_bytes()).map_err(|e| e.to_string())
                     })
             }
             BatchOutputFormat::SvgRisoPlates => {
                 export_riso_plates_to_svg_with_palettes(&source, config, extra_palettes, 0, true, 1)
                     .map_err(|e| e.to_string())
                     .and_then(|svg_res| {
-                        std::fs::write(out_p, svg_res.svg.as_bytes())
+                        write_bytes_atomic(out_p, svg_res.svg.as_bytes())
                             .map_err(|e| e.to_string())
-                            .map(|_| svg_res.svg.len() as u64)
                     })
             }
             BatchOutputFormat::SvgPlotter => {
                 let svg_res = export_plotter_to_svg(&source, config, 0);
-                std::fs::write(out_p, svg_res.svg.as_bytes())
-                    .map_err(|e| e.to_string())
-                    .map(|_| svg_res.svg.len() as u64)
+                write_bytes_atomic(out_p, svg_res.svg.as_bytes()).map_err(|e| e.to_string())
             }
             BatchOutputFormat::SvgBlack | BatchOutputFormat::SvgColor => {
                 render_frame_at_time(&source, config, extra_palettes, 0, None)
@@ -167,8 +167,8 @@ pub fn run_batch_processing(
                             SvgExportMode::ColorLayers
                         };
                         let svg_res = export_frame_to_svg(&rendered.frame, mode, stride);
-                        std::fs::write(out_p, svg_res.svg.as_bytes()).map_err(|e| e.to_string())?;
-                        Ok(svg_res.svg.len() as u64)
+                        write_bytes_atomic(out_p, svg_res.svg.as_bytes())
+                            .map_err(|e| e.to_string())
                     })
             }
             BatchOutputFormat::Png | BatchOutputFormat::Jpg { .. } | BatchOutputFormat::Webp => {

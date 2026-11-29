@@ -6,7 +6,7 @@ mod video;
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -17,14 +17,14 @@ use chromoth_core::{
     decode_image_bytes, effective_loop_blend, encode_png_bytes, export_frame_to_svg,
     export_image_to_path, export_palette_bytes, export_palettes_zip_bytes, export_plotter_to_svg,
     export_preset_bytes, export_riso_plates_to_svg_with_context, extract_palette,
-    generate_sample_image,
-    import_palette_bytes, import_preset_bytes, import_shape_mask_from_image, load_project_bytes,
-    ping_pong_sequence, render_ascii_text, render_frame_with_context, riso_ink_catalog,
-    run_batch_processing, save_project_bytes, seamless_blend_weight, AlgorithmDescriptor,
-    AsciiCharset, AudioFrameEnvelope, BatchOutputFormat, BatchReport, BatchResizeMode, CustomShape,
-    ExportFormat, ImageFrame, LoopMode, Palette, PaletteExtractionMethod, PaletteFileFormat,
-    PipelineConfig, Preset, RenderMode, RenderOutput, RisoInkSpec, SvgExportMode,
-    VideoFrameContext,
+    generate_sample_image, import_palette_bytes, import_preset_bytes,
+    import_shape_mask_from_image, load_project_file, ping_pong_sequence, render_ascii_text,
+    render_frame_deterministic, render_frame_with_context, riso_ink_catalog, run_batch_processing,
+    save_project_bytes, seamless_blend_weight, validate_export_memory_budget as core_validate_export_memory_budget,
+    write_bytes_atomic, AlgorithmDescriptor, AsciiCharset, AudioFrameEnvelope, BatchOutputFormat,
+    BatchReport, BatchResizeMode, CustomShape, ExportFormat, ImageFrame, LoopMode, Palette,
+    PaletteExtractionMethod, PaletteFileFormat, PipelineConfig, Preset, RenderMode, RenderOutput,
+    RisoInkSpec, SvgExportMode, VideoFrameContext,
 };
 use palette_store::PaletteStore;
 use preset_store::PresetStore;
@@ -34,11 +34,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use video::{
     decode_video_frames, extract_audio_envelopes, AnimationExportFormat, AnimationStreamEncoder,
 };
-
-/// Maximum uncompressed RGBA allocation allowed for a single raster export (1 GiB).
-const MAX_EXPORT_RGBA_BYTES: u64 = 1024 * 1024 * 1024;
-/// Bounded lookback frames replayed deterministically for sequential feedback exports.
-const FEEDBACK_EXPORT_LOOKBACK_FRAMES: u32 = 24;
 
 pub(crate) struct SessionState {
     pub(crate) source_id: u64,
@@ -102,25 +97,9 @@ pub(crate) fn validate_export_memory_budget(
     height: u32,
     upscale_factor: u32,
 ) -> Result<(), String> {
-    let factor = upscale_factor.clamp(1, 8) as u64;
-    let out_w = (width as u64).checked_mul(factor).ok_or_else(|| {
-        format!("Export dimensions {width}x{height} @ {factor}x overflow")
-    })?;
-    let out_h = (height as u64).checked_mul(factor).ok_or_else(|| {
-        format!("Export dimensions {width}x{height} @ {factor}x overflow")
-    })?;
-    let rgba_bytes = out_w
-        .checked_mul(out_h)
-        .and_then(|px| px.checked_mul(4))
-        .ok_or_else(|| format!("Export buffer {out_w}x{out_h} overflows"))?;
-    if rgba_bytes > MAX_EXPORT_RGBA_BYTES {
-        let mib = rgba_bytes as f64 / (1024.0 * 1024.0);
-        let limit_mib = MAX_EXPORT_RGBA_BYTES as f64 / (1024.0 * 1024.0);
-        return Err(format!(
-            "Export size {out_w}×{out_h} ({mib:.0} MiB uncompressed RGBA) exceeds the {limit_mib:.0} MiB safety budget. Reduce print scale factor."
-        ));
-    }
-    Ok(())
+    core_validate_export_memory_budget(width, height, upscale_factor)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Renders a single session frame deterministically with full video-history, audio-envelope,
@@ -133,49 +112,16 @@ pub(crate) fn render_session_frame_deterministic(
     frame_index: u32,
     max_dim: Option<u32>,
 ) -> Result<RenderOutput, String> {
-    let video_slice: &[ImageFrame] = if inputs.is_video {
-        inputs.frames.as_slice()
-    } else {
-        &[]
-    };
-    let sequential = config_needs_sequential_frames(config);
-    if !sequential || frame_index == 0 {
-        let src = inputs.frame_for(frame_index)?;
-        let vctx = VideoFrameContext {
-            video_frames: video_slice,
-            prev_rendered: None,
-            audio: inputs.audio_envs.as_deref(),
-        };
-        return render_frame_with_context(
-            src,
-            config,
-            user_palettes,
-            frame_index,
-            max_dim,
-            Some(&vctx),
-        )
-        .map_err(|e| e.to_string());
-    }
-
-    let start_f = frame_index.saturating_sub(FEEDBACK_EXPORT_LOOKBACK_FRAMES);
-    let mut prev: Option<ImageFrame> = None;
-    let mut final_out: Option<RenderOutput> = None;
-    for f in start_f..=frame_index {
-        let src = inputs.frame_for(f)?;
-        let vctx = VideoFrameContext {
-            video_frames: video_slice,
-            prev_rendered: prev.as_ref(),
-            audio: inputs.audio_envs.as_deref(),
-        };
-        let out = render_frame_with_context(src, config, user_palettes, f, max_dim, Some(&vctx))
-            .map_err(|e| e.to_string())?;
-        if f < frame_index {
-            prev = Some(out.frame);
-        } else {
-            final_out = Some(out);
-        }
-    }
-    final_out.ok_or_else(|| "Failed to render frame".to_string())
+    render_frame_deterministic(
+        inputs.frames.as_slice(),
+        inputs.is_video,
+        config,
+        user_palettes,
+        inputs.audio_envs.as_deref(),
+        frame_index,
+        max_dim,
+    )
+    .map_err(|e| e.to_string())
 }
 
 fn compute_render_sig(
@@ -421,7 +367,7 @@ fn commit_source(
     commit_frames_with_audio(state, vec![frame], name, false, 24.0, false, None)
 }
 
-fn commit_frames_with_audio(
+pub(crate) fn commit_frames_with_audio(
     state: &State<'_, AppState>,
     frames: Vec<ImageFrame>,
     name: String,
@@ -603,7 +549,8 @@ fn export_ascii_txt(
             .ok_or_else(|| "No source loaded".to_string())?
     };
     let text = render_ascii_text(&source, &config, fidx).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text.as_bytes()).map_err(|e| format!("Failed to write TXT: {e}"))?;
+    write_bytes_atomic(Path::new(&path), text.as_bytes())
+        .map_err(|e| format!("Failed to write TXT: {e}"))?;
     Ok(text.len() as u64)
 }
 
@@ -698,7 +645,7 @@ async fn export_svg_file(
                 export_frame_to_svg(&out.frame, other, stride)
             }
         };
-        std::fs::write(&path, res.svg.as_bytes())
+        write_bytes_atomic(Path::new(&path), res.svg.as_bytes())
             .map_err(|e| format!("Failed to write SVG: {e}"))?;
         Ok(SvgExportResponse {
             path,
@@ -743,7 +690,8 @@ fn save_project_file(
 
     let bytes = save_project_bytes(&source, &source_name, &config, embedded_palette)
         .map_err(|e| e.to_string())?;
-    std::fs::write(&path, &bytes).map_err(|e| format!("Failed to write project file: {e}"))?;
+    write_bytes_atomic(Path::new(&path), &bytes)
+        .map_err(|e| format!("Failed to write project file: {e}"))?;
     Ok(bytes.len() as u64)
 }
 
@@ -752,8 +700,7 @@ fn open_project_file(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<OpenProjectResponse, String> {
-    let bytes = std::fs::read(&path).map_err(|e| format!("Failed to read project file: {e}"))?;
-    let mut loaded = load_project_bytes(&bytes).map_err(|e| e.to_string())?;
+    let mut loaded = load_project_file(Path::new(&path)).map_err(|e| e.to_string())?;
 
     let palettes = {
         let mut guard = state
@@ -867,7 +814,8 @@ fn export_preset_file(
             .ok_or_else(|| format!("Preset '{preset_id}' not found"))?
     };
     let bytes = export_preset_bytes(&preset).map_err(|e| e.to_string())?;
-    std::fs::write(&path, &bytes).map_err(|e| format!("Failed to write preset file: {e}"))?;
+    write_bytes_atomic(Path::new(&path), &bytes)
+        .map_err(|e| format!("Failed to write preset file: {e}"))?;
     Ok(bytes.len() as u64)
 }
 
@@ -951,7 +899,8 @@ fn export_palette_file(
             .ok_or_else(|| format!("Palette '{id}' not found"))?
     };
     let bytes = export_palette_bytes(&resolved, format).map_err(|e| e.to_string())?;
-    std::fs::write(&path, &bytes).map_err(|e| format!("Failed to write palette file: {e}"))?;
+    write_bytes_atomic(Path::new(&path), &bytes)
+        .map_err(|e| format!("Failed to write palette file: {e}"))?;
     Ok(bytes.len() as u64)
 }
 
@@ -962,7 +911,8 @@ fn export_user_palettes_zip(path: String, state: State<'_, AppState>) -> Result<
         return Err("No custom user palettes to export yet".into());
     }
     let bytes = export_palettes_zip_bytes(&user).map_err(|e| e.to_string())?;
-    std::fs::write(&path, &bytes).map_err(|e| format!("Failed to write ZIP pack: {e}"))?;
+    write_bytes_atomic(Path::new(&path), &bytes)
+        .map_err(|e| format!("Failed to write ZIP pack: {e}"))?;
     Ok(bytes.len() as u64)
 }
 

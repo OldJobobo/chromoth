@@ -72,16 +72,184 @@ pub fn merge_json_patch(target: &mut Value, patch: &Value) {
     }
 }
 
+/// Zero-allocation serde Serializer that verifies every `f32`/`f64` inside a value is finite.
+struct FiniteFloatValidator;
+
+#[derive(Debug)]
+struct NonFiniteError(String);
+
+impl std::fmt::Display for NonFiniteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NonFiniteError {}
+
+impl serde::ser::Error for NonFiniteError {
+    fn custom<T: std::fmt::Display>(msg: T) -> Self {
+        Self(msg.to_string())
+    }
+}
+
+impl serde::Serializer for FiniteFloatValidator {
+    type Ok = ();
+    type Error = NonFiniteError;
+    type SerializeSeq = Self;
+    type SerializeTuple = Self;
+    type SerializeTupleStruct = Self;
+    type SerializeTupleVariant = Self;
+    type SerializeMap = Self;
+    type SerializeStruct = Self;
+    type SerializeStructVariant = Self;
+
+    fn serialize_bool(self, _: bool) -> Result<(), Self::Error> { Ok(()) }
+    fn serialize_i8(self, _: i8) -> Result<(), Self::Error> { Ok(()) }
+    fn serialize_i16(self, _: i16) -> Result<(), Self::Error> { Ok(()) }
+    fn serialize_i32(self, _: i32) -> Result<(), Self::Error> { Ok(()) }
+    fn serialize_i64(self, _: i64) -> Result<(), Self::Error> { Ok(()) }
+    fn serialize_u8(self, _: u8) -> Result<(), Self::Error> { Ok(()) }
+    fn serialize_u16(self, _: u16) -> Result<(), Self::Error> { Ok(()) }
+    fn serialize_u32(self, _: u32) -> Result<(), Self::Error> { Ok(()) }
+    fn serialize_u64(self, _: u64) -> Result<(), Self::Error> { Ok(()) }
+    fn serialize_f32(self, v: f32) -> Result<(), Self::Error> {
+        if v.is_finite() {
+            Ok(())
+        } else {
+            Err(NonFiniteError(format!(
+                "Configuration contains non-finite numeric value ({v})"
+            )))
+        }
+    }
+    fn serialize_f64(self, v: f64) -> Result<(), Self::Error> {
+        if v.is_finite() {
+            Ok(())
+        } else {
+            Err(NonFiniteError(format!(
+                "Configuration contains non-finite numeric value ({v})"
+            )))
+        }
+    }
+    fn serialize_char(self, _: char) -> Result<(), Self::Error> { Ok(()) }
+    fn serialize_str(self, _: &str) -> Result<(), Self::Error> { Ok(()) }
+    fn serialize_bytes(self, _: &[u8]) -> Result<(), Self::Error> { Ok(()) }
+    fn serialize_none(self) -> Result<(), Self::Error> { Ok(()) }
+    fn serialize_some<T: ?Sized + Serialize>(self, v: &T) -> Result<(), Self::Error> {
+        v.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<(), Self::Error> { Ok(()) }
+    fn serialize_unit_struct(self, _: &'static str) -> Result<(), Self::Error> { Ok(()) }
+    fn serialize_unit_variant(self, _: &'static str, _: u32, _: &'static str) -> Result<(), Self::Error> { Ok(()) }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(self, _: &'static str, v: &T) -> Result<(), Self::Error> {
+        v.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(self, _: &'static str, _: u32, _: &'static str, v: &T) -> Result<(), Self::Error> {
+        v.serialize(self)
+    }
+    fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> { Ok(self) }
+    fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, Self::Error> { Ok(self) }
+    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Self::SerializeTupleStruct, Self::Error> { Ok(self) }
+    fn serialize_tuple_variant(self, _: &'static str, _: u32, _: &'static str, _: usize) -> Result<Self::SerializeTupleVariant, Self::Error> { Ok(self) }
+    fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, Self::Error> { Ok(self) }
+    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Self::SerializeStruct, Self::Error> { Ok(self) }
+    fn serialize_struct_variant(self, _: &'static str, _: u32, _: &'static str, _: usize) -> Result<Self::SerializeStructVariant, Self::Error> { Ok(self) }
+}
+
+impl serde::ser::SerializeSeq for FiniteFloatValidator {
+    type Ok = ();
+    type Error = NonFiniteError;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, v: &T) -> Result<(), Self::Error> {
+        v.serialize(FiniteFloatValidator)
+    }
+    fn end(self) -> Result<(), Self::Error> { Ok(()) }
+}
+
+impl serde::ser::SerializeTuple for FiniteFloatValidator {
+    type Ok = ();
+    type Error = NonFiniteError;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, v: &T) -> Result<(), Self::Error> {
+        v.serialize(FiniteFloatValidator)
+    }
+    fn end(self) -> Result<(), Self::Error> { Ok(()) }
+}
+
+impl serde::ser::SerializeTupleStruct for FiniteFloatValidator {
+    type Ok = ();
+    type Error = NonFiniteError;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, v: &T) -> Result<(), Self::Error> {
+        v.serialize(FiniteFloatValidator)
+    }
+    fn end(self) -> Result<(), Self::Error> { Ok(()) }
+}
+
+impl serde::ser::SerializeTupleVariant for FiniteFloatValidator {
+    type Ok = ();
+    type Error = NonFiniteError;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, v: &T) -> Result<(), Self::Error> {
+        v.serialize(FiniteFloatValidator)
+    }
+    fn end(self) -> Result<(), Self::Error> { Ok(()) }
+}
+
+impl serde::ser::SerializeMap for FiniteFloatValidator {
+    type Ok = ();
+    type Error = NonFiniteError;
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, k: &T) -> Result<(), Self::Error> {
+        k.serialize(FiniteFloatValidator)
+    }
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, v: &T) -> Result<(), Self::Error> {
+        v.serialize(FiniteFloatValidator)
+    }
+    fn end(self) -> Result<(), Self::Error> { Ok(()) }
+}
+
+impl serde::ser::SerializeStruct for FiniteFloatValidator {
+    type Ok = ();
+    type Error = NonFiniteError;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, key: &'static str, v: &T) -> Result<(), Self::Error> {
+        v.serialize(FiniteFloatValidator)
+            .map_err(|e| NonFiniteError(format!("Invalid numeric field '{key}': {}", e.0)))
+    }
+    fn end(self) -> Result<(), Self::Error> { Ok(()) }
+}
+
+impl serde::ser::SerializeStructVariant for FiniteFloatValidator {
+    type Ok = ();
+    type Error = NonFiniteError;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, key: &'static str, v: &T) -> Result<(), Self::Error> {
+        v.serialize(FiniteFloatValidator)
+            .map_err(|e| NonFiniteError(format!("Invalid numeric field '{key}': {}", e.0)))
+    }
+    fn end(self) -> Result<(), Self::Error> { Ok(()) }
+}
+
+/// Validates that every floating-point field in a `PipelineConfig` is finite and JSON-serializable.
+pub fn validate_pipeline_config(config: &PipelineConfig) -> Result<(), DitherError> {
+    config
+        .serialize(FiniteFloatValidator)
+        .map_err(|e| DitherError::DecodeError(e.0))?;
+    if !config.timeline.fps.is_finite() || config.timeline.fps <= 0.0 {
+        return Err(DitherError::DecodeError(format!(
+            "Invalid timeline FPS: {} (must be a positive finite number)",
+            config.timeline.fps
+        )));
+    }
+    Ok(())
+}
+
 /// Applies a partial JSON patch onto a `PipelineConfig` and validates the resulting typed config.
 pub fn apply_config_patch(
     base: &PipelineConfig,
     patch: &Value,
 ) -> Result<PipelineConfig, DitherError> {
+    validate_pipeline_config(base)?;
     let mut val = serde_json::to_value(base)
         .map_err(|e| DitherError::EncodeError(format!("Failed to serialize base config: {e}")))?;
     merge_json_patch(&mut val, patch);
-    serde_json::from_value(val)
-        .map_err(|e| DitherError::DecodeError(format!("Invalid config patch: {e}")))
+    let next: PipelineConfig = serde_json::from_value(val)
+        .map_err(|e| DitherError::DecodeError(format!("Invalid config patch: {e}")))?;
+    validate_pipeline_config(&next)?;
+    Ok(next)
 }
 
 /// Constructs a default `EffectLayer` by effect kind string, optionally merged with custom params.
@@ -278,8 +446,12 @@ pub fn build_effect_layer(
         let mut val = serde_json::to_value(&base_params)
             .map_err(|e| DitherError::EncodeError(e.to_string()))?;
         merge_json_patch(&mut val, ov);
-        serde_json::from_value(val)
-            .map_err(|e| DitherError::DecodeError(format!("Invalid effect params: {e}")))?
+        let parsed: EffectParams = serde_json::from_value(val)
+            .map_err(|e| DitherError::DecodeError(format!("Invalid effect params: {e}")))?;
+        parsed
+            .serialize(FiniteFloatValidator)
+            .map_err(|e| DitherError::DecodeError(e.0))?;
+        parsed
     } else {
         base_params
     };

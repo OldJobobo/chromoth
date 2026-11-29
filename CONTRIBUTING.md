@@ -6,7 +6,7 @@ This guide covers building Chromoth from source, running the desktop dev server,
 
 ## Prerequisites
 
-- **Rust** toolchain (`1.85+`, Edition 2024)
+- **Rust** toolchain (`1.90+`, Edition 2024)
 - **Node.js** (`20+`) and **pnpm** (`9+`)
 - **FFmpeg** (`ffmpeg` on `PATH`) for video import, audio envelope extraction, and MP4/WebM/GIF animation export
 - **Tauri v2 system dependencies** (on Linux: `webkit2gtk-4.1`, `gtk3`, `libayatana-appindicator`, `librsvg`, `openssl` — see [Tauri Prerequisites](https://v2.tauri.app/start/prerequisites/))

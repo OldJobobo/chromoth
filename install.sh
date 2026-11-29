@@ -69,14 +69,14 @@ if [[ "${SKIP_BUILD}" -eq 0 ]]; then
     echo "warning: 'ffmpeg' not found on PATH — video import, audio reactivity, and MP4/WebM/GIF export require ffmpeg." >&2
   fi
 
-  echo "==> Installing frontend dependencies..."
-  (cd "${SCRIPT_DIR}" && pnpm install --frozen-lockfile || pnpm install)
+  echo "==> Installing frontend dependencies (frozen lockfile)..."
+  (cd "${SCRIPT_DIR}" && pnpm install --frozen-lockfile)
 
   echo "==> Building Chromoth Studio (release)..."
   (cd "${SCRIPT_DIR}" && pnpm tauri build --no-bundle)
 
   echo "==> Building Chromoth CLI (release)..."
-  (cd "${SCRIPT_DIR}" && cargo build --release -p chromoth-cli)
+  (cd "${SCRIPT_DIR}" && cargo build --release --locked -p chromoth-cli)
 fi
 
 STUDIO_BIN="${SCRIPT_DIR}/target/release/chromoth-studio"
@@ -97,12 +97,18 @@ if [[ "${INSTALL_DESKTOP}" -eq 1 && "$(uname -s)" == "Linux" ]]; then
   install -Dm644 "${SCRIPT_DIR}/src-tauri/icons/128x128@2x.png" "${ICON_ROOT}/256x256/apps/chromoth.png"
   install -Dm644 "${SCRIPT_DIR}/src-tauri/icons/icon.png" "${ICON_ROOT}/512x512/apps/chromoth.png"
   mkdir -p "${APP_DIR}"
+  # Escape desktop Exec path per freedesktop Desktop Entry Specification (handles spaces & special chars)
+  EXEC_BIN="${BIN_DIR}/chromoth-studio"
+  EXEC_ESCAPED="${EXEC_BIN//\\/\\\\}"
+  EXEC_ESCAPED="${EXEC_ESCAPED//\"/\\\"}"
+  EXEC_ESCAPED="${EXEC_ESCAPED//\$/\\\$}"
+  EXEC_ESCAPED="${EXEC_ESCAPED//\`/\\\`}"
   cat > "${APP_DIR}/chromoth.desktop" <<EOF
 [Desktop Entry]
 Name=Chromoth
 GenericName=Print, Raster & Signal Studio
 Comment=Creative dithering, risograph, analog signal, pen plotter, kinetic type & video studio
-Exec=${BIN_DIR}/chromoth-studio %f
+Exec="${EXEC_ESCAPED}" %f
 Icon=chromoth
 Terminal=false
 Type=Application

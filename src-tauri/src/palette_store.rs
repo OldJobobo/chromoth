@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use chromoth_core::palette_io::slugify_id;
@@ -124,21 +123,10 @@ fn unique_id_in(list: &[Palette], name: &str, builtin_ids: &HashSet<String>) -> 
 }
 
 fn persist_palettes(storage_path: &Path, palettes: &[Palette]) -> Result<(), String> {
-    if let Some(parent) = storage_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create config directory: {e}"))?;
-    }
     let json = serde_json::to_vec_pretty(palettes)
         .map_err(|e| format!("Failed to serialize palettes: {e}"))?;
-    let tmp = storage_path.with_extension(format!("json.{}.tmp", std::process::id()));
-    let mut file = std::fs::File::create(&tmp)
-        .map_err(|e| format!("Failed to create temporary palette store: {e}"))?;
-    file.write_all(&json)
-        .map_err(|e| format!("Failed to write temporary palette store: {e}"))?;
-    let _ = file.sync_all();
-    drop(file);
-    std::fs::rename(&tmp, storage_path)
-        .map_err(|e| format!("Failed to commit palette store: {e}"))?;
+    chromoth_core::pipeline::write_bytes_atomic(storage_path, &json)
+        .map_err(|e| format!("Failed to persist palette store: {e}"))?;
     Ok(())
 }
 

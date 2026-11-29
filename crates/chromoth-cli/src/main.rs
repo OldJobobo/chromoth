@@ -9,15 +9,433 @@ use chromoth_core::{
     builtin_palettes, builtin_presets, config_needs_sequential_frames, decode_image_bytes,
     default_control_socket_path, effective_loop_blend, engine_schema_json, export_frame_to_svg,
     export_image_to_path, export_palette_bytes, export_plotter_to_svg,
-    export_riso_plates_to_svg_with_palettes,
-    extract_palette, generate_sample_image, import_palette_bytes, import_preset_bytes,
-    load_project_bytes, ping_pong_sequence, render_ascii_text, render_frame_at_time,
+    export_riso_plates_to_svg_with_palettes, extract_palette, generate_sample_image,
+    import_palette_bytes, import_preset_bytes, load_project_file, ping_pong_sequence,
+    render_ascii_text, render_frame_at_time, render_frame_deterministic,
     render_frame_with_context, render_generator_frame, run_batch_processing, save_project_bytes,
-    seamless_blend_weight, snap_config_to_seamless_loop, BatchOutputFormat, BatchResizeMode,
-    ControlRequest, ControlResponse, ExportFormat, ImageFrame, LoopMode, Palette,
-    PaletteExtractionMethod, PaletteFileFormat, PipelineConfig, QuantizeMode, RenderMode,
-    SvgExportMode, VideoFrameContext,
+    seamless_blend_weight, snap_config_to_seamless_loop, validate_pipeline_config,
+    write_bytes_atomic, BatchOutputFormat, BatchResizeMode, ControlRequest, ControlResponse,
+    ExportFormat, ImageFrame, LoopMode, Palette, PaletteExtractionMethod, PaletteFileFormat,
+    PipelineConfig, QuantizeMode, RenderMode, SvgExportMode, VideoFrameContext,
 };
+
+const MAX_CLI_ANIM_FRAMES: u32 = 18_000;
+
+fn normalize_path_for_compare(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let abs = absolutize_output(path);
+    if let (Some(parent), Some(name)) = (abs.parent(), abs.file_name()) {
+        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            return canon_parent.join(name);
+        }
+    }
+    let mut normalized = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn paths_collide(a: &Path, b: &Path) -> bool {
+    normalize_path_for_compare(a) == normalize_path_for_compare(b)
+}
+
+fn has_trailing_path_separator(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes().ends_with(b"/")
+    }
+    #[cfg(not(unix))]
+    {
+        let s = path.as_os_str().to_string_lossy();
+        s.ends_with('/') || s.ends_with('\\')
+    }
+}
+
+fn validate_output_file_path(label: &str, path: &Path) -> Result<(), String> {
+    if has_trailing_path_separator(path) || path.file_name().is_none() {
+        return Err(format!(
+            "Invalid {label} path '{}': must be a file path, not a directory",
+            path.display()
+        ));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_dir() => Err(format!(
+            "Cannot write {label} '{}': destination is a directory",
+            path.display()
+        )),
+        Ok(meta) => {
+            if meta.file_type().is_file() {
+                if meta.permissions().readonly() {
+                    return Err(format!(
+                        "Cannot overwrite read-only {label} '{}': permission denied",
+                        path.display()
+                    ));
+                }
+                if let Err(e) = std::fs::OpenOptions::new().write(true).open(path) {
+                    return Err(format!("Cannot overwrite {label} '{}': {e}", path.display()));
+                }
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Cannot write {label} '{}': {e}", path.display())),
+    }
+}
+
+/// Stages an output file at a unique sibling path preserving extension and existing Unix
+/// permissions, atomically replacing the destination on commit and cleaning up on `Drop`.
+struct StagedTempFile {
+    dest: PathBuf,
+    temp: PathBuf,
+    existing_perms: Option<std::fs::Permissions>,
+    committed: bool,
+}
+
+impl StagedTempFile {
+    fn new(dest: &Path) -> Result<Self, String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+        validate_output_file_path("output", dest)?;
+
+        let parent = dest
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+
+        let existing_perms = std::fs::metadata(dest).ok().map(|m| m.permissions());
+        let file_name = dest
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("output.bin");
+        let pid = std::process::id();
+
+        for _ in 0..32 {
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent.join(format!(".chromoth_tmp_{pid}_{seq}_{file_name}"));
+            let mut open_opts = std::fs::OpenOptions::new();
+            open_opts.write(true).create_new(true);
+            #[cfg(unix)]
+            if existing_perms.is_some() {
+                use std::os::unix::fs::OpenOptionsExt;
+                // Stage overwrites privately (0600) so private destinations are never world-readable
+                // during export, while still allowing owner write + fsync before final permissions apply.
+                open_opts.mode(0o600);
+            }
+            match open_opts.open(&candidate) {
+                Ok(f) => {
+                    drop(f);
+                    return Ok(Self {
+                        dest: dest.to_path_buf(),
+                        temp: candidate,
+                        existing_perms,
+                        committed: false,
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("Failed to stage temporary output file: {e}")),
+            }
+        }
+        Err("Failed to allocate unique temporary output file".into())
+    }
+
+    fn temp_path(&self) -> &Path {
+        &self.temp
+    }
+
+    fn write_bytes(&self, bytes: &[u8]) -> Result<(), String> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&self.temp)
+            .map_err(|e| format!("Failed to open staged file for {}: {e}", self.dest.display()))?;
+        f.write_all(bytes)
+            .and_then(|()| f.flush())
+            .and_then(|()| f.sync_all())
+            .map_err(|e| format!("Failed writing staged file for {}: {e}", self.dest.display()))
+    }
+
+    fn sync_and_len(&self) -> Result<u64, String> {
+        let f = std::fs::File::open(&self.temp)
+            .map_err(|e| format!("Staged output missing for {}: {e}", self.dest.display()))?;
+        f.sync_all()
+            .map_err(|e| format!("Failed syncing staged output for {}: {e}", self.dest.display()))?;
+        let len = f
+            .metadata()
+            .map_err(|e| format!("Failed reading staged output metadata for {}: {e}", self.dest.display()))?
+            .len();
+        Ok(len)
+    }
+
+    fn apply_existing_permissions(&self) -> Result<(), String> {
+        if let Some(perms) = &self.existing_perms {
+            std::fs::set_permissions(&self.temp, perms.clone()).map_err(|e| {
+                format!(
+                    "Failed to preserve permissions on staged output for {}: {e}",
+                    self.dest.display()
+                )
+            })?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for StagedTempFile {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = std::fs::remove_file(&self.temp);
+        }
+    }
+}
+
+enum BackupRecord {
+    File(PathBuf),
+    #[cfg(unix)]
+    Symlink(PathBuf),
+}
+
+impl BackupRecord {
+    fn cleanup(self) {
+        match self {
+            BackupRecord::File(path) => {
+                let _ = std::fs::remove_file(path);
+            }
+            #[cfg(unix)]
+            BackupRecord::Symlink(_) => {}
+        }
+    }
+
+    fn restore_with<F>(&self, dest: &Path, rename_fn: &mut F) -> Result<(), String>
+    where
+        F: FnMut(&Path, &Path) -> std::io::Result<()>,
+    {
+        match self {
+            BackupRecord::File(path) => rename_fn(path, dest).map_err(|err| {
+                format!(
+                    "failed to restore '{}' from surviving backup '{}': {err}",
+                    dest.display(),
+                    path.display()
+                )
+            }),
+            #[cfg(unix)]
+            BackupRecord::Symlink(target) => {
+                if let Err(err) = std::fs::remove_file(dest) {
+                    return Err(format!(
+                        "failed to remove replacement at '{}' while restoring symlink -> '{}': {err}",
+                        dest.display(),
+                        target.display()
+                    ));
+                }
+                std::os::unix::fs::symlink(target, dest).map_err(|err| {
+                    format!(
+                        "failed to restore symlink '{}' -> '{}': {err}",
+                        dest.display(),
+                        target.display()
+                    )
+                })
+            }
+        }
+    }
+}
+
+fn create_sibling_backup(dest: &Path) -> Result<Option<BackupRecord>, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static BACKUP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let meta = match std::fs::symlink_metadata(dest) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Cannot inspect '{}': {e}", dest.display())),
+    };
+    if meta.file_type().is_dir() {
+        return Err(format!(
+            "Cannot overwrite '{}': destination is a directory",
+            dest.display()
+        ));
+    }
+
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("output.bin");
+    let pid = std::process::id();
+
+    for _ in 0..32 {
+        let seq = BACKUP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".chromoth_bak_{pid}_{seq}_{file_name}"));
+        match std::fs::hard_link(dest, &candidate) {
+            Ok(()) => return Ok(Some(BackupRecord::File(candidate))),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => {
+                #[cfg(unix)]
+                if meta.file_type().is_symlink() {
+                    let target = std::fs::read_link(dest).map_err(|err| {
+                        format!("Failed to read symlink '{}': {err}", dest.display())
+                    })?;
+                    return Ok(Some(BackupRecord::Symlink(target)));
+                }
+                if !meta.file_type().is_file() {
+                    return Err(format!(
+                        "Cannot safely back up non-regular file '{}'",
+                        dest.display()
+                    ));
+                }
+                // Fallback when hard_link fails (e.g. EXDEV on bind-mounted file or FAT32): copy bytes privately.
+                let mut bak_opts = std::fs::OpenOptions::new();
+                bak_opts.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    bak_opts.mode(0o600);
+                }
+                match bak_opts.open(&candidate) {
+                    Ok(mut dst) => {
+                        let copy_res = (|| -> std::io::Result<()> {
+                            let mut src = std::fs::File::open(dest)?;
+                            std::io::copy(&mut src, &mut dst)?;
+                            dst.flush()?;
+                            dst.sync_all()?;
+                            dst.set_permissions(meta.permissions())?;
+                            Ok(())
+                        })();
+                        if let Err(err) = copy_res {
+                            drop(dst);
+                            let _ = std::fs::remove_file(&candidate);
+                            return Err(format!(
+                                "Failed to back up existing '{}': {err}",
+                                dest.display()
+                            ));
+                        }
+                        return Ok(Some(BackupRecord::File(candidate)));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => {
+                        return Err(format!(
+                            "Failed to allocate backup file for '{}': {e}",
+                            dest.display()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Err(format!(
+        "Failed to allocate unique backup file for '{}'",
+        dest.display()
+    ))
+}
+
+/// Atomically commits a set of staged files with full rollback if any rename fails, so multi-file
+/// exports (`render-loop` + `--still-out` + `--project-out`) never leave partial replacements behind.
+fn commit_staged_files(staged_files: Vec<StagedTempFile>) -> Result<Vec<u64>, String> {
+    commit_staged_files_with_rename(staged_files, |src, dst| std::fs::rename(src, dst))
+}
+
+fn commit_staged_files_with_rename<F>(
+    staged_files: Vec<StagedTempFile>,
+    mut rename_fn: F,
+) -> Result<Vec<u64>, String>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    // 1. Preflight every destination and fsync every staged file before touching any destination
+    //    (before applying restrictive destination permissions such as 0200 or 0444).
+    let mut prepared_sizes = Vec::with_capacity(staged_files.len());
+    for staged in &staged_files {
+        validate_output_file_path("output", &staged.dest)?;
+        prepared_sizes.push(staged.sync_and_len()?);
+    }
+    for staged in &staged_files {
+        staged.apply_existing_permissions()?;
+    }
+
+    // 2. Snapshot backups of any pre-existing destinations before moving anything into place.
+    let mut backups: Vec<Option<BackupRecord>> = Vec::with_capacity(staged_files.len());
+    for staged in &staged_files {
+        match create_sibling_backup(&staged.dest) {
+            Ok(bak) => backups.push(bak),
+            Err(e) => {
+                for b in backups.into_iter().flatten() {
+                    b.cleanup();
+                }
+                return Err(e);
+            }
+        }
+    }
+
+    // 3. Commit renames sequentially; if any fails, roll back all earlier committed destinations
+    //    and report any failed restoration along with its surviving backup path.
+    let mut committed: Vec<(PathBuf, Option<BackupRecord>)> = Vec::with_capacity(staged_files.len());
+    let mut iter = staged_files
+        .into_iter()
+        .zip(backups)
+        .zip(prepared_sizes);
+
+    let mut sizes = Vec::with_capacity(committed.capacity());
+    while let Some(((mut staged, backup), size)) = iter.next() {
+        match rename_fn(&staged.temp, &staged.dest) {
+            Ok(()) => {
+                staged.committed = true;
+                committed.push((staged.dest.clone(), backup));
+                sizes.push(size);
+            }
+            Err(e) => {
+                let mut rollback_errors: Vec<String> = Vec::new();
+                // Roll back every earlier destination in reverse order.
+                for (prev_dest, prev_backup) in committed.into_iter().rev() {
+                    if let Some(bak) = prev_backup {
+                        if let Err(rerr) = bak.restore_with(&prev_dest, &mut rename_fn) {
+                            rollback_errors.push(rerr);
+                        }
+                    } else if let Err(rerr) = std::fs::remove_file(&prev_dest) {
+                        rollback_errors.push(format!(
+                            "failed to remove newly written '{}': {rerr}",
+                            prev_dest.display()
+                        ));
+                    }
+                }
+                // Clean up unused backups for the failed and remaining targets.
+                if let Some(bak) = backup {
+                    bak.cleanup();
+                }
+                for ((_, rem_bak), _) in iter {
+                    if let Some(bak) = rem_bak {
+                        bak.cleanup();
+                    }
+                }
+                let mut msg = format!("Failed finalizing {}: {e}", staged.dest.display());
+                if !rollback_errors.is_empty() {
+                    msg.push_str("; rollback incomplete: ");
+                    msg.push_str(&rollback_errors.join("; "));
+                }
+                return Err(msg);
+            }
+        }
+    }
+
+    // 4. All targets committed cleanly — remove temporary backup links/files.
+    for (_, backup) in committed {
+        if let Some(bak) = backup {
+            bak.cleanup();
+        }
+    }
+    Ok(sizes)
+}
 use rayon::prelude::*;
 use serde_json::{json, Value};
 
@@ -326,6 +744,9 @@ enum LiveAction {
     SaveProject {
         #[arg(short, long)]
         output: PathBuf,
+        /// Explicitly allow saving only the current frame when video frames or audio are loaded
+        #[arg(long)]
+        allow_lossy: bool,
     },
     /// Open a .chromoth (or legacy .dproj) project bundle in the running window
     OpenProject { path: PathBuf },
@@ -490,8 +911,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 path,
                 json: as_json,
             } => {
-                let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-                let proj = load_project_bytes(&bytes).map_err(|e| e.to_string())?;
+                let proj = load_project_file(&path).map_err(|e| e.to_string())?;
                 if as_json {
                     println!(
                         "{}",
@@ -524,12 +944,25 @@ fn run(cli: Cli) -> Result<(), String> {
                 frame,
                 json: as_json,
             } => {
-                let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-                let proj = load_project_bytes(&bytes).map_err(|e| e.to_string())?;
+                if paths_collide(&path, &output) {
+                    return Err(format!(
+                        "Refusing to overwrite input project '{}'",
+                        path.display()
+                    ));
+                }
+                let proj = load_project_file(&path).map_err(|e| e.to_string())?;
                 let mut extras: Vec<Palette> = proj.embedded_palette.into_iter().collect();
                 extras.extend(load_desktop_user_palettes());
-                let out = render_frame_at_time(&proj.source, &proj.config, &extras, frame, None)
-                    .map_err(|e| e.to_string())?;
+                let out = render_frame_deterministic(
+                    std::slice::from_ref(&proj.source),
+                    false,
+                    &proj.config,
+                    &extras,
+                    None,
+                    frame,
+                    None,
+                )
+                .map_err(|e| e.to_string())?;
                 let fmt = infer_export_format(&output, None)?;
                 let written = export_image_to_path(&out.frame, &output, fmt, upscale)
                     .map_err(|e| e.to_string())?;
@@ -778,22 +1211,24 @@ fn load_base_config_unpatched(
     preset: Option<&str>,
     config_path: Option<&Path>,
 ) -> Result<PipelineConfig, String> {
-    if let Some(path) = config_path {
+    let cfg: PipelineConfig = if let Some(path) = config_path {
         let bytes = std::fs::read(path).map_err(|e| format!("Failed to read config: {e}"))?;
         if let Ok(p) = import_preset_bytes(&path.to_string_lossy(), &bytes) {
-            Ok(p.config)
+            p.config
         } else {
-            serde_json::from_slice(&bytes).map_err(|e| format!("Invalid config JSON: {e}"))
+            serde_json::from_slice(&bytes).map_err(|e| format!("Invalid config JSON: {e}"))?
         }
     } else if let Some(pid) = preset {
         builtin_presets()
             .into_iter()
             .find(|p| p.id == pid || p.name.eq_ignore_ascii_case(pid))
             .map(|p| p.config)
-            .ok_or_else(|| format!("Preset '{pid}' not found"))
+            .ok_or_else(|| format!("Preset '{pid}' not found"))?
     } else {
-        Ok(PipelineConfig::default())
-    }
+        PipelineConfig::default()
+    };
+    validate_pipeline_config(&cfg).map_err(|e| e.to_string())?;
+    Ok(cfg)
 }
 
 fn apply_patch_str(cfg: &PipelineConfig, patch_str: Option<&str>) -> Result<PipelineConfig, String> {
@@ -813,6 +1248,16 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
         apply_cli_palette(&mut cfg, pal_arg, &mut extra_palettes)?;
     }
     cfg = apply_patch_str(&cfg, args.patch.as_deref())?;
+
+    let is_virtual_input = args.input.eq_ignore_ascii_case("sample")
+        || args.input.eq_ignore_ascii_case("generator")
+        || args.input.eq_ignore_ascii_case("gen");
+    if !is_virtual_input && paths_collide(Path::new(&args.input), &args.output) {
+        return Err(format!(
+            "Refusing to overwrite input image '{}'",
+            args.input
+        ));
+    }
 
     let source = if args.input.eq_ignore_ascii_case("sample") {
         generate_sample_image(960, 680)
@@ -837,6 +1282,9 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
         cfg.algorithm.scale = s.clamp(1, 32);
     }
     if let Some(cs) = args.cell_size {
+        if !cs.is_finite() {
+            return Err(format!("Invalid --cell-size '{cs}' (must be finite)"));
+        }
         cfg.algorithm.cell_size = cs.clamp(1.0, 32.0);
     }
     if let Some(d) = args.depth {
@@ -847,12 +1295,21 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
             .map_err(|_| "Invalid --quantize (expected luminance_ramp, nearest_oklab, or nearest_rgb)")?;
     }
     if let Some(b) = args.brightness {
+        if !b.is_finite() {
+            return Err(format!("Invalid --brightness '{b}' (must be finite)"));
+        }
         cfg.pre_adjust.brightness = b;
     }
     if let Some(c) = args.contrast {
+        if !c.is_finite() {
+            return Err(format!("Invalid --contrast '{c}' (must be finite)"));
+        }
         cfg.pre_adjust.contrast = c;
     }
     if let Some(g) = args.gamma {
+        if !g.is_finite() {
+            return Err(format!("Invalid --gamma '{g}' (must be finite)"));
+        }
         cfg.pre_adjust.gamma = g;
     }
     for (i, fx_kind) in args.effects.iter().enumerate() {
@@ -860,6 +1317,7 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         cfg.effect_stack.push(layer);
     }
+    validate_pipeline_config(&cfg).map_err(|e| e.to_string())?;
 
     let fmt_str = args
         .format
@@ -876,7 +1334,7 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
     match fmt_str.as_str() {
         "txt" | "ascii-txt" | "ascii_txt" => {
             let txt = render_ascii_text(&source, &cfg, args.frame).map_err(|e| e.to_string())?;
-            std::fs::write(&args.output, txt.as_bytes()).map_err(|e| e.to_string())?;
+            write_bytes_atomic(&args.output, txt.as_bytes()).map_err(|e| e.to_string())?;
             if args.as_json {
                 println!(
                     "{}",
@@ -901,7 +1359,7 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
                 1,
             )
             .map_err(|e| e.to_string())?;
-            std::fs::write(&args.output, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
+            write_bytes_atomic(&args.output, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
             if args.as_json {
                 println!(
                     "{}",
@@ -926,7 +1384,7 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
         }
         "svg-plotter" | "svg_plotter" | "svg-strokes" | "svg_strokes" => {
             let svg = export_plotter_to_svg(&source, &cfg, args.frame);
-            std::fs::write(&args.output, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
+            write_bytes_atomic(&args.output, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
             if args.as_json {
                 println!(
                     "{}",
@@ -952,7 +1410,7 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
         "svg" | "svg-black" | "svg_black" | "svg-color" | "svg_color" => {
             if cfg.mode == RenderMode::Plotter {
                 let svg = export_plotter_to_svg(&source, &cfg, args.frame);
-                std::fs::write(&args.output, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
+                write_bytes_atomic(&args.output, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
                 if args.as_json {
                     println!(
                         "{}",
@@ -976,8 +1434,16 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
                 }
                 return Ok(());
             }
-            let out = render_frame_at_time(&source, &cfg, &extra_palettes, args.frame, None)
-                .map_err(|e| e.to_string())?;
+            let out = render_frame_deterministic(
+                std::slice::from_ref(&source),
+                false,
+                &cfg,
+                &extra_palettes,
+                None,
+                args.frame,
+                None,
+            )
+            .map_err(|e| e.to_string())?;
             let stride = if cfg.mode == RenderMode::Dither && cfg.effect_stack.is_empty() {
                 cfg.algorithm.scale.clamp(1, 32)
             } else {
@@ -992,7 +1458,7 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
                 }
             };
             let svg = export_frame_to_svg(&out.frame, mode, stride);
-            std::fs::write(&args.output, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
+            write_bytes_atomic(&args.output, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
             if args.as_json {
                 println!(
                     "{}",
@@ -1018,8 +1484,16 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
             }
         }
         "png" | "jpg" | "jpeg" | "webp" => {
-            let out = render_frame_at_time(&source, &cfg, &extra_palettes, args.frame, None)
-                .map_err(|e| e.to_string())?;
+            let out = render_frame_deterministic(
+                std::slice::from_ref(&source),
+                false,
+                &cfg,
+                &extra_palettes,
+                None,
+                args.frame,
+                None,
+            )
+            .map_err(|e| e.to_string())?;
             let fmt = infer_export_format(&args.output, Some(&fmt_str))?;
             let written = export_image_to_path(&out.frame, &args.output, fmt, args.upscale)
                 .map_err(|e| e.to_string())?;
@@ -1106,6 +1580,38 @@ fn cmd_render_loop(args: RenderLoopArgs) -> Result<(), String> {
     }
 
     let input_str = args.input.to_string_lossy();
+    let is_virtual_input = input_str.eq_ignore_ascii_case("generator")
+        || input_str.eq_ignore_ascii_case("gen")
+        || input_str.eq_ignore_ascii_case("sample");
+
+    // Reject invalid, directory-occupied, or colliding input/output/sidecar paths before any work begins
+    let mut outputs: Vec<(&str, &Path)> = vec![("--output", args.output.as_path())];
+    if let Some(sp) = args.still_out.as_deref() {
+        outputs.push(("--still-out", sp));
+    }
+    if let Some(pp) = args.project_out.as_deref() {
+        outputs.push(("--project-out", pp));
+    }
+    for (label, path) in &outputs {
+        validate_output_file_path(label, path)?;
+    }
+    for (i, (label_a, path_a)) in outputs.iter().enumerate() {
+        if !is_virtual_input && paths_collide(&args.input, path_a) {
+            return Err(format!(
+                "Refusing to overwrite input file '{}' via {label_a}",
+                args.input.display()
+            ));
+        }
+        for (label_b, path_b) in outputs.iter().skip(i + 1) {
+            if paths_collide(path_a, path_b) {
+                return Err(format!(
+                    "{label_a} and {label_b} resolve to the same path '{}'",
+                    path_a.display()
+                ));
+            }
+        }
+    }
+
     let source = if input_str.eq_ignore_ascii_case("generator") || input_str.eq_ignore_ascii_case("gen") {
         cfg.generator.enabled = true;
         let w = args.out_width.unwrap_or(1024);
@@ -1142,11 +1648,22 @@ fn cmd_render_loop(args: RenderLoopArgs) -> Result<(), String> {
         48
     };
     let total_frames = args.frames.unwrap_or(default_frames).max(1);
+    if total_frames > MAX_CLI_ANIM_FRAMES {
+        return Err(format!(
+            "Requested frame count {total_frames} exceeds the maximum safety limit of {MAX_CLI_ANIM_FRAMES} frames"
+        ));
+    }
     let fps = args.fps.unwrap_or(cfg.timeline.fps.max(1.0));
+    if !fps.is_finite() || fps <= 0.0 || fps > 240.0 {
+        return Err(format!(
+            "Invalid --fps '{fps}' (must be a finite number in (0, 240])"
+        ));
+    }
     cfg.timeline.total_frames = total_frames;
     cfg.timeline.fps = fps;
     cfg.timeline.trim_start = 0;
     cfg.timeline.trim_end = total_frames.saturating_sub(1);
+    validate_pipeline_config(&cfg).map_err(|e| e.to_string())?;
 
     if let Some(lm) = args.loop_mode.as_deref() {
         cfg.timeline.loop_mode = match lm.to_ascii_lowercase().as_str() {
@@ -1174,6 +1691,15 @@ fn cmd_render_loop(args: RenderLoopArgs) -> Result<(), String> {
     }
 
     let loop_mode = cfg.timeline.loop_mode;
+    let expected_out_frames: u64 = match loop_mode {
+        LoopMode::PingPong if total_frames > 2 => (total_frames as u64) * 2 - 2,
+        _ => total_frames as u64,
+    };
+    if expected_out_frames > MAX_CLI_ANIM_FRAMES as u64 {
+        return Err(format!(
+            "Expanded animation schedule ({expected_out_frames} encoded frames) exceeds the maximum safety limit of {MAX_CLI_ANIM_FRAMES} frames"
+        ));
+    }
     let blend = if loop_mode == LoopMode::SeamlessCrossfade {
         effective_loop_blend(total_frames, cfg.timeline.loop_blend_frames, false)
     } else {
@@ -1284,6 +1810,7 @@ fn cmd_render_loop(args: RenderLoopArgs) -> Result<(), String> {
         "keyint={out_frame_count}:min-keyint={out_frame_count}:scenecut=0:bframes=8:ref=6:aq-mode=2"
     );
 
+    let staged_video = StagedTempFile::new(&args.output)?;
     let mut cmd = Command::new("ffmpeg");
     cmd.args([
         "-y",
@@ -1317,7 +1844,7 @@ fn cmd_render_loop(args: RenderLoopArgs) -> Result<(), String> {
         "-movflags",
         "+faststart",
     ])
-    .arg(&args.output);
+    .arg(staged_video.temp_path());
 
     let mut child = cmd
         .stdin(Stdio::piped())
@@ -1449,17 +1976,17 @@ fn cmd_render_loop(args: RenderLoopArgs) -> Result<(), String> {
         return Err(format!("ffmpeg failed: {stderr_msg}"));
     }
 
-    let video_bytes = std::fs::metadata(&args.output)
-        .map_err(|e| e.to_string())?
-        .len();
-
-    let mut still_bytes = 0u64;
+    // Stage all requested outputs before committing any of them so a failed sidecar
+    // (e.g. unwritable or directory-occupied --still-out / --project-out) never overwrites the prior MP4.
+    let mut staged_still_opt: Option<StagedTempFile> = None;
     if let (Some(still_path), Some(frame0_rgba)) = (&args.still_out, still_frame_rgba) {
-        if let Some(parent) = still_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
+        if std::fs::symlink_metadata(still_path).is_ok_and(|m| m.file_type().is_dir()) {
+            return Err(format!(
+                "Cannot write still output '{}': destination is a directory",
+                still_path.display()
+            ));
         }
+        let staged_still = StagedTempFile::new(still_path)?;
         // Extract frame 0 from the encoded target dimensions using ffmpeg so still & video match 1:1
         let mut scmd = Command::new("ffmpeg");
         scmd.args([
@@ -1486,7 +2013,7 @@ fn cmd_render_loop(args: RenderLoopArgs) -> Result<(), String> {
         {
             scmd.args(["-c:v", "libwebp", "-quality", "92"]);
         }
-        scmd.arg(still_path);
+        scmd.arg(staged_still.temp_path());
         let mut schild = scmd
             .stdin(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1521,17 +2048,12 @@ fn cmd_render_loop(args: RenderLoopArgs) -> Result<(), String> {
         if !sstatus.success() {
             return Err(format!("ffmpeg still export failed: {sstderr_msg}"));
         }
-        still_bytes = std::fs::metadata(still_path)
-            .map_err(|e| e.to_string())?
-            .len();
+        staged_still_opt = Some(staged_still);
     }
 
+    let mut staged_project_opt: Option<StagedTempFile> = None;
     if let Some(proj_path) = &args.project_out {
-        if let Some(parent) = proj_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-        }
+        validate_output_file_path("--project-out", proj_path)?;
         let src_name = args
             .input
             .file_name()
@@ -1539,8 +2061,24 @@ fn cmd_render_loop(args: RenderLoopArgs) -> Result<(), String> {
             .unwrap_or("source.png");
         let pbytes = save_project_bytes(&source, src_name, &cfg, embedded_palette)
             .map_err(|e| e.to_string())?;
-        std::fs::write(proj_path, pbytes).map_err(|e| e.to_string())?;
+        let staged_proj = StagedTempFile::new(proj_path)?;
+        staged_proj.write_bytes(&pbytes)?;
+        staged_project_opt = Some(staged_proj);
     }
+
+    // All outputs are fully staged and synced — commit them transactionally with rollback on error.
+    let has_still = staged_still_opt.is_some();
+    let mut staged_batch = Vec::with_capacity(3);
+    staged_batch.push(staged_video);
+    if let Some(s) = staged_still_opt {
+        staged_batch.push(s);
+    }
+    if let Some(p) = staged_project_opt {
+        staged_batch.push(p);
+    }
+    let committed_sizes = commit_staged_files(staged_batch)?;
+    let video_bytes = committed_sizes[0];
+    let still_bytes = if has_still { committed_sizes[1] } else { 0 };
 
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     if args.as_json {
@@ -1556,7 +2094,9 @@ fn cmd_render_loop(args: RenderLoopArgs) -> Result<(), String> {
                 "renderHeight": render_h,
                 "outputWidth": target_w,
                 "outputHeight": target_h,
-                "frames": total_frames,
+                "sourceFrames": total_frames,
+                "encodedFrames": out_frame_count,
+                "frames": out_frame_count,
                 "fps": fps,
                 "crf": args.crf,
                 "elapsedMs": elapsed_ms,
@@ -1565,12 +2105,13 @@ fn cmd_render_loop(args: RenderLoopArgs) -> Result<(), String> {
         );
     } else {
         println!(
-            "Rendered loop {} ({}x{} -> {}x{}, {}f @ {}fps, {:.1} KiB, {:.1} s)",
+            "Rendered loop {} ({}x{} -> {}x{}, {}f encoded / {}f source @ {}fps, {:.1} KiB, {:.1} s)",
             args.output.display(),
             render_w,
             render_h,
             target_w,
             target_h,
+            out_frame_count,
             total_frames,
             fps,
             video_bytes as f64 / 1024.0,
@@ -1639,7 +2180,7 @@ fn cmd_extract_palette(
             _ => PaletteFileFormat::Json,
         };
         let bytes = export_palette_bytes(&pal, fmt).map_err(|e| e.to_string())?;
-        std::fs::write(out_p, &bytes).map_err(|e| e.to_string())?;
+        write_bytes_atomic(out_p, &bytes).map_err(|e| e.to_string())?;
     }
 
     if as_json || output.is_none() {
@@ -1865,11 +2406,14 @@ fn cmd_live(sock_path: &Path, action: LiveAction) -> Result<(), String> {
                 args: json!({ "path": abs, "format": format, "upscale": upscale }),
             }
         }
-        LiveAction::SaveProject { output } => {
+        LiveAction::SaveProject {
+            output,
+            allow_lossy,
+        } => {
             let abs = absolutize_output(&output);
             ControlRequest {
                 command: "save_project".into(),
-                args: json!({ "path": abs }),
+                args: json!({ "path": abs, "allowLossy": allow_lossy }),
             }
         }
         LiveAction::OpenProject { path } => {
@@ -1953,4 +2497,258 @@ fn send_unix_request(sock_path: &Path, req: &ControlRequest) -> Result<ControlRe
 #[cfg(not(unix))]
 fn send_unix_request(_sock_path: &Path, _req: &ControlRequest) -> Result<ControlResponse, String> {
     Err("Live Unix socket control is currently supported on Linux/macOS".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_test_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "chromoth_cli_test_{label}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn validate_output_file_path_rejects_trailing_slash_and_dirs() {
+        let dir = unique_test_dir("trailing_slash");
+        let existing = dir.join("saved.chromoth");
+        std::fs::write(&existing, b"original-project").unwrap();
+        let trailing = PathBuf::from(format!("{}/", existing.display()));
+        assert!(validate_output_file_path("--project-out", &trailing).is_err());
+        assert!(validate_output_file_path("--project-out", &dir).is_err());
+        assert!(validate_output_file_path("--project-out", &existing).is_ok());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"original-project");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commit_staged_files_rolls_back_earlier_targets_on_later_rename_failure() {
+        let dir = unique_test_dir("tx_rollback");
+        let movie = dir.join("movie.mp4");
+        let cover = dir.join("cover.png");
+        let new_sidecar = dir.join("brand_new.txt");
+        let project = dir.join("saved.chromoth");
+
+        std::fs::write(&movie, b"four-frame-movie").unwrap();
+        std::fs::write(&cover, b"original-cover").unwrap();
+        std::fs::write(&project, b"original-project").unwrap();
+
+        let s_movie = StagedTempFile::new(&movie).unwrap();
+        s_movie.write_bytes(b"one-frame-movie").unwrap();
+        let s_cover = StagedTempFile::new(&cover).unwrap();
+        s_cover.write_bytes(b"new-cover").unwrap();
+        let s_new = StagedTempFile::new(&new_sidecar).unwrap();
+        s_new.write_bytes(b"transient").unwrap();
+        let s_proj = StagedTempFile::new(&project).unwrap();
+        s_proj.write_bytes(b"new-project").unwrap();
+
+        let err = commit_staged_files_with_rename(
+            vec![s_movie, s_cover, s_new, s_proj],
+            |src, dst| {
+                if dst == project {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::ResourceBusy,
+                        "simulated EBUSY mountpoint",
+                    ))
+                } else {
+                    std::fs::rename(src, dst)
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("Failed finalizing"));
+
+        // Existing targets restored byte-for-byte; newly created target removed; zero temp/bak files left.
+        assert_eq!(std::fs::read(&movie).unwrap(), b"four-frame-movie");
+        assert_eq!(std::fs::read(&cover).unwrap(), b"original-cover");
+        assert_eq!(std::fs::read(&project).unwrap(), b"original-project");
+        assert!(!new_sidecar.exists());
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".chromoth_"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp/backup files: {leftovers:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commit_staged_files_succeeds_and_cleans_up_backups() {
+        let dir = unique_test_dir("tx_ok");
+        let movie = dir.join("movie.mp4");
+        let cover = dir.join("cover.png");
+        std::fs::write(&movie, b"old-movie").unwrap();
+        std::fs::write(&cover, b"old-cover").unwrap();
+
+        let s_movie = StagedTempFile::new(&movie).unwrap();
+        s_movie.write_bytes(b"new-movie-bytes").unwrap();
+        let s_cover = StagedTempFile::new(&cover).unwrap();
+        s_cover.write_bytes(b"new-cover-bytes").unwrap();
+
+        let sizes = commit_staged_files(vec![s_movie, s_cover]).unwrap();
+        assert_eq!(sizes, vec![15, 15]);
+        assert_eq!(std::fs::read(&movie).unwrap(), b"new-movie-bytes");
+        assert_eq!(std::fs::read(&cover).unwrap(), b"new-cover-bytes");
+
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".chromoth_"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp/backup files: {leftovers:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commit_staged_files_preserves_write_only_0200_sidecars() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = unique_test_dir("mode_0200");
+        let movie = dir.join("movie.mp4");
+        let cover = dir.join("cover.png");
+        let project = dir.join("saved.chromoth");
+        std::fs::write(&movie, b"old-movie").unwrap();
+        std::fs::write(&cover, b"old-cover").unwrap();
+        std::fs::write(&project, b"old-project").unwrap();
+        std::fs::set_permissions(&cover, std::fs::Permissions::from_mode(0o200)).unwrap();
+        std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o200)).unwrap();
+
+        let s_movie = StagedTempFile::new(&movie).unwrap();
+        s_movie.write_bytes(b"new-movie").unwrap();
+        let s_cover = StagedTempFile::new(&cover).unwrap();
+        s_cover.write_bytes(b"new-cover").unwrap();
+        let s_proj = StagedTempFile::new(&project).unwrap();
+        s_proj.write_bytes(b"new-project").unwrap();
+
+        commit_staged_files(vec![s_movie, s_cover, s_proj]).unwrap();
+
+        assert_eq!(
+            std::fs::metadata(&cover).unwrap().permissions().mode() & 0o777,
+            0o200
+        );
+        assert_eq!(
+            std::fs::metadata(&project).unwrap().permissions().mode() & 0o777,
+            0o200
+        );
+        std::fs::set_permissions(&cover, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read(&movie).unwrap(), b"new-movie");
+        assert_eq!(std::fs::read(&cover).unwrap(), b"new-cover");
+        assert_eq!(std::fs::read(&project).unwrap(), b"new-project");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commit_staged_files_reports_failed_rollback_and_surviving_backup_path() {
+        let dir = unique_test_dir("tx_rollback_err");
+        let movie = dir.join("movie.mp4");
+        let cover = dir.join("cover.png");
+        let project = dir.join("saved.chromoth");
+
+        std::fs::write(&movie, b"four-frame-movie").unwrap();
+        std::fs::write(&cover, b"original-cover").unwrap();
+        std::fs::write(&project, b"original-project").unwrap();
+
+        let s_movie = StagedTempFile::new(&movie).unwrap();
+        s_movie.write_bytes(b"one-frame-movie").unwrap();
+        let s_cover = StagedTempFile::new(&cover).unwrap();
+        s_cover.write_bytes(b"new-cover").unwrap();
+        let s_proj = StagedTempFile::new(&project).unwrap();
+        s_proj.write_bytes(b"new-project").unwrap();
+
+        let err = commit_staged_files_with_rename(vec![s_movie, s_cover, s_proj], |src, dst| {
+            if dst == project {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::ResourceBusy,
+                    "simulated EBUSY mountpoint",
+                ));
+            }
+            if dst == movie
+                && src
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(".chromoth_bak_"))
+            {
+                return Err(std::io::Error::other(
+                    "simulated EIO restoring movie backup",
+                ));
+            }
+            std::fs::rename(src, dst)
+        })
+        .unwrap_err();
+
+        assert!(err.contains("Failed finalizing"));
+        assert!(err.contains("rollback incomplete"));
+        assert!(err.contains("movie.mp4"));
+        assert!(err.contains(".chromoth_bak_"));
+        assert_eq!(std::fs::read(&cover).unwrap(), b"original-cover");
+        assert_eq!(std::fs::read(&project).unwrap(), b"original-project");
+
+        // Surviving backup of movie.mp4 must still exist with the original 4-frame contents.
+        let surviving_backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".chromoth_bak_"))
+            .collect();
+        assert_eq!(surviving_backups.len(), 1);
+        assert_eq!(
+            std::fs::read(surviving_backups[0].path()).unwrap(),
+            b"four-frame-movie"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staged_temp_file_keeps_0600_during_staging_and_rejects_readonly_0444() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = unique_test_dir("mode_0600_0444");
+        let priv_file = dir.join("private.chromoth");
+        std::fs::write(&priv_file, b"secret-old").unwrap();
+        std::fs::set_permissions(&priv_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let staged = StagedTempFile::new(&priv_file).unwrap();
+        assert_eq!(
+            std::fs::metadata(staged.temp_path()).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        staged.write_bytes(b"secret-new").unwrap();
+        assert_eq!(
+            std::fs::metadata(staged.temp_path()).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        commit_staged_files(vec![staged]).unwrap();
+        assert_eq!(
+            std::fs::metadata(&priv_file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read(&priv_file).unwrap(), b"secret-new");
+
+        // Read-only 0444 destination must be rejected before staging or modifying anything.
+        let ro_file = dir.join("readonly.png");
+        std::fs::write(&ro_file, b"keep-readonly").unwrap();
+        std::fs::set_permissions(&ro_file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(validate_output_file_path("--still-out", &ro_file).is_err());
+        assert!(StagedTempFile::new(&ro_file).is_err());
+        assert_eq!(std::fs::read(&ro_file).unwrap(), b"keep-readonly");
+        std::fs::set_permissions(&ro_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

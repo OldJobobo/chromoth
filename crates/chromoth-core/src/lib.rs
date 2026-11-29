@@ -26,7 +26,7 @@ pub use ascii::{ascii_charsets, render_ascii_text, AsciiCharset};
 pub use batch::{run_batch_processing, BatchOutputFormat, BatchReport, BatchResizeMode};
 pub use control::{
     apply_config_patch, build_effect_layer, default_control_socket_path, engine_schema_json,
-    merge_json_patch, ControlRequest, ControlResponse,
+    merge_json_patch, validate_pipeline_config, ControlRequest, ControlResponse,
 };
 pub use effects::VideoFrameContext;
 pub use generators::render_generator_frame;
@@ -41,11 +41,16 @@ pub use palette_io::{
 };
 pub use pipeline::{
     config_needs_sequential_frames, decode_image_bytes, encode_png_bytes, export_image_to_path,
-    render_frame, render_frame_at_time, render_frame_with_context, render_frame_with_palettes,
+    render_frame, render_frame_at_time, render_frame_deterministic, render_frame_with_context,
+    render_frame_with_palettes, validate_export_memory_budget, write_bytes_atomic,
+    FEEDBACK_EXPORT_LOOKBACK_FRAMES, MAX_EXPORT_RGBA_BYTES,
 };
 pub use plotter::{generate_plotter_drawing, PlotterCircle, PlotterPolyline, VectorDrawing};
 pub use preset::{builtin_presets, export_preset_bytes, import_preset_bytes, Preset};
-pub use project::{load_project_bytes, save_project_bytes, LoadedProject};
+pub use project::{
+    load_project_bytes, load_project_file, save_project_bytes, LoadedProject,
+    MAX_PROJECT_ARCHIVE_BYTES,
+};
 pub use risograph::{resolve_riso_drums, riso_ink_catalog, RisoInkSpec};
 pub use sample::generate_sample_image;
 pub use shape_shifter::import_shape_mask_from_image;

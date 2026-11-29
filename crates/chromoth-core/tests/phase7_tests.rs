@@ -143,3 +143,116 @@ fn batch_processor_handles_multiple_images_and_formats() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn non_finite_config_and_unsupported_project_versions_are_rejected() {
+    use chromoth_core::{apply_config_patch, load_project_bytes, validate_pipeline_config};
+    use std::io::Write;
+
+    let base = PipelineConfig::default();
+
+    // 1. JSON number overflowing f32 (1e100 -> f32::INFINITY) must be rejected by apply_config_patch
+    let err = apply_config_patch(&base, &serde_json::json!({ "preAdjust": { "brightness": 1e100 } }))
+        .expect_err("1e100 brightness must be rejected");
+    assert!(
+        err.to_string().contains("non-finite") || err.to_string().contains("Invalid"),
+        "unexpected error: {err}"
+    );
+
+    // 2. Direct NaN config must fail validation and save_project_bytes
+    let mut bad = base.clone();
+    bad.pre_adjust.brightness = f32::NAN;
+    assert!(validate_pipeline_config(&bad).is_err());
+    let sample = generate_sample_image(16, 16);
+    assert!(save_project_bytes(&sample, "bad", &bad, None).is_err());
+
+    // 2b. Finite config whose serialized manifest exceeds 16 MiB must be rejected at save time
+    let mut huge_cfg = base.clone();
+    huge_cfg.shape_shifter.custom_shapes = (0..1100)
+        .map(|i| chromoth_core::CustomShape {
+            id: format!("mask_{i}"),
+            name: format!("Mask {i}"),
+            size: 32,
+            mask: vec![255u8; 32 * 32],
+        })
+        .collect();
+    assert!(
+        save_project_bytes(&sample, "huge", &huge_cfg, None).is_err(),
+        "manifest > 16 MiB must be rejected by save_project_bytes"
+    );
+
+    // 3. Unsupported format ID and future version 999 must be rejected by load_project_bytes
+    for (fmt, ver) in [("unknown_format", 2u32), ("chromoth_project", 999u32)] {
+        let mut cur = std::io::Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut cur);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("project.json", opts).unwrap();
+            let manifest = serde_json::json!({
+                "format": fmt,
+                "version": ver,
+                "sourceName": "test.png",
+                "config": PipelineConfig::default(),
+                "embeddedPalette": null
+            });
+            z.write_all(manifest.to_string().as_bytes()).unwrap();
+            z.start_file("source.png", opts).unwrap();
+            z.write_all(&encode_png_bytes(&sample).unwrap()).unwrap();
+            z.finish().unwrap();
+        }
+        assert!(
+            load_project_bytes(&cur.into_inner()).is_err(),
+            "format={fmt} version={ver} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn plotter_svg_ascii_txt_use_generator_and_svg_strips_xml_control_chars() {
+    use chromoth_core::{
+        export_plotter_to_svg, export_riso_plates_to_svg, render_ascii_text, AlgorithmId,
+        ImageFrame, RenderMode,
+    };
+
+    let solid_black = ImageFrame::new(64, 64, vec![0u8; 64 * 64 * 4]).unwrap();
+    let solid_white = ImageFrame::new(64, 64, vec![255u8; 64 * 64 * 4]).unwrap();
+
+    // 1. With generator enabled, two totally different same-size sources must yield identical Plotter SVG and ASCII TXT
+    let mut cfg = PipelineConfig::default();
+    cfg.generator.enabled = true;
+    cfg.mode = RenderMode::Plotter;
+    let svg_a = export_plotter_to_svg(&solid_black, &cfg, 0);
+    let svg_b = export_plotter_to_svg(&solid_white, &cfg, 0);
+    assert_eq!(svg_a.svg, svg_b.svg, "Plotter SVG must sample generator output");
+
+    cfg.mode = RenderMode::Ascii;
+    let txt_a = render_ascii_text(&solid_black, &cfg, 0).unwrap();
+    let txt_b = render_ascii_text(&solid_white, &cfg, 0).unwrap();
+    assert_eq!(txt_a, txt_b, "ASCII TXT must sample generator output");
+
+    // 2. XML 1.0 illegal control characters in Riso ink names must be stripped cleanly
+    let mut riso_cfg = PipelineConfig::default();
+    riso_cfg.mode = RenderMode::Risograph;
+    riso_cfg.riso.sync_palette = false;
+    riso_cfg.riso.drums[0].ink_id = "custom".into();
+    riso_cfg.riso.drums[0].name = "Bad\u{0007}Ink\u{0000}Name".into();
+    let riso_svg = export_riso_plates_to_svg(&generate_sample_image(48, 48), &riso_cfg, false, 1).unwrap();
+    assert!(!riso_svg.svg.contains('\u{0007}'));
+    assert!(!riso_svg.svg.contains('\u{0000}'));
+    assert!(riso_svg.svg.contains("BadInkName"));
+
+    // 3. Narrow strip with Riemersma completes rapidly via pruned Hilbert traversal
+    let strip = ImageFrame::new(4096, 1, vec![128u8; 4096 * 4]).unwrap();
+    let mut riem_cfg = PipelineConfig::default();
+    riem_cfg.algorithm.id = AlgorithmId::Riemersma;
+    riem_cfg.algorithm.scale = 1;
+    let t0 = std::time::Instant::now();
+    let out = render_frame(&strip, &riem_cfg, None).unwrap();
+    assert_eq!(out.frame.width, 4096);
+    assert_eq!(out.frame.height, 1);
+    assert!(
+        t0.elapsed().as_secs_f32() < 2.0,
+        "pruned Riemersma on 4096x1 strip took {:?}",
+        t0.elapsed()
+    );
+}
