@@ -12,7 +12,8 @@ const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 use chromoth_core::{
     algorithm_registry, apply_config_patch, ascii_charsets, build_effect_layer,
     decode_image_bytes, encode_png_bytes, engine_schema_json, export_frame_to_svg,
-    export_image_to_path, export_plotter_to_svg, export_riso_plates_to_svg_with_context,
+    export_image_to_path, export_plotter_to_svg_with_context,
+    export_riso_plates_to_svg_with_context,
     extract_palette, generate_sample_image, import_palette_bytes, load_project_file,
     render_ascii_text, save_project_bytes, validate_pipeline_config, write_bytes_atomic,
     ControlRequest, ControlResponse, ExportFormat, Palette, PaletteExtractionMethod,
@@ -814,7 +815,13 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                 }
                 "svg-plotter" | "svg_plotter" | "svg-strokes" | "svg_strokes" => {
                     let source = inputs.frame_for(fidx)?;
-                    let svg = export_plotter_to_svg(source, &config, fidx);
+                    let svg = export_plotter_to_svg_with_context(
+                        source,
+                        &config,
+                        &user_palettes,
+                        fidx,
+                        inputs.audio_envs.as_deref(),
+                    );
                     write_bytes_atomic(&out_pb, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
                     Ok(json!({
                         "path": out_pb,
@@ -826,7 +833,13 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                 "svg-black" | "svg_black" | "svg-color" | "svg_color" => {
                     if config.mode == RenderMode::Plotter {
                         let source = inputs.frame_for(fidx)?;
-                        let svg = export_plotter_to_svg(source, &config, fidx);
+                        let svg = export_plotter_to_svg_with_context(
+                            source,
+                            &config,
+                            &user_palettes,
+                            fidx,
+                            inputs.audio_envs.as_deref(),
+                        );
                         write_bytes_atomic(&out_pb, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
                         return Ok(json!({
                             "path": out_pb,

@@ -6,12 +6,12 @@ use serde::{Deserialize, Serialize};
 use crate::adjust::{apply_pre_adjust, compute_spatial_scale};
 use crate::generators::render_generator_frame;
 use crate::modulators::apply_modulators_to_config;
-use crate::palette::{luminance, luminance_u8};
+use crate::palette::{luminance, luminance_u8, PaletteSampler};
 use crate::palette_io::{format_hex_color, slugify_id};
-use crate::plotter::generate_plotter_drawing_scaled;
+use crate::plotter::generate_plotter_drawing_with_palette;
 use crate::risograph::{extract_riso_plate_masks_scaled, paper_stock_rgb};
 use crate::temporal::evaluate_config_at_frame;
-use crate::types::{AudioFrameEnvelope, DitherError, ImageFrame, PipelineConfig};
+use crate::types::{AudioFrameEnvelope, DitherError, ImageFrame, Palette, PipelineConfig, QuantizeMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -347,8 +347,29 @@ pub fn export_plotter_to_svg(
     config: &PipelineConfig,
     frame_index: u32,
 ) -> SvgExportResult {
+    export_plotter_to_svg_with_context(source, config, &[], frame_index, None)
+}
+
+/// Exports native Plotter stroke SVG with custom/user palettes resolved for `plotter.sync_palette`.
+pub fn export_plotter_to_svg_with_palettes(
+    source: &ImageFrame,
+    config: &PipelineConfig,
+    extra_palettes: &[Palette],
+    frame_index: u32,
+) -> SvgExportResult {
+    export_plotter_to_svg_with_context(source, config, extra_palettes, frame_index, None)
+}
+
+/// Exports native Plotter stroke SVG with custom/user palettes and optional audio envelope modulation.
+pub fn export_plotter_to_svg_with_context(
+    source: &ImageFrame,
+    config: &PipelineConfig,
+    extra_palettes: &[Palette],
+    frame_index: u32,
+    audio: Option<&[AudioFrameEnvelope]>,
+) -> SvgExportResult {
     let mut effective = evaluate_config_at_frame(config, frame_index);
-    apply_modulators_to_config(&mut effective, frame_index, None);
+    apply_modulators_to_config(&mut effective, frame_index, audio);
     let generated = if effective.generator.enabled {
         Some(render_generator_frame(
             source.width,
@@ -368,12 +389,22 @@ pub fn export_plotter_to_svg(
         working.width,
         working.height,
     );
-    let drawing = generate_plotter_drawing_scaled(
+    let (palette_ramp, quantize_mode): (Vec<[u8; 3]>, QuantizeMode) =
+        if effective.plotter.sync_palette {
+            PaletteSampler::from_config_with_palettes(&effective.color, extra_palettes)
+                .map(|s| (s.ramp_u8, s.mode))
+                .unwrap_or_else(|_| (Vec::new(), effective.color.mode))
+        } else {
+            (Vec::new(), effective.color.mode)
+        };
+    let drawing = generate_plotter_drawing_with_palette(
         &adjusted,
         working.width,
         working.height,
         &effective.plotter,
         spatial_scale,
+        &palette_ramp,
+        quantize_mode,
     );
 
     let mut svg = String::with_capacity(

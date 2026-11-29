@@ -45,7 +45,10 @@ pub use pipeline::{
     render_frame_with_palettes, validate_export_memory_budget, write_bytes_atomic,
     FEEDBACK_EXPORT_LOOKBACK_FRAMES, MAX_EXPORT_RGBA_BYTES,
 };
-pub use plotter::{generate_plotter_drawing, PlotterCircle, PlotterPolyline, VectorDrawing};
+pub use plotter::{
+    generate_plotter_drawing, generate_plotter_drawing_with_palette, resolve_plotter_colors,
+    PlotterCircle, PlotterPolyline, ResolvedPlotterColors, VectorDrawing,
+};
 pub use preset::{builtin_presets, export_preset_bytes, import_preset_bytes, Preset};
 pub use project::{
     load_project_bytes, load_project_file, save_project_bytes, LoadedProject,
@@ -60,7 +63,8 @@ pub use temporal::{
 };
 pub use types::*;
 pub use vector_export::{
-    export_frame_to_svg, export_plotter_to_svg, export_riso_plates_to_svg,
+    export_frame_to_svg, export_plotter_to_svg, export_plotter_to_svg_with_context,
+    export_plotter_to_svg_with_palettes, export_riso_plates_to_svg,
     export_riso_plates_to_svg_with_context, export_riso_plates_to_svg_with_palettes,
     SvgExportMode, SvgExportResult,
 };

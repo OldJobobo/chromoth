@@ -8,7 +8,7 @@ use chromoth_core::{
     algorithm_registry, apply_config_patch, ascii_charsets, blend_frames_rgba, build_effect_layer,
     builtin_palettes, builtin_presets, config_needs_sequential_frames, decode_image_bytes,
     default_control_socket_path, effective_loop_blend, engine_schema_json, export_frame_to_svg,
-    export_image_to_path, export_palette_bytes, export_plotter_to_svg,
+    export_image_to_path, export_palette_bytes, export_plotter_to_svg_with_palettes,
     export_riso_plates_to_svg_with_palettes, extract_palette, generate_sample_image,
     import_palette_bytes, import_preset_bytes, load_project_file, ping_pong_sequence,
     render_ascii_text, render_frame_at_time, render_frame_deterministic,
@@ -1383,7 +1383,7 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
             }
         }
         "svg-plotter" | "svg_plotter" | "svg-strokes" | "svg_strokes" => {
-            let svg = export_plotter_to_svg(&source, &cfg, args.frame);
+            let svg = export_plotter_to_svg_with_palettes(&source, &cfg, &extra_palettes, args.frame);
             write_bytes_atomic(&args.output, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
             if args.as_json {
                 println!(
@@ -1409,7 +1409,12 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
         }
         "svg" | "svg-black" | "svg_black" | "svg-color" | "svg_color" => {
             if cfg.mode == RenderMode::Plotter {
-                let svg = export_plotter_to_svg(&source, &cfg, args.frame);
+                let svg = export_plotter_to_svg_with_palettes(
+                    &source,
+                    &cfg,
+                    &extra_palettes,
+                    args.frame,
+                );
                 write_bytes_atomic(&args.output, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
                 if args.as_json {
                     println!(

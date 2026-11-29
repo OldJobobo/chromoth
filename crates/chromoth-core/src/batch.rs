@@ -10,8 +10,8 @@ use crate::pipeline::{
 };
 use crate::types::{ExportFormat, Palette, PipelineConfig, RenderMode};
 use crate::vector_export::{
-    export_frame_to_svg, export_plotter_to_svg, export_riso_plates_to_svg_with_palettes,
-    SvgExportMode,
+    export_frame_to_svg, export_plotter_to_svg_with_palettes,
+    export_riso_plates_to_svg_with_palettes, SvgExportMode,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,7 +146,8 @@ pub fn run_batch_processing(
                     })
             }
             BatchOutputFormat::SvgPlotter => {
-                let svg_res = export_plotter_to_svg(&source, config, 0);
+                let svg_res =
+                    export_plotter_to_svg_with_palettes(&source, config, extra_palettes, 0);
                 write_bytes_atomic(out_p, svg_res.svg.as_bytes()).map_err(|e| e.to_string())
             }
             BatchOutputFormat::SvgBlack | BatchOutputFormat::SvgColor => {

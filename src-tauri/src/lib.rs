@@ -15,7 +15,8 @@ use base64::Engine;
 use chromoth_core::{
     algorithm_registry, ascii_charsets, blend_frames_rgba, config_needs_sequential_frames,
     decode_image_bytes, effective_loop_blend, encode_png_bytes, export_frame_to_svg,
-    export_image_to_path, export_palette_bytes, export_palettes_zip_bytes, export_plotter_to_svg,
+    export_image_to_path, export_palette_bytes, export_palettes_zip_bytes,
+    export_plotter_to_svg_with_context,
     export_preset_bytes, export_riso_plates_to_svg_with_context, extract_palette,
     generate_sample_image, import_palette_bytes, import_preset_bytes,
     import_shape_mask_from_image, load_project_file, ping_pong_sequence, render_ascii_text,
@@ -621,12 +622,24 @@ async fn export_svg_file(
             }
             SvgExportMode::PlotterStrokes => {
                 let source = inputs.frame_for(fidx)?;
-                export_plotter_to_svg(source, &config, fidx)
+                export_plotter_to_svg_with_context(
+                    source,
+                    &config,
+                    &user_palettes,
+                    fidx,
+                    inputs.audio_envs.as_deref(),
+                )
             }
             other if config.mode == RenderMode::Plotter => {
                 let _ = other;
                 let source = inputs.frame_for(fidx)?;
-                export_plotter_to_svg(source, &config, fidx)
+                export_plotter_to_svg_with_context(
+                    source,
+                    &config,
+                    &user_palettes,
+                    fidx,
+                    inputs.audio_envs.as_deref(),
+                )
             }
             other => {
                 let out = render_session_frame_deterministic(

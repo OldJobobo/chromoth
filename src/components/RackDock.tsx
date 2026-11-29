@@ -52,6 +52,7 @@ import {
   filterPalettes,
   hexToRgb,
   resolveActiveColorRamp,
+  resolvePlotterColorsFromPalette,
   resolveRisoDrumsFromPalette,
   rgbToHex,
 } from "../lib/paletteUtils";
@@ -496,6 +497,44 @@ export function RackDock({
     });
   };
 
+  const plotterSynced = config.plotter?.syncPalette !== false;
+  const resolvedPlotter = useMemo(
+    () =>
+      config.plotter
+        ? resolvePlotterColorsFromPalette(config.plotter, activePaletteRamp)
+        : { bgColor: null, monoInk: [22, 22, 26] as [number, number, number], penColors: [] },
+    [config.plotter, activePaletteRamp]
+  );
+
+  const togglePlotterPaletteSync = () => {
+    onChangeConfig((p) => {
+      const currentlySynced = p.plotter.syncPalette !== false;
+      if (currentlySynced) {
+        // Snapshot resolved palette pen & paper into manual fields so unlinking never causes a color jump
+        const ramp = resolveActiveColorRamp(p.color, palettes);
+        const resolved = resolvePlotterColorsFromPalette(p.plotter, ramp);
+        return {
+          ...p,
+          plotter: {
+            ...p.plotter,
+            syncPalette: false,
+            paletteBg: false,
+            inkPaletteSlot: null,
+            inkColor: resolved.monoInk,
+            bgColor: resolved.bgColor,
+          },
+        };
+      }
+      return {
+        ...p,
+        plotter: {
+          ...p.plotter,
+          syncPalette: true,
+        },
+      };
+    });
+  };
+
   const palWheelStateRef = useRef({
     filteredPalettes,
     paletteId: config.color.paletteId,
@@ -545,6 +584,10 @@ export function RackDock({
         riso: {
           ...prev.riso,
           drums: prev.riso.drums.map((d) => ({ ...d, paletteSlot: null })),
+        },
+        plotter: {
+          ...prev.plotter,
+          inkPaletteSlot: null,
         },
       }));
     };
@@ -2504,22 +2547,34 @@ export function RackDock({
                     className={`rk-seg-btn ${config.plotter.invertTone ? "is-acid" : ""}`}
                     title="Invert tone: trace bright highlights on dark paper instead of dark shadows on light paper"
                     onClick={() =>
-                      onChangeConfig((p) => ({
-                        ...p,
-                        plotter: {
-                          ...p.plotter,
-                          invertTone: !p.plotter.invertTone,
-                          bgColor: !p.plotter.invertTone ? [0, 0, 0] : [246, 242, 232],
-                          inkColor: !p.plotter.invertTone ? [242, 206, 120] : [22, 22, 26],
-                        },
-                      }))
+                      onChangeConfig((p) => {
+                        const nextInvert = !p.plotter.invertTone;
+                        return {
+                          ...p,
+                          plotter: {
+                            ...p.plotter,
+                            invertTone: nextInvert,
+                            inkPaletteSlot: null,
+                            bgColor: p.plotter.paletteBg
+                              ? p.plotter.bgColor
+                              : nextInvert
+                              ? [0, 0, 0]
+                              : [246, 242, 232],
+                            inkColor: nextInvert ? [242, 206, 120] : [22, 22, 26],
+                          },
+                        };
+                      })
                     }
                   >
                     {config.plotter.invertTone ? "LIGHT ON DARK" : "DARK ON PAPER"}
                   </button>
                   <button
                     className={`rk-seg-btn ${config.plotter.useSourceColor ? "is-acid" : ""}`}
-                    title="Sample pen color per stroke from source image"
+                    title={
+                      plotterSynced
+                        ? "Toggle multi-pen Palette Bank colors vs single pen from Palette Bank"
+                        : "Sample raw source RGB per stroke vs single manual pen ink"
+                    }
                     onClick={() =>
                       onChangeConfig((p) => ({
                         ...p,
@@ -2530,7 +2585,11 @@ export function RackDock({
                       }))
                     }
                   >
-                    {config.plotter.useSourceColor ? "SRC COLOR" : "MONO PEN"}
+                    {config.plotter.useSourceColor
+                      ? plotterSynced
+                        ? "PAL PENS"
+                        : "SRC COLOR"
+                      : "MONO PEN"}
                   </button>
                 </div>
 
@@ -2538,18 +2597,32 @@ export function RackDock({
 
                 <div className="rk-seg-row">
                   {!config.plotter.useSourceColor && (
-                    <label className="rk-inline-color" title="Pen ink color">
+                    <label
+                      className="rk-inline-color"
+                      title={
+                        plotterSynced
+                          ? "Pick a custom hex ink (unlinks Palette Sync); or click a palette swatch below to stay synced"
+                          : "Manual pen ink color"
+                      }
+                    >
                       <span>INK</span>
                       <input
                         type="color"
                         className="rk-color-well"
-                        value={rgbToHex(config.plotter.inkColor)}
+                        value={rgbToHex(resolvedPlotter.monoInk)}
                         onChange={(e) => {
                           const rgb = hexToRgb(e.target.value);
                           if (rgb) {
                             onChangeConfig((p) => ({
                               ...p,
-                              plotter: { ...p.plotter, inkColor: rgb },
+                              plotter: {
+                                ...p.plotter,
+                                syncPalette: false,
+                                paletteBg: false,
+                                inkPaletteSlot: null,
+                                inkColor: rgb,
+                                bgColor: resolvedPlotter.bgColor,
+                              },
                             }));
                           }
                         }}
@@ -2558,6 +2631,25 @@ export function RackDock({
                   )}
                   <button
                     className={`rk-seg-btn ${
+                      plotterSynced && config.plotter.paletteBg ? "is-acid" : ""
+                    }`}
+                    title="Drive paper background live from the active Palette Bank's dark/light extreme"
+                    onClick={() =>
+                      onChangeConfig((p) => ({
+                        ...p,
+                        plotter: {
+                          ...p.plotter,
+                          syncPalette: true,
+                          paletteBg: true,
+                        },
+                      }))
+                    }
+                  >
+                    PAL
+                  </button>
+                  <button
+                    className={`rk-seg-btn ${
+                      !(plotterSynced && config.plotter.paletteBg) &&
                       config.plotter.bgColor &&
                       config.plotter.bgColor[0] === 0 &&
                       config.plotter.bgColor[1] === 0 &&
@@ -2568,7 +2660,7 @@ export function RackDock({
                     onClick={() =>
                       onChangeConfig((p) => ({
                         ...p,
-                        plotter: { ...p.plotter, bgColor: [0, 0, 0] },
+                        plotter: { ...p.plotter, paletteBg: false, bgColor: [0, 0, 0] },
                       }))
                     }
                   >
@@ -2576,25 +2668,31 @@ export function RackDock({
                   </button>
                   <button
                     className={`rk-seg-btn ${
-                      config.plotter.bgColor && config.plotter.bgColor[0] > 200
+                      !(plotterSynced && config.plotter.paletteBg) &&
+                      config.plotter.bgColor &&
+                      config.plotter.bgColor[0] > 200
                         ? "is-acid"
                         : ""
                     }`}
                     onClick={() =>
                       onChangeConfig((p) => ({
                         ...p,
-                        plotter: { ...p.plotter, bgColor: [246, 242, 232] },
+                        plotter: { ...p.plotter, paletteBg: false, bgColor: [246, 242, 232] },
                       }))
                     }
                   >
                     CREAM
                   </button>
                   <button
-                    className={`rk-seg-btn ${!config.plotter.bgColor ? "is-acid" : ""}`}
+                    className={`rk-seg-btn ${
+                      !(plotterSynced && config.plotter.paletteBg) && !config.plotter.bgColor
+                        ? "is-acid"
+                        : ""
+                    }`}
                     onClick={() =>
                       onChangeConfig((p) => ({
                         ...p,
-                        plotter: { ...p.plotter, bgColor: null },
+                        plotter: { ...p.plotter, paletteBg: false, bgColor: null },
                       }))
                     }
                   >
@@ -2602,6 +2700,56 @@ export function RackDock({
                   </button>
                 </div>
               </div>
+
+              {plotterSynced && !config.plotter.useSourceColor && activePaletteRamp.length > 0 && (
+                <div className="rk-seg-row" style={{ gap: 4, alignItems: "center", flexWrap: "wrap" }}>
+                  <button
+                    className={`rk-chip-btn ${
+                      config.plotter.inkPaletteSlot == null ? "is-on" : ""
+                    }`}
+                    title="Auto-select highest-contrast pen ink from the active Palette Bank"
+                    onClick={() =>
+                      onChangeConfig((p) => ({
+                        ...p,
+                        plotter: { ...p.plotter, inkPaletteSlot: null },
+                      }))
+                    }
+                  >
+                    AUTO
+                  </button>
+                  {activePaletteRamp.slice(0, 12).map((rgb, si) => {
+                    const isPinned = config.plotter.inkPaletteSlot === si;
+                    return (
+                      <button
+                        key={`plot_sw_${si}`}
+                        type="button"
+                        className={`rk-drum-dot ${isPinned ? "is-selected" : ""}`}
+                        style={{
+                          width: 14,
+                          height: 14,
+                          background: rgbToHex(rgb),
+                          border: isPinned
+                            ? "2px solid var(--acid)"
+                            : "1px solid rgba(255,255,255,0.22)",
+                          cursor: "pointer",
+                          padding: 0,
+                        }}
+                        title={`Pin Palette Swatch ${si + 1} (${rgbToHex(rgb).toUpperCase()}) as mono pen`}
+                        onClick={() =>
+                          onChangeConfig((p) => ({
+                            ...p,
+                            plotter: {
+                              ...p.plotter,
+                              syncPalette: true,
+                              inkPaletteSlot: si,
+                            },
+                          }))
+                        }
+                      />
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -2635,6 +2783,22 @@ export function RackDock({
                   }
                 >
                   {risoSynced ? "→ RISO" : "RISO OFF"}
+                </button>
+              )}
+              {config.mode === "plotter" && (
+                <button
+                  className={`rk-chip-btn ${plotterSynced ? "is-on" : ""}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    togglePlotterPaletteSync();
+                  }}
+                  title={
+                    plotterSynced
+                      ? "Palette Bank is live-driving Plotter pen colors (click to unlink for manual ink/source color)"
+                      : "Click to link Palette Bank colors to Plotter pens"
+                  }
+                >
+                  {plotterSynced ? "→ PLOT" : "PLOT OFF"}
                 </button>
               )}
               <span className="rk-mod-meta">{config.color.depth}C</span>
@@ -2686,6 +2850,10 @@ export function RackDock({
                             riso: {
                               ...p.riso,
                               drums: p.riso.drums.map((d) => ({ ...d, paletteSlot: null })),
+                            },
+                            plotter: {
+                              ...p.plotter,
+                              inkPaletteSlot: null,
                             },
                           }));
                           setOpenPopover(null);
@@ -2751,6 +2919,10 @@ export function RackDock({
                               riso: {
                                 ...p.riso,
                                 drums: p.riso.drums.map((d) => ({ ...d, paletteSlot: null })),
+                              },
+                              plotter: {
+                                ...p.plotter,
+                                inkPaletteSlot: null,
                               },
                             }));
                             setOpenPopover(null);
@@ -2829,6 +3001,10 @@ export function RackDock({
                     riso: {
                       ...p.riso,
                       drums: p.riso.drums.map((d) => ({ ...d, paletteSlot: null })),
+                    },
+                    plotter: {
+                      ...p.plotter,
+                      inkPaletteSlot: null,
                     },
                   }))
                 }

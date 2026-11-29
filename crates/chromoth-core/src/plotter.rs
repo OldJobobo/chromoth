@@ -1,7 +1,7 @@
 use rayon::prelude::*;
 
-use crate::palette::luminance;
-use crate::types::{PipelineConfig, PlotterAlgorithm, PlotterConfig};
+use crate::palette::{luminance, srgb_to_oklab, PaletteSampler};
+use crate::types::{PipelineConfig, PlotterAlgorithm, PlotterConfig, QuantizeMode};
 
 #[derive(Debug, Clone)]
 pub struct PlotterPolyline {
@@ -234,31 +234,224 @@ fn sample_bilinear_tone_and_rgb(
     (tone, u8_rgb)
 }
 
+/// Resolved effective colors for a Plotter render after applying active Palette Bank sync.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedPlotterColors {
+    pub bg_color: Option<[u8; 3]>,
+    pub mono_ink: [u8; 3],
+    pub pen_colors: Vec<[u8; 3]>,
+    pub pen_oklab: Vec<[f32; 3]>,
+}
+
 #[inline]
-fn pick_stroke_color(cfg: &PlotterConfig, sampled: [u8; 3]) -> [u8; 3] {
-    if cfg.use_source_color {
-        // Quantize to 24-level steps so SVG groups stay compact while looking full-color
-        [
-            ((sampled[0] as u16 + 8) / 16 * 16).min(255) as u8,
-            ((sampled[1] as u16 + 8) / 16 * 16).min(255) as u8,
-            ((sampled[2] as u16 + 8) / 16 * 16).min(255) as u8,
-        ]
+fn rgb_dist2_i32(a: [u8; 3], b: [u8; 3]) -> i32 {
+    let dr = a[0] as i32 - b[0] as i32;
+    let dg = a[1] as i32 - b[1] as i32;
+    let db = a[2] as i32 - b[2] as i32;
+    dr * dr + dg * dg + db * db
+}
+
+#[inline]
+fn rgb_luma_i32(c: [u8; 3]) -> i32 {
+    2126 * c[0] as i32 + 7152 * c[1] as i32 + 722 * c[2] as i32
+}
+
+/// Resolves effective Plotter paper and pen colors from `cfg` and the active Palette Bank ramp.
+/// When `cfg.sync_palette` is enabled and `palette_colors` is non-empty:
+/// - If `cfg.palette_bg` is enabled, paper background uses the palette's darkest swatch on
+///   `invert_tone` (light-on-dark) or lightest swatch on `!invert_tone` (dark-on-paper).
+/// - Candidate multi-pen inks exclude swatches too close to the active paper stock so strokes stay
+///   legible (matching Risograph's contrast threshold).
+/// - Mono pen uses explicit `cfg.ink_palette_slot` when in range, otherwise the highest-contrast
+///   pen against the active background.
+pub fn resolve_plotter_colors(
+    cfg: &PlotterConfig,
+    palette_colors: &[[u8; 3]],
+) -> ResolvedPlotterColors {
+    if !cfg.sync_palette || palette_colors.is_empty() {
+        return ResolvedPlotterColors {
+            bg_color: cfg.bg_color,
+            mono_ink: cfg.ink_color,
+            pen_colors: Vec::new(),
+            pen_oklab: Vec::new(),
+        };
+    }
+
+    const PAPER_CONTRAST_THRESHOLD2: i32 = 1275;
+
+    let bg_color = if cfg.palette_bg {
+        let mut chosen = palette_colors[0];
+        let mut best_luma = rgb_luma_i32(chosen);
+        for &c in &palette_colors[1..] {
+            let l = rgb_luma_i32(c);
+            let better = if cfg.invert_tone {
+                l < best_luma
+            } else {
+                l > best_luma
+            };
+            if better {
+                best_luma = l;
+                chosen = c;
+            }
+        }
+        Some(chosen)
     } else {
-        cfg.ink_color
+        cfg.bg_color
+    };
+
+    let mut unique_colors: Vec<[u8; 3]> = Vec::with_capacity(palette_colors.len());
+    for &c in palette_colors {
+        if !unique_colors.contains(&c) {
+            unique_colors.push(c);
+        }
+    }
+
+    let pen_colors: Vec<[u8; 3]> = if let Some(bg) = bg_color {
+        let contrasting: Vec<[u8; 3]> = unique_colors
+            .iter()
+            .copied()
+            .filter(|&c| rgb_dist2_i32(c, bg) >= PAPER_CONTRAST_THRESHOLD2)
+            .collect();
+        if !contrasting.is_empty() {
+            contrasting
+        } else {
+            let mut best = unique_colors[0];
+            let mut best_d2 = rgb_dist2_i32(best, bg);
+            for &c in &unique_colors[1..] {
+                let d2 = rgb_dist2_i32(c, bg);
+                if d2 > best_d2 {
+                    best_d2 = d2;
+                    best = c;
+                }
+            }
+            vec![best]
+        }
+    } else {
+        unique_colors
+    };
+
+    let mono_ink = if let Some(slot) = cfg.ink_palette_slot.filter(|&s| s < palette_colors.len()) {
+        palette_colors[slot]
+    } else {
+        let ref_bg = bg_color.unwrap_or(if cfg.invert_tone {
+            [0, 0, 0]
+        } else {
+            [255, 255, 255]
+        });
+        let mut best = pen_colors[0];
+        let mut best_d2 = rgb_dist2_i32(best, ref_bg);
+        for &c in &pen_colors[1..] {
+            let d2 = rgb_dist2_i32(c, ref_bg);
+            if d2 > best_d2 {
+                best_d2 = d2;
+                best = c;
+            }
+        }
+        best
+    };
+
+    let pen_oklab: Vec<[f32; 3]> = pen_colors
+        .iter()
+        .map(|c| srgb_to_oklab(c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0))
+        .collect();
+
+    ResolvedPlotterColors {
+        bg_color,
+        mono_ink,
+        pen_colors,
+        pen_oklab,
     }
 }
 
-/// Builds the complete `VectorDrawing` for the active `PlotterConfig`.
+#[inline]
+fn pick_stroke_color(
+    cfg: &PlotterConfig,
+    resolved: &ResolvedPlotterColors,
+    quantize_mode: QuantizeMode,
+    sampled: [u8; 3],
+) -> [u8; 3] {
+    if !cfg.use_source_color {
+        return resolved.mono_ink;
+    }
+    if cfg.sync_palette && !resolved.pen_colors.is_empty() {
+        if resolved.pen_colors.len() == 1 {
+            return resolved.pen_colors[0];
+        }
+        return match quantize_mode {
+            QuantizeMode::LuminanceRamp => {
+                let lum = luminance(
+                    sampled[0] as f32 / 255.0,
+                    sampled[1] as f32 / 255.0,
+                    sampled[2] as f32 / 255.0,
+                );
+                let max_idx = (resolved.pen_colors.len() - 1) as f32;
+                let idx = (lum * max_idx).round().clamp(0.0, max_idx) as usize;
+                resolved.pen_colors[idx]
+            }
+            QuantizeMode::NearestOklab => {
+                let target = srgb_to_oklab(
+                    sampled[0] as f32 / 255.0,
+                    sampled[1] as f32 / 255.0,
+                    sampled[2] as f32 / 255.0,
+                );
+                let mut best_idx = 0usize;
+                let mut best_dist = f32::MAX;
+                for (i, lab) in resolved.pen_oklab.iter().enumerate() {
+                    let dl = target[0] - lab[0];
+                    let da = target[1] - lab[1];
+                    let db = target[2] - lab[2];
+                    let d = dl * dl + da * da + db * db;
+                    if d < best_dist {
+                        best_dist = d;
+                        best_idx = i;
+                    }
+                }
+                resolved.pen_colors[best_idx]
+            }
+            QuantizeMode::NearestRgb => {
+                let mut best_idx = 0usize;
+                let mut best_dist = i64::MAX;
+                for (i, c) in resolved.pen_colors.iter().enumerate() {
+                    let dr = sampled[0] as i64 - c[0] as i64;
+                    let dg = sampled[1] as i64 - c[1] as i64;
+                    let db = sampled[2] as i64 - c[2] as i64;
+                    let d = 2 * dr * dr + 4 * dg * dg + 3 * db * db;
+                    if d < best_dist {
+                        best_dist = d;
+                        best_idx = i;
+                    }
+                }
+                resolved.pen_colors[best_idx]
+            }
+        };
+    }
+    // Unlinked raw source color: quantize to 16-level steps so SVG groups stay compact
+    [
+        ((sampled[0] as u16 + 8) / 16 * 16).min(255) as u8,
+        ((sampled[1] as u16 + 8) / 16 * 16).min(255) as u8,
+        ((sampled[2] as u16 + 8) / 16 * 16).min(255) as u8,
+    ]
+}
+
+/// Builds the complete `VectorDrawing` for the active `PlotterConfig` (without external palette ramp).
 pub fn generate_plotter_drawing(
     adjusted: &[[f32; 4]],
     width: u32,
     height: u32,
     cfg: &PlotterConfig,
 ) -> VectorDrawing {
-    generate_plotter_drawing_scaled(adjusted, width, height, cfg, 1.0)
+    generate_plotter_drawing_with_palette(
+        adjusted,
+        width,
+        height,
+        cfg,
+        1.0,
+        &[],
+        QuantizeMode::NearestOklab,
+    )
 }
 
-/// Resolution-independent plotter generator scaled by `spatial_scale`.
+/// Resolution-independent plotter generator scaled by `spatial_scale` (without external palette ramp).
 pub fn generate_plotter_drawing_scaled(
     adjusted: &[[f32; 4]],
     width: u32,
@@ -266,14 +459,44 @@ pub fn generate_plotter_drawing_scaled(
     cfg: &PlotterConfig,
     spatial_scale: f32,
 ) -> VectorDrawing {
+    generate_plotter_drawing_with_palette(
+        adjusted,
+        width,
+        height,
+        cfg,
+        spatial_scale,
+        &[],
+        QuantizeMode::NearestOklab,
+    )
+}
+
+/// Resolution-independent plotter generator connected to the active Palette Bank ramp & quantize mode.
+pub fn generate_plotter_drawing_with_palette(
+    adjusted: &[[f32; 4]],
+    width: u32,
+    height: u32,
+    cfg: &PlotterConfig,
+    spatial_scale: f32,
+    palette_colors: &[[u8; 3]],
+    quantize_mode: QuantizeMode,
+) -> VectorDrawing {
     let w = width as usize;
     let h = height as usize;
     let s = spatial_scale.max(0.05);
+    let resolved = resolve_plotter_colors(cfg, palette_colors);
     let mut drawing = match cfg.algorithm {
-        PlotterAlgorithm::LineRaster => generate_line_raster(adjusted, w, h, cfg, s),
-        PlotterAlgorithm::FlowField => generate_flow_field(adjusted, w, h, cfg, s),
-        PlotterAlgorithm::VoronoiStipple => generate_voronoi_stipple(adjusted, w, h, cfg, s),
-        PlotterAlgorithm::SquiggleSpiral => generate_squiggle_spiral(adjusted, w, h, cfg, s),
+        PlotterAlgorithm::LineRaster => {
+            generate_line_raster(adjusted, w, h, cfg, &resolved, quantize_mode, s)
+        }
+        PlotterAlgorithm::FlowField => {
+            generate_flow_field(adjusted, w, h, cfg, &resolved, quantize_mode, s)
+        }
+        PlotterAlgorithm::VoronoiStipple => {
+            generate_voronoi_stipple(adjusted, w, h, cfg, &resolved, quantize_mode, s)
+        }
+        PlotterAlgorithm::SquiggleSpiral => {
+            generate_squiggle_spiral(adjusted, w, h, cfg, &resolved, quantize_mode, s)
+        }
     };
 
     if matches!(
@@ -292,6 +515,8 @@ fn generate_line_raster(
     w: usize,
     h: usize,
     cfg: &PlotterConfig,
+    resolved: &ResolvedPlotterColors,
+    quantize_mode: QuantizeMode,
     s: f32,
 ) -> VectorDrawing {
     let spacing = (cfg.spacing.clamp(3.0, 32.0) * s).max(1.5);
@@ -323,7 +548,7 @@ fn generate_line_raster(
             let mut local_lines = Vec::new();
             let mut cur_pts: Vec<[f32; 2]> = Vec::new();
             let mut cur_w = min_w;
-            let mut cur_col = cfg.ink_color;
+            let mut cur_col = resolved.mono_ink;
             let mut u = -half_d;
 
             while u <= half_d {
@@ -336,7 +561,7 @@ fn generate_line_raster(
                     if tone >= thresh {
                         let norm = ((tone - thresh) / (1.0 - thresh).max(0.01)).clamp(0.0, 1.0);
                         let sw = ((min_w + (max_w - min_w) * norm) / width_step).round() * width_step;
-                        let col = pick_stroke_color(cfg, rgb);
+                        let col = pick_stroke_color(cfg, resolved, quantize_mode, rgb);
                         let disp = if wave_amp > 0.05 {
                             (u * wave_freq + li as f32 * 0.7).sin() * wave_amp * norm
                         } else {
@@ -404,7 +629,7 @@ fn generate_line_raster(
     VectorDrawing {
         width: w as u32,
         height: h as u32,
-        bg_color: cfg.bg_color,
+        bg_color: resolved.bg_color,
         polylines,
         circles: Vec::new(),
     }
@@ -416,6 +641,8 @@ fn generate_flow_field(
     w: usize,
     h: usize,
     cfg: &PlotterConfig,
+    resolved: &ResolvedPlotterColors,
+    quantize_mode: QuantizeMode,
     s: f32,
 ) -> VectorDrawing {
     let spacing = (cfg.spacing.clamp(3.0, 32.0) * s).max(1.5);
@@ -635,7 +862,7 @@ fn generate_flow_field(
             polylines.push(PlotterPolyline {
                 points: back,
                 stroke_width: sw,
-                color: pick_stroke_color(cfg, rgb),
+                color: pick_stroke_color(cfg, resolved, quantize_mode, rgb),
             });
         }
     }
@@ -643,7 +870,7 @@ fn generate_flow_field(
     VectorDrawing {
         width: w as u32,
         height: h as u32,
-        bg_color: cfg.bg_color,
+        bg_color: resolved.bg_color,
         polylines,
         circles: Vec::new(),
     }
@@ -655,6 +882,8 @@ fn generate_voronoi_stipple(
     w: usize,
     h: usize,
     cfg: &PlotterConfig,
+    resolved: &ResolvedPlotterColors,
+    quantize_mode: QuantizeMode,
     s: f32,
 ) -> VectorDrawing {
     let spacing = (cfg.spacing.clamp(3.0, 32.0) * s).max(1.5);
@@ -689,7 +918,7 @@ fn generate_voronoi_stipple(
         return VectorDrawing {
             width: w as u32,
             height: h as u32,
-            bg_color: cfg.bg_color,
+            bg_color: resolved.bg_color,
             polylines: Vec::new(),
             circles: Vec::new(),
         };
@@ -826,14 +1055,14 @@ fn generate_voronoi_stipple(
             cx: px,
             cy: py,
             radius,
-            color: pick_stroke_color(cfg, rgb),
+            color: pick_stroke_color(cfg, resolved, quantize_mode, rgb),
         });
     }
 
     VectorDrawing {
         width: w as u32,
         height: h as u32,
-        bg_color: cfg.bg_color,
+        bg_color: resolved.bg_color,
         polylines: Vec::new(),
         circles,
     }
@@ -845,6 +1074,8 @@ fn generate_squiggle_spiral(
     w: usize,
     h: usize,
     cfg: &PlotterConfig,
+    resolved: &ResolvedPlotterColors,
+    quantize_mode: QuantizeMode,
     s: f32,
 ) -> VectorDrawing {
     let spacing = (cfg.spacing.clamp(3.0, 32.0) * s).max(1.5);
@@ -866,7 +1097,7 @@ fn generate_squiggle_spiral(
     let mut arc = 0.0f32;
     let mut polylines = Vec::new();
     let mut cur_pts: Vec<[f32; 2]> = Vec::new();
-    let mut cur_col = cfg.ink_color;
+    let mut cur_col = resolved.mono_ink;
 
     while b * theta <= max_r {
         let r = b * theta;
@@ -880,7 +1111,7 @@ fn generate_squiggle_spiral(
                 let osc = (arc * squig_freq).sin() * max_amp * norm;
                 let rx = cx + (r + osc) * theta.cos();
                 let ry = cy + (r + osc) * theta.sin();
-                let col = pick_stroke_color(cfg, rgb);
+                let col = pick_stroke_color(cfg, resolved, quantize_mode, rgb);
 
                 if !cur_pts.is_empty() && cfg.use_source_color && col != cur_col {
                     cur_pts.push([rx, ry]);
@@ -934,7 +1165,7 @@ fn generate_squiggle_spiral(
     VectorDrawing {
         width: w as u32,
         height: h as u32,
-        bg_color: cfg.bg_color,
+        bg_color: resolved.bg_color,
         polylines,
         circles: Vec::new(),
     }
@@ -1050,9 +1281,10 @@ pub fn render_plotter_frame(
     width: u32,
     height: u32,
     cfg: &PipelineConfig,
+    sampler: &PaletteSampler,
     frame_index: u32,
 ) -> (Vec<u8>, u32, u32) {
-    render_plotter_frame_scaled(adjusted, width, height, cfg, frame_index, 1.0)
+    render_plotter_frame_scaled(adjusted, width, height, cfg, sampler, frame_index, 1.0)
 }
 
 /// Resolution-independent top-level entry point for `RenderMode::Plotter`.
@@ -1061,11 +1293,19 @@ pub fn render_plotter_frame_scaled(
     width: u32,
     height: u32,
     cfg: &PipelineConfig,
+    sampler: &PaletteSampler,
     _frame_index: u32,
     spatial_scale: f32,
 ) -> (Vec<u8>, u32, u32) {
-    let drawing =
-        generate_plotter_drawing_scaled(adjusted, width, height, &cfg.plotter, spatial_scale);
+    let drawing = generate_plotter_drawing_with_palette(
+        adjusted,
+        width,
+        height,
+        &cfg.plotter,
+        spatial_scale,
+        &sampler.ramp_u8,
+        sampler.mode,
+    );
     let stroke_count = (drawing.polylines.len() + drawing.circles.len()) as u32;
     let rgba = rasterize_vector_drawing(&drawing);
     (rgba, stroke_count.max(1), 1)

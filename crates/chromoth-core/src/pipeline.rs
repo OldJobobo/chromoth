@@ -209,6 +209,7 @@ pub fn render_frame_with_context(
             working.width,
             working.height,
             &effective,
+            &sampler,
             frame_index,
             spatial_scale,
         ),

@@ -680,6 +680,12 @@ export interface PlotterConfig {
   threshold: number;
   invertTone: boolean;
   useSourceColor: boolean;
+  /** When true (default), Plotter pens (and optional palette paper) follow the active Palette Bank live. */
+  syncPalette?: boolean;
+  /** When true alongside syncPalette, derives paper background from the active Palette Bank's dark/light extreme. */
+  paletteBg?: boolean;
+  /** Optional explicit swatch index into the active Palette Bank for mono-pen mode when syncPalette is enabled. */
+  inkPaletteSlot?: number | null;
   inkColor: RgbTriple;
   bgColor: RgbTriple | null;
   drawProgress: number;

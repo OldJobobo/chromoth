@@ -1453,12 +1453,22 @@ pub struct PlotterConfig {
     /// false = darkness drives ink (classic paper); true = brightness drives ink (neon/gold on black).
     #[serde(default)]
     pub invert_tone: bool,
-    /// Sample color per stroke/dot from source image instead of monochrome ink color.
+    /// Multi-pen mode: sample pen color per stroke/dot (snapped to the active Palette Bank when
+    /// `sync_palette` is true, or quantized from raw source RGB when unlinked).
     #[serde(default)]
     pub use_source_color: bool,
-    /// Primary pen ink RGB color.
+    /// When true (default), Plotter pen colors (and optional palette paper) follow the active Palette Bank live.
+    #[serde(default = "default_true")]
+    pub sync_palette: bool,
+    /// When true alongside `sync_palette`, derives paper background from the active Palette Bank's dark/light extreme.
+    #[serde(default)]
+    pub palette_bg: bool,
+    /// Optional explicit swatch index into the active Palette Bank for mono-pen mode when `sync_palette` is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ink_palette_slot: Option<usize>,
+    /// Primary pen ink RGB color (used when `sync_palette` is false or palette ramp is unavailable).
     pub ink_color: [u8; 3],
-    /// Paper / canvas background RGB (None = transparent).
+    /// Paper / canvas background RGB (None = transparent; overridden by palette paper when `sync_palette && palette_bg`).
     pub bg_color: Option<[u8; 3]>,
     /// Progressive pen-plotter draw-on reveal (0.0..=1.0; animatable).
     #[serde(default = "default_draw_progress")]
@@ -1478,6 +1488,9 @@ impl Default for PlotterConfig {
             threshold: 0.08,
             invert_tone: false,
             use_source_color: false,
+            sync_palette: true,
+            palette_bg: false,
+            ink_palette_slot: None,
             ink_color: [22, 22, 26],
             bg_color: Some([246, 242, 232]),
             draw_progress: 1.0,

@@ -1,8 +1,9 @@
 use chromoth_core::{
-    builtin_presets, engine_schema_json, export_plotter_to_svg, generate_plotter_drawing,
-    generate_sample_image, render_frame, render_frame_at_time, AnimatableParam, Easing, ImageFrame,
-    Keyframe, KeyframeTrack, PipelineConfig, PlotterAlgorithm, PlotterConfig, RenderMode,
-    ShapeDistribution,
+    builtin_presets, engine_schema_json, export_plotter_to_svg,
+    export_plotter_to_svg_with_palettes, generate_plotter_drawing, generate_sample_image,
+    render_frame, render_frame_at_time, render_frame_with_palettes, resolve_plotter_colors,
+    AnimatableParam, Easing, ImageFrame, Keyframe, KeyframeTrack, Palette, PipelineConfig,
+    PlotterAlgorithm, PlotterConfig, QuantizeMode, RenderMode, ShapeDistribution,
 };
 
 #[test]
@@ -71,6 +72,9 @@ fn plotter_engine_runs_all_four_algorithms_and_exports_stroke_svg() {
             threshold: 0.08,
             invert_tone: false,
             use_source_color: false,
+            sync_palette: true,
+            palette_bg: false,
+            ink_palette_slot: None,
             ink_color: [20, 20, 24],
             bg_color: Some([245, 242, 232]),
             draw_progress: 1.0,
@@ -197,4 +201,75 @@ fn phase3_presets_and_schema_are_valid() {
         assert_eq!(out.frame.width, 128);
         assert_eq!(out.frame.height, 96);
     }
+}
+
+#[test]
+fn plotter_palette_bank_sync_drives_pens_paper_svg_and_overrides() {
+    let sample = generate_sample_image(128, 96);
+    let custom_pal = Palette {
+        id: "user_plotter_neon".into(),
+        name: "User Plotter Neon".into(),
+        category: "Custom".into(),
+        colors: vec![
+            [12, 16, 28],
+            [255, 64, 160],
+            [40, 220, 255],
+            [248, 240, 210],
+        ],
+        builtin: false,
+    };
+    let extras = vec![custom_pal.clone()];
+
+    // 1. Multi-pen + palette paper resolves palette extremes and contrasting pens
+    let mut cfg = PipelineConfig::default();
+    cfg.mode = RenderMode::Plotter;
+    cfg.color.palette_id = custom_pal.id.clone();
+    cfg.color.depth = 4;
+    cfg.color.mode = QuantizeMode::NearestOklab;
+    cfg.plotter.algorithm = PlotterAlgorithm::LineRaster;
+    cfg.plotter.spacing = 6.0;
+    cfg.plotter.sync_palette = true;
+    cfg.plotter.use_source_color = true;
+    cfg.plotter.palette_bg = true;
+    cfg.plotter.invert_tone = true;
+
+    let resolved = resolve_plotter_colors(&cfg.plotter, &custom_pal.colors);
+    assert_eq!(resolved.bg_color, Some([12, 16, 28]));
+    assert!(!resolved.pen_colors.contains(&[12, 16, 28]));
+    assert!(resolved.pen_colors.contains(&[255, 64, 160]));
+    assert!(resolved.pen_colors.contains(&[40, 220, 255]));
+    assert_eq!(resolved.mono_ink, [248, 240, 210]);
+
+    let render_neon = render_frame_with_palettes(&sample, &cfg, &extras, None).unwrap();
+    let svg_neon = export_plotter_to_svg_with_palettes(&sample, &cfg, &extras, 0);
+    assert!(svg_neon.svg.contains(r##"fill="#0c101c""##));
+    assert!(
+        svg_neon.svg.contains("#ff40a0")
+            || svg_neon.svg.contains("#28dcff")
+            || svg_neon.svg.contains("#f8f0d2"),
+        "Synced multi-pen SVG should contain active Palette Bank pen hex colors"
+    );
+
+    // 2. Switching active palette immediately changes Plotter render and SVG colors
+    let mut cfg_other = cfg.clone();
+    cfg_other.color.palette_id = "gameboy".into();
+    let render_gb = render_frame_with_palettes(&sample, &cfg_other, &extras, None).unwrap();
+    assert_ne!(render_neon.frame.rgba, render_gb.frame.rgba);
+
+    // 3. Mono-pen explicit swatch pin uses exact pinned swatch from Palette Bank
+    let mut cfg_pin = cfg.clone();
+    cfg_pin.plotter.use_source_color = false;
+    cfg_pin.plotter.ink_palette_slot = Some(1); // #ff40a0
+    let svg_pin = export_plotter_to_svg_with_palettes(&sample, &cfg_pin, &extras, 0);
+    assert_eq!(svg_pin.layer_count, 1);
+    assert!(svg_pin.svg.contains(r##"stroke="#ff40a0""##));
+
+    // 4. Unlinking sync_palette honors custom ink_color & explicit bg_color overrides
+    let mut cfg_unlinked = cfg_pin.clone();
+    cfg_unlinked.plotter.sync_palette = false;
+    cfg_unlinked.plotter.ink_color = [18, 180, 90];
+    cfg_unlinked.plotter.bg_color = Some([246, 242, 232]);
+    let svg_unlinked = export_plotter_to_svg_with_palettes(&sample, &cfg_unlinked, &extras, 0);
+    assert!(svg_unlinked.svg.contains(r##"fill="#f6f2e8""##));
+    assert!(svg_unlinked.svg.contains(r##"stroke="#12b45a""##));
 }

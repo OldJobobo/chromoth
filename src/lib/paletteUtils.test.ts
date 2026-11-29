@@ -5,6 +5,7 @@ import {
   filterPalettes,
   hexToRgb,
   moveSwatch,
+  resolvePlotterColorsFromPalette,
   resolveRisoDrumsFromPalette,
   rgbToHex,
   sortSwatchesByLuminance,
@@ -277,5 +278,80 @@ describe("paletteUtils", () => {
       false
     );
     expect(unlinked[0].color).toEqual([255, 72, 176]);
+  });
+
+  it("resolves Plotter paper, contrasting pens, mono pin, and unlink overrides identically to Rust", () => {
+    const ramp: [number, number, number][] = [
+      [12, 16, 28],
+      [255, 64, 160],
+      [40, 220, 255],
+      [248, 240, 210],
+    ];
+
+    // Palette paper + light-on-dark chooses darkest swatch as bg and excludes it from pens
+    const darkPal = resolvePlotterColorsFromPalette(
+      {
+        invertTone: true,
+        syncPalette: true,
+        paletteBg: true,
+        inkPaletteSlot: null,
+        inkColor: [1, 2, 3],
+        bgColor: [246, 242, 232],
+      },
+      ramp
+    );
+    expect(darkPal.bgColor).toEqual([12, 16, 28]);
+    expect(darkPal.penColors).toEqual([
+      [255, 64, 160],
+      [40, 220, 255],
+      [248, 240, 210],
+    ]);
+    expect(darkPal.monoInk).toEqual([248, 240, 210]);
+
+    // Palette paper + dark-on-paper chooses lightest swatch as bg and highest-contrast dark ink
+    const lightPal = resolvePlotterColorsFromPalette(
+      {
+        invertTone: false,
+        syncPalette: true,
+        paletteBg: true,
+        inkPaletteSlot: null,
+        inkColor: [1, 2, 3],
+        bgColor: [0, 0, 0],
+      },
+      ramp
+    );
+    expect(lightPal.bgColor).toEqual([248, 240, 210]);
+    expect(lightPal.monoInk).toEqual([12, 16, 28]);
+
+    // Explicit mono swatch pin honors exact slot
+    const pinned = resolvePlotterColorsFromPalette(
+      {
+        invertTone: true,
+        syncPalette: true,
+        paletteBg: false,
+        inkPaletteSlot: 1,
+        inkColor: [1, 2, 3],
+        bgColor: [0, 0, 0],
+      },
+      ramp
+    );
+    expect(pinned.bgColor).toEqual([0, 0, 0]);
+    expect(pinned.monoInk).toEqual([255, 64, 160]);
+
+    // Unlinked honors manual inkColor and bgColor overrides
+    const unlinked = resolvePlotterColorsFromPalette(
+      {
+        invertTone: false,
+        syncPalette: false,
+        paletteBg: true,
+        inkPaletteSlot: 1,
+        inkColor: [18, 180, 90],
+        bgColor: [246, 242, 232],
+      },
+      ramp
+    );
+    expect(unlinked.bgColor).toEqual([246, 242, 232]);
+    expect(unlinked.monoInk).toEqual([18, 180, 90]);
+    expect(unlinked.penColors).toEqual([]);
   });
 });

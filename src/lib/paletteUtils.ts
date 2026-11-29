@@ -341,3 +341,113 @@ export function resolveRisoDrumsFromPalette(
     };
   });
 }
+
+export interface ResolvedPlotterColors {
+  bgColor: RgbTriple | null;
+  monoInk: RgbTriple;
+  penColors: RgbTriple[];
+}
+
+/**
+ * Exact client-side mirror of Rust `chromoth_core::plotter::resolve_plotter_colors`
+ * so the Plotter UI shows the live resolved paper & pen inks matching renders and SVG exports.
+ */
+export function resolvePlotterColorsFromPalette(
+  plotter: {
+    invertTone: boolean;
+    syncPalette?: boolean;
+    paletteBg?: boolean;
+    inkPaletteSlot?: number | null;
+    inkColor: RgbTriple;
+    bgColor: RgbTriple | null;
+  },
+  ramp: RgbTriple[]
+): ResolvedPlotterColors {
+  const synced = plotter.syncPalette !== false;
+  if (!synced || ramp.length === 0) {
+    return {
+      bgColor: plotter.bgColor,
+      monoInk: plotter.inkColor,
+      penColors: [],
+    };
+  }
+
+  const PAPER_CONTRAST_THRESHOLD2 = 1275;
+  const dist2 = (a: RgbTriple, b: RgbTriple): number => {
+    const dr = a[0] - b[0];
+    const dg = a[1] - b[1];
+    const db = a[2] - b[2];
+    return dr * dr + dg * dg + db * db;
+  };
+  const lumaI32 = (c: RgbTriple): number => 2126 * c[0] + 7152 * c[1] + 722 * c[2];
+  const sameRgb = (a: RgbTriple, b: RgbTriple): boolean =>
+    a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+
+  let bgColor: RgbTriple | null = plotter.bgColor;
+  if (plotter.paletteBg) {
+    let chosen = ramp[0];
+    let bestLuma = lumaI32(chosen);
+    for (let i = 1; i < ramp.length; i++) {
+      const l = lumaI32(ramp[i]);
+      const better = plotter.invertTone ? l < bestLuma : l > bestLuma;
+      if (better) {
+        bestLuma = l;
+        chosen = ramp[i];
+      }
+    }
+    bgColor = chosen;
+  }
+
+  const uniqueColors: RgbTriple[] = [];
+  for (const c of ramp) {
+    if (!uniqueColors.some((k) => sameRgb(k, c))) {
+      uniqueColors.push(c);
+    }
+  }
+
+  let penColors: RgbTriple[];
+  if (bgColor) {
+    const bg = bgColor;
+    const contrasting = uniqueColors.filter((c) => dist2(c, bg) >= PAPER_CONTRAST_THRESHOLD2);
+    if (contrasting.length > 0) {
+      penColors = contrasting;
+    } else {
+      let best = uniqueColors[0];
+      let bestD2 = dist2(best, bg);
+      for (let i = 1; i < uniqueColors.length; i++) {
+        const d2 = dist2(uniqueColors[i], bg);
+        if (d2 > bestD2) {
+          bestD2 = d2;
+          best = uniqueColors[i];
+        }
+      }
+      penColors = [best];
+    }
+  } else {
+    penColors = uniqueColors;
+  }
+
+  const slot = plotter.inkPaletteSlot;
+  let monoInk: RgbTriple;
+  if (typeof slot === "number" && slot >= 0 && slot < ramp.length) {
+    monoInk = ramp[slot];
+  } else {
+    const refBg: RgbTriple = bgColor ?? (plotter.invertTone ? [0, 0, 0] : [255, 255, 255]);
+    let best = penColors[0];
+    let bestD2 = dist2(best, refBg);
+    for (let i = 1; i < penColors.length; i++) {
+      const d2 = dist2(penColors[i], refBg);
+      if (d2 > bestD2) {
+        bestD2 = d2;
+        best = penColors[i];
+      }
+    }
+    monoInk = best;
+  }
+
+  return {
+    bgColor,
+    monoInk,
+    penColors,
+  };
+}
