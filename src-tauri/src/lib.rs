@@ -14,7 +14,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use chromoth_core::{
     algorithm_registry, ascii_charsets, blend_frames_rgba, config_needs_sequential_frames,
-    decode_image_bytes, effective_loop_blend, encode_png_bytes, export_frame_to_svg,
+    cv_models_status, decode_image_bytes, download_cv_model, effective_loop_blend,
+    encode_png_bytes, export_frame_to_svg,
     export_image_to_path, export_palette_bytes, export_palettes_zip_bytes,
     export_plotter_to_svg_with_context,
     export_preset_bytes, export_riso_plates_to_svg_with_context, extract_palette,
@@ -23,9 +24,9 @@ use chromoth_core::{
     render_frame_deterministic, render_frame_with_context, riso_ink_catalog, run_batch_processing,
     save_project_bytes, seamless_blend_weight, validate_export_memory_budget as core_validate_export_memory_budget,
     write_bytes_atomic, AlgorithmDescriptor, AsciiCharset, AudioFrameEnvelope, BatchOutputFormat,
-    BatchReport, BatchResizeMode, CustomShape, ExportFormat, ImageFrame, LoopMode, Palette,
-    PaletteExtractionMethod, PaletteFileFormat, PipelineConfig, Preset, RenderMode, RenderOutput,
-    RisoInkSpec, SvgExportMode, VideoFrameContext,
+    BatchReport, BatchResizeMode, CustomShape, CvModelId, CvModelInfo, ExportFormat, ImageFrame,
+    LoopMode, Palette, PaletteExtractionMethod, PaletteFileFormat, PipelineConfig, Preset,
+    RenderMode, RenderOutput, RisoInkSpec, SvgExportMode, VideoFrameContext,
 };
 use palette_store::PaletteStore;
 use preset_store::PresetStore;
@@ -1910,6 +1911,18 @@ fn parse_startup_file_arg() -> Option<String> {
     None
 }
 
+#[tauri::command]
+fn get_cv_models_status() -> Vec<CvModelInfo> {
+    cv_models_status()
+}
+
+#[tauri::command]
+async fn install_cv_model(model: CvModelId) -> Result<CvModelInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || download_cv_model(model))
+        .await
+        .map_err(|e| format!("Model download task failed: {e}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let initial_startup_file = parse_startup_file_arg();
@@ -1987,6 +2000,8 @@ pub fn run() {
             open_project_file,
             run_batch_job,
             import_custom_shape,
+            get_cv_models_status,
+            install_cv_model,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Chromoth");

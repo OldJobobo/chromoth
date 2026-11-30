@@ -1,7 +1,7 @@
 # Maintainer: OldJobobo
 pkgname=chromoth
 pkgver=0.2.0
-pkgrel=6
+pkgrel=7
 pkgdesc='Print, raster & signal studio for dithering, Risograph, pen plotter, ASCII, and looping video'
 arch=('x86_64' 'aarch64')
 url='https://github.com/oldjobobo/chromoth'
@@ -32,7 +32,7 @@ source=(
   "$pkgname-$pkgver.tar.gz"
   'chromoth.desktop'
 )
-sha256sums=('3b142da8a14915169385ae270c8f53dc7b14c968c5f65f2028adffa71679f3a2'
+sha256sums=('b3c4b6d4f3a40661d22b1e45af4ea8db8ef96dbb77258c246938b1d3855d0992'
             '2f840580febee57332b79bed35dda8d39d0b2bfde64f1d43669a27314a59c0ae')
 
 prepare() {

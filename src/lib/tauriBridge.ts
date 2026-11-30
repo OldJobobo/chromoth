@@ -9,6 +9,8 @@ import type {
   BatchResizeMode,
   ClipboardCopyResponse,
   CustomShape,
+  CvModelId,
+  CvModelInfo,
   EngineMetadata,
   ExportFormat,
   ExportResponse,
@@ -526,4 +528,12 @@ export async function exportRenderedImage(params: {
   return invoke<ExportResponse>("export_rendered_image", {
     request: params,
   });
+}
+
+export async function getCvModelsStatus(): Promise<CvModelInfo[]> {
+  return invoke<CvModelInfo[]>("get_cv_models_status");
+}
+
+export async function installCvModel(model: CvModelId): Promise<CvModelInfo> {
+  return invoke<CvModelInfo>("install_cv_model", { model });
 }

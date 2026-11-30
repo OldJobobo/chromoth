@@ -24,11 +24,17 @@ import type {
   BuiltinShape,
   CompositorBlend,
   CompositorMask,
+  CvModelId,
+  CvModelInfo,
   DisplacementMode,
   EffectKind,
   EffectLayer,
   EffectParams,
   GeneratorKind,
+  HudBoxStyle,
+  HudDetectMode,
+  HudFillMode,
+  HudProfile,
   KineticTypeLayout,
   Palette,
   PipelineConfig,
@@ -84,6 +90,9 @@ export interface RackDockProps {
   onAddEffect: (kind: EffectKind) => void;
   onTogglePlay: () => void;
   onToggleTimeline: () => void;
+  cvModels?: CvModelInfo[];
+  installingCvModel?: CvModelId | null;
+  onInstallCvModel?: (model: CvModelId) => void;
 }
 
 const CATEGORIES: { id: AlgorithmCategory; label: string }[] = [
@@ -268,6 +277,9 @@ export function RackDock({
   onAddEffect,
   onTogglePlay,
   onToggleTimeline,
+  cvModels = [],
+  installingCvModel = null,
+  onInstallCvModel,
 }: RackDockProps) {
   const [openPopover, setOpenPopover] = useState<
     null | "algo" | "ascii" | "shapes" | "riso" | "palette" | "temporal" | "add_fx"
@@ -3185,6 +3197,9 @@ export function RackDock({
                 onChange={(nextParams) =>
                   updateFxLayer(layer.id, (l) => ({ ...l, params: nextParams }))
                 }
+                cvModels={cvModels}
+                installingCvModel={installingCvModel}
+                onInstallCvModel={onInstallCvModel}
               />
             </div>
           </div>
@@ -3527,9 +3542,15 @@ export function RackDock({
 function FxRackModuleBody({
   params,
   onChange,
+  cvModels = [],
+  installingCvModel = null,
+  onInstallCvModel,
 }: {
   params: EffectParams;
   onChange: (next: EffectParams) => void;
+  cvModels?: CvModelInfo[];
+  installingCvModel?: CvModelId | null;
+  onInstallCvModel?: (model: CvModelId) => void;
 }) {
   switch (params.kind) {
     case "pixel_disintegrate":
@@ -4593,13 +4614,174 @@ function FxRackModuleBody({
       );
     }
 
-    case "blob_track":
+    case "blob_track": {
+      const detectMode: HudDetectMode = params.detectMode ?? "luminance";
+      const hudProfile: HudProfile = params.hudProfile ?? "cv_blob";
+      const boxStyle: HudBoxStyle = params.boxStyle ?? "brackets";
+      const fillMode: HudFillMode = params.fillMode ?? "none";
+      const useRawSource = Boolean(params.useRawSource);
+      const targetColor = params.targetColor ?? ([255, 72, 96] as [number, number, number]);
+      const customLabels = params.customLabels ?? "";
+      const geoLat = params.geoLat ?? 35.6762;
+      const geoLon = params.geoLon ?? 139.6503;
+      const accentColor = params.accentColor ?? null;
+
+      const activeModelId: CvModelId | null =
+        detectMode === "faces"
+          ? "yunet"
+          : detectMode === "objects"
+          ? "nanodet"
+          : null;
+      const activeModel = activeModelId
+        ? cvModels.find((m) => m.id === activeModelId) ?? null
+        : null;
+
+      const applyProfile = (profile: HudProfile) => {
+        if (profile === "face_id") {
+          onChange({
+            ...params,
+            hudProfile: "face_id",
+            detectMode: "faces",
+            useRawSource: true,
+            boxStyle: "brackets",
+            fillMode: fillMode === "none" ? "scanlines" : fillMode,
+            connectLines: false,
+          });
+        } else if (profile === "location_id") {
+          onChange({
+            ...params,
+            hudProfile: "location_id",
+            detectMode: detectMode === "luminance" ? "edges" : detectMode,
+            useRawSource: true,
+            boxStyle: "leader",
+            connectLines: true,
+          });
+        } else if (profile === "tactical") {
+          onChange({
+            ...params,
+            hudProfile: "tactical",
+            detectMode: "objects",
+            useRawSource: true,
+            boxStyle: "brackets",
+            connectLines: true,
+          });
+        } else if (profile === "ocr_scan") {
+          onChange({
+            ...params,
+            hudProfile: "ocr_scan",
+            detectMode: "text_lines",
+            useRawSource: true,
+            boxStyle: "full_box",
+            fillMode: fillMode === "none" ? "tint" : fillMode,
+            connectLines: false,
+          });
+        } else {
+          onChange({
+            ...params,
+            hudProfile: "cv_blob",
+            boxStyle: "brackets",
+          });
+        }
+      };
+
       return (
         <>
+          <div className="rk-seg-row" title="HUD Identity Profile">
+            {(
+              [
+                { id: "cv_blob", label: "CV BLOB" },
+                { id: "face_id", label: "FACE ID" },
+                { id: "location_id", label: "GEO LOC" },
+                { id: "tactical", label: "TACTICAL" },
+                { id: "ocr_scan", label: "OCR" },
+              ] as { id: HudProfile; label: string }[]
+            ).map((pr) => (
+              <button
+                key={pr.id}
+                className={`rk-seg-btn ${hudProfile === pr.id ? "is-acid" : ""}`}
+                onClick={() => applyProfile(pr.id)}
+              >
+                {pr.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="rk-seg-row" style={{ flexWrap: "wrap" }} title="Target Detection Mode">
+            {(
+              [
+                { id: "luminance", label: "LUMA" },
+                { id: "dark_blobs", label: "DARK" },
+                { id: "edges", label: "EDGES" },
+                { id: "color", label: "COLOR" },
+                { id: "motion", label: "MOTION" },
+                { id: "text_lines", label: "TEXT" },
+                { id: "faces", label: "FACES" },
+                { id: "objects", label: "OBJECTS" },
+              ] as { id: HudDetectMode; label: string }[]
+            ).map((dm) => (
+              <button
+                key={dm.id}
+                className={`rk-seg-btn ${detectMode === dm.id ? "is-coral" : ""}`}
+                onClick={() =>
+                  onChange({
+                    ...params,
+                    detectMode: dm.id,
+                    useRawSource:
+                      dm.id === "faces" ||
+                      dm.id === "objects" ||
+                      dm.id === "text_lines" ||
+                      dm.id === "motion"
+                        ? true
+                        : useRawSource,
+                  })
+                }
+              >
+                {dm.label}
+              </button>
+            ))}
+          </div>
+
+          {activeModelId && (
+            <div
+              className="rk-seg-row"
+              style={{ alignItems: "center", justifyContent: "space-between", gap: 6 }}
+            >
+              <span
+                className={`rk-chip-btn ${activeModel?.installed ? "is-on" : ""}`}
+                style={{ cursor: "default" }}
+                title={
+                  activeModel?.installed
+                    ? `Local ONNX model active: ${activeModel.path}`
+                    : "Using fast pure-Rust fallback; install optional ONNX model for neural accuracy"
+                }
+              >
+                {activeModel?.installed
+                  ? activeModelId === "yunet"
+                    ? "AI: YUNET 5PT"
+                    : "AI: NANODET 80"
+                  : "FALLBACK CV"}
+              </span>
+              {!activeModel?.installed && onInstallCvModel && (
+                <button
+                  className="rk-chip-btn is-on"
+                  disabled={installingCvModel !== null}
+                  onClick={() => onInstallCvModel(activeModelId)}
+                  title="Download & SHA-256 verify open-source OpenCV Zoo ONNX model into local data directory"
+                >
+                  {installingCvModel === activeModelId
+                    ? "DOWNLOADING…"
+                    : activeModelId === "yunet"
+                    ? "GET YUNET (228KB)"
+                    : "GET NANODET (3.7MB)"}
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="rk-knob-row">
             <RotaryKnob
               accent="coral"
-              label="THRESH"
+              label={detectMode === "faces" || detectMode === "objects" ? "CONF" : "THRESH"}
               value={params.threshold}
               min={0.1}
               max={0.95}
@@ -4623,7 +4805,7 @@ function FxRackModuleBody({
             />
             <RotaryKnob
               accent="coral"
-              label="BLOBS"
+              label="MAX"
               value={params.maxBlobs}
               min={1}
               max={32}
@@ -4646,7 +4828,55 @@ function FxRackModuleBody({
               onChange={(opacity) => onChange({ ...params, opacity })}
             />
           </div>
-          <div className="rk-seg-row">
+
+          <div className="rk-seg-row" style={{ flexWrap: "wrap" }} title="Reticle & Box Style">
+            {(
+              [
+                { id: "brackets", label: "BRK" },
+                { id: "full_box", label: "BOX" },
+                { id: "circle", label: "RING" },
+                { id: "diamond", label: "DIAM" },
+                { id: "crosshair", label: "CROSS" },
+                { id: "leader", label: "LEADER" },
+              ] as { id: HudBoxStyle; label: string }[]
+            ).map((bs) => (
+              <button
+                key={bs.id}
+                className={`rk-seg-btn ${boxStyle === bs.id ? "is-coral" : ""}`}
+                onClick={() => onChange({ ...params, boxStyle: bs.id })}
+              >
+                {bs.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="rk-seg-row" title="Interior Box Effect & Source Tap">
+            {(
+              [
+                { id: "none", label: "CLEAR" },
+                { id: "tint", label: "TINT" },
+                { id: "scanlines", label: "SCAN" },
+                { id: "pixelate", label: "CENSOR" },
+              ] as { id: HudFillMode; label: string }[]
+            ).map((fm) => (
+              <button
+                key={fm.id}
+                className={`rk-seg-btn ${fillMode === fm.id ? "is-coral" : ""}`}
+                onClick={() => onChange({ ...params, fillMode: fm.id })}
+              >
+                {fm.label}
+              </button>
+            ))}
+            <button
+              className={`rk-seg-btn ${useRawSource ? "is-acid" : ""}`}
+              title="RAW SRC detects on pre-dither original pixels; FX SRC tracks post-dither blobs"
+              onClick={() => onChange({ ...params, useRawSource: !useRawSource })}
+            >
+              {useRawSource ? "RAW SRC" : "FX SRC"}
+            </button>
+          </div>
+
+          <div className="rk-seg-row" style={{ alignItems: "center", gap: 4 }}>
             <button
               className={`rk-seg-btn ${params.showBoxes ? "is-coral" : ""}`}
               onClick={() => onChange({ ...params, showBoxes: !params.showBoxes })}
@@ -4665,18 +4895,108 @@ function FxRackModuleBody({
             >
               NET
             </button>
+            <label className="rk-inline-color" title="Primary HUD color">
+              <span>HUD</span>
+              <input
+                type="color"
+                className="rk-color-well"
+                value={rgbToHex(params.color)}
+                onChange={(e) => {
+                  const rgb = hexToRgb(e.target.value);
+                  if (rgb) onChange({ ...params, color: rgb });
+                }}
+              />
+            </label>
+            <label className="rk-inline-color" title="Accent color (primary target, 5pt landmarks, scanbar)">
+              <span>ACC</span>
+              <input
+                type="color"
+                className="rk-color-well"
+                value={rgbToHex(accentColor ?? [255, 72, 96])}
+                onChange={(e) => {
+                  const rgb = hexToRgb(e.target.value);
+                  if (rgb) onChange({ ...params, accentColor: rgb });
+                }}
+              />
+            </label>
+            {accentColor && (
+              <button
+                className="rk-chip-btn"
+                title="Clear custom accent color"
+                onClick={() => onChange({ ...params, accentColor: null })}
+              >
+                ×
+              </button>
+            )}
+          </div>
+
+          {detectMode === "color" && (
+            <div className="rk-seg-row" style={{ alignItems: "center", gap: 6 }}>
+              <label className="rk-inline-color" title="Target color hue to track">
+                <span>TRACK COLOR</span>
+                <input
+                  type="color"
+                  className="rk-color-well"
+                  value={rgbToHex(targetColor)}
+                  onChange={(e) => {
+                    const rgb = hexToRgb(e.target.value);
+                    if (rgb) onChange({ ...params, targetColor: rgb });
+                  }}
+                />
+              </label>
+            </div>
+          )}
+
+          {hudProfile === "location_id" && (
+            <div className="rk-seg-row" style={{ alignItems: "center", gap: 4 }}>
+              <label className="rk-inline-color" style={{ flex: 1 }}>
+                <span>LAT</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  className="rk-pop-search"
+                  style={{ width: 72, padding: "2px 4px", fontSize: 10 }}
+                  value={geoLat}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    if (Number.isFinite(v)) {
+                      onChange({ ...params, geoLat: Math.max(-90, Math.min(90, v)) });
+                    }
+                  }}
+                />
+              </label>
+              <label className="rk-inline-color" style={{ flex: 1 }}>
+                <span>LON</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  className="rk-pop-search"
+                  style={{ width: 76, padding: "2px 4px", fontSize: 10 }}
+                  value={geoLon}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    if (Number.isFinite(v)) {
+                      onChange({ ...params, geoLon: Math.max(-180, Math.min(180, v)) });
+                    }
+                  }}
+                />
+              </label>
+            </div>
+          )}
+
+          <div className="rk-seg-row">
             <input
-              type="color"
-              className="rk-color-well"
-              value={rgbToHex(params.color)}
-              onChange={(e) => {
-                const rgb = hexToRgb(e.target.value);
-                if (rgb) onChange({ ...params, color: rgb });
-              }}
+              type="text"
+              className="rk-pop-search"
+              style={{ width: "100%", padding: "3px 6px", fontSize: 10 }}
+              placeholder="Custom tags (comma-sep): SHIBUYA, VIP, GATE-04…"
+              value={customLabels}
+              onChange={(e) => onChange({ ...params, customLabels: e.target.value })}
             />
           </div>
         </>
       );
+    }
 
     case "displacement":
       return (

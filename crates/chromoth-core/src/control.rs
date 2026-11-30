@@ -9,8 +9,9 @@ use crate::palette::builtin_palettes;
 use crate::preset::builtin_presets;
 use crate::risograph::riso_ink_catalog;
 use crate::types::{
-    CompositorBlend, DisplacementMode, DitherError, EffectLayer, EffectParams, PipelineConfig,
-    PixelSortAxis, PixelSortKey, SlitScanMode, ThermalPalette, TintBlendMode,
+    CompositorBlend, DisplacementMode, DitherError, EffectLayer, EffectParams, HudBoxStyle,
+    HudDetectMode, HudFillMode, HudProfile, PipelineConfig, PixelSortAxis, PixelSortKey,
+    SlitScanMode, ThermalPalette, TintBlendMode,
 };
 
 /// Default local user-scoped Unix socket path for Chromoth Live Desktop Control.
@@ -379,6 +380,16 @@ pub fn build_effect_layer(
             connect_lines: true,
             color: [208, 255, 68],
             opacity: 0.92,
+            detect_mode: HudDetectMode::Luminance,
+            hud_profile: HudProfile::CvBlob,
+            box_style: HudBoxStyle::Brackets,
+            fill_mode: HudFillMode::None,
+            use_raw_source: false,
+            target_color: [255, 72, 96],
+            custom_labels: String::new(),
+            geo_lat: 35.6762,
+            geo_lon: 139.6503,
+            accent_color: None,
         },
         "displacement" | "displace" | "fluted" | "glass" => EffectParams::Displacement {
             mode: DisplacementMode::FlutedGlass,
@@ -475,6 +486,10 @@ pub fn engine_schema_json() -> Value {
         "generatorKinds": ["kinetic_type", "mesh_gradient", "simplex_noise", "optical_moire"],
         "kineticTypeLayouts": ["wave", "ribbon", "repeat_grid", "swiss_poster"],
         "displacementModes": ["fluted_glass", "liquid", "ripple", "kaleidoscope"],
+        "hudDetectModes": ["luminance", "dark_blobs", "edges", "color", "motion", "text_lines", "faces", "objects"],
+        "hudProfiles": ["cv_blob", "face_id", "location_id", "tactical", "ocr_scan"],
+        "hudBoxStyles": ["brackets", "full_box", "circle", "diamond", "crosshair", "leader"],
+        "hudFillModes": ["none", "tint", "scanlines", "pixelate"],
         "thermalPalettes": ["flir_iron", "infrared", "acid_chrome", "solarize", "cobalt_heat"],
         "pixelSortAxes": ["horizontal", "vertical", "diagonal", "radial"],
         "slitScanModes": ["linear_x", "linear_y", "radial", "sine_wave", "luminance"],

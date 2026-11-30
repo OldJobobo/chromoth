@@ -6,8 +6,9 @@ use std::time::Instant;
 use clap::{Parser, Subcommand};
 use chromoth_core::{
     algorithm_registry, apply_config_patch, ascii_charsets, blend_frames_rgba, build_effect_layer,
-    builtin_palettes, builtin_presets, config_needs_sequential_frames, decode_image_bytes,
-    default_control_socket_path, effective_loop_blend, engine_schema_json, export_frame_to_svg,
+    builtin_palettes, builtin_presets, config_needs_sequential_frames, cv_models_status,
+    decode_image_bytes, default_control_socket_path, download_cv_model, effective_loop_blend,
+    engine_schema_json, export_frame_to_svg,
     export_image_to_path, export_palette_bytes, export_plotter_to_svg_with_palettes,
     export_riso_plates_to_svg_with_palettes, extract_palette, generate_sample_image,
     import_palette_bytes, import_preset_bytes, load_project_file, ping_pong_sequence,
@@ -15,8 +16,8 @@ use chromoth_core::{
     render_frame_with_context, render_generator_frame, run_batch_processing, save_project_bytes,
     seamless_blend_weight, snap_config_to_seamless_loop, validate_pipeline_config,
     write_bytes_atomic, BatchOutputFormat, BatchResizeMode, ControlRequest, ControlResponse,
-    ExportFormat, ImageFrame, LoopMode, Palette, PaletteExtractionMethod, PaletteFileFormat,
-    PipelineConfig, QuantizeMode, RenderMode, SvgExportMode, VideoFrameContext,
+    CvModelId, ExportFormat, ImageFrame, LoopMode, Palette, PaletteExtractionMethod,
+    PaletteFileFormat, PipelineConfig, QuantizeMode, RenderMode, SvgExportMode, VideoFrameContext,
 };
 
 const MAX_CLI_ANIM_FRAMES: u32 = 18_000;
@@ -469,6 +470,12 @@ enum Commands {
         json: bool,
     },
 
+    /// Inspect or download optional local ONNX CV models (YuNet face + NanoDet objects)
+    Models {
+        #[command(subcommand)]
+        action: ModelsAction,
+    },
+
     /// Headless render of an image (or 'sample') to PNG, JPG, WebP, SVG, or ASCII TXT
     Render {
         /// Input image path, or 'sample' to use the built-in optical calibration card
@@ -758,6 +765,22 @@ enum LiveAction {
     },
 }
 
+#[derive(Subcommand)]
+enum ModelsAction {
+    /// Show installation status and cache paths of local ONNX CV models
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Download and SHA-256 verify ONNX CV models (yunet | nanodet | all)
+    Download {
+        #[arg(long, default_value = "all")]
+        model: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
@@ -785,6 +808,68 @@ fn run(cli: Cli) -> Result<(), String> {
             category,
             json: as_json,
         } => cmd_list(&kind, category.as_deref(), as_json),
+        Commands::Models { action } => match action {
+            ModelsAction::Status { json: as_json } => {
+                let status = cv_models_status();
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&status).map_err(|e| e.to_string())?
+                    );
+                } else {
+                    for m in &status {
+                        let state = if m.installed { "INSTALLED" } else { "NOT INSTALLED" };
+                        println!(
+                            "{:<28} {:<14} {:.1} KiB  {}",
+                            m.name,
+                            state,
+                            if m.installed {
+                                m.size_bytes as f64 / 1024.0
+                            } else {
+                                m.expected_bytes as f64 / 1024.0
+                            },
+                            m.path
+                        );
+                    }
+                }
+                Ok(())
+            }
+            ModelsAction::Download {
+                model,
+                json: as_json,
+            } => {
+                let ids: Vec<CvModelId> = match model.to_ascii_lowercase().as_str() {
+                    "yunet" | "face" | "faces" => vec![CvModelId::Yunet],
+                    "nanodet" | "object" | "objects" => vec![CvModelId::Nanodet],
+                    "all" => vec![CvModelId::Yunet, CvModelId::Nanodet],
+                    other => {
+                        return Err(format!(
+                            "Unknown model '{other}'. Valid values: yunet, nanodet, all"
+                        ));
+                    }
+                };
+                let mut results = Vec::new();
+                for id in ids {
+                    let info = download_cv_model(id)?;
+                    if !as_json {
+                        println!(
+                            "Installed {} ({:.1} KiB) -> {}",
+                            info.name,
+                            info.size_bytes as f64 / 1024.0,
+                            info.path
+                        );
+                    }
+                    results.push(info);
+                }
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&results).map_err(|e| e.to_string())?
+                    );
+                }
+                Ok(())
+            }
+        },
         Commands::Render {
             input,
             output,

@@ -221,6 +221,47 @@ export interface AudioTrackInfo {
   audioRevision?: number;
 }
 
+export type HudDetectMode =
+  | "luminance"
+  | "dark_blobs"
+  | "edges"
+  | "color"
+  | "motion"
+  | "text_lines"
+  | "faces"
+  | "objects";
+
+export type HudProfile =
+  | "cv_blob"
+  | "face_id"
+  | "location_id"
+  | "tactical"
+  | "ocr_scan";
+
+export type HudBoxStyle =
+  | "brackets"
+  | "full_box"
+  | "circle"
+  | "diamond"
+  | "crosshair"
+  | "leader";
+
+export type HudFillMode = "none" | "tint" | "scanlines" | "pixelate";
+
+export type CvModelId = "yunet" | "nanodet";
+
+export interface CvModelInfo {
+  id: CvModelId;
+  name: string;
+  task: string;
+  license: string;
+  filename: string;
+  path: string;
+  installed: boolean;
+  sizeBytes: number;
+  expectedBytes: number;
+}
+
 export type EffectParams =
   | {
       kind: "epsilon_glow";
@@ -359,6 +400,16 @@ export type EffectParams =
       connectLines: boolean;
       color: RgbTriple;
       opacity: number;
+      detectMode?: HudDetectMode;
+      hudProfile?: HudProfile;
+      boxStyle?: HudBoxStyle;
+      fillMode?: HudFillMode;
+      useRawSource?: boolean;
+      targetColor?: RgbTriple;
+      customLabels?: string;
+      geoLat?: number;
+      geoLon?: number;
+      accentColor?: RgbTriple | null;
     }
   | {
       kind: "displacement";

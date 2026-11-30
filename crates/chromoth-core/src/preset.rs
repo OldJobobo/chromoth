@@ -4,11 +4,11 @@ use crate::palette_io::slugify_id;
 use crate::types::{
     AlgorithmConfig, AlgorithmId, AsciiConfig, ColorConfig, CompositorBlend, CompositorConfig,
     CompositorMask, DisplacementMode, DitherError, EffectLayer, EffectModParam, EffectParams,
-    GeneratorConfig, GeneratorKind, KineticTypeLayout, LfoSync, LfoWaveform, Modulator,
-    ModulatorSource, ModulatorTarget, PipelineConfig, PixelSortAxis, PixelSortKey,
-    PlotterAlgorithm, PlotterConfig, PreAdjustConfig, QuantizeMode, RampBehavior, RenderMode,
-    RisoConfig, ShapeDistribution, ShapeShifterConfig, TemporalConfig, ThermalPalette,
-    TimelineConfig,
+    GeneratorConfig, GeneratorKind, HudBoxStyle, HudDetectMode, HudFillMode, HudProfile,
+    KineticTypeLayout, LfoSync, LfoWaveform, Modulator, ModulatorSource, ModulatorTarget,
+    PipelineConfig, PixelSortAxis, PixelSortKey, PlotterAlgorithm, PlotterConfig, PreAdjustConfig,
+    QuantizeMode, RampBehavior, RenderMode, RisoConfig, ShapeDistribution, ShapeShifterConfig,
+    TemporalConfig, ThermalPalette, TimelineConfig,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -845,6 +845,16 @@ pub fn builtin_presets() -> Vec<Preset> {
                         connect_lines: true,
                         color: [208, 255, 68],
                         opacity: 0.94,
+                        detect_mode: HudDetectMode::Luminance,
+                        hud_profile: HudProfile::CvBlob,
+                        box_style: HudBoxStyle::Brackets,
+                        fill_mode: HudFillMode::None,
+                        use_raw_source: false,
+                        target_color: [255, 72, 96],
+                        custom_labels: String::new(),
+                        geo_lat: 35.6762,
+                        geo_lon: 139.6503,
+                        accent_color: None,
                     },
                 }],
                 ..PipelineConfig::default()

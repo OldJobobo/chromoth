@@ -5,7 +5,9 @@ pub mod batch;
 pub mod control;
 pub mod effects;
 pub mod generators;
+pub mod hud;
 pub mod modulators;
+pub mod onnx_cv;
 pub mod palette;
 pub mod palette_extract;
 pub mod palette_io;
@@ -33,6 +35,9 @@ pub use generators::render_generator_frame;
 pub use modulators::{
     apply_modulators_to_config, clear_fx_timeline_targets, evaluate_modulator,
     remap_timeline_on_fx_move, remap_timeline_on_fx_remove,
+};
+pub use onnx_cv::{
+    cv_models_dir, cv_models_status, download_cv_model, CvModelId, CvModelInfo, NeuralDetection,
 };
 pub use palette::{builtin_palettes, find_palette, find_palette_in};
 pub use palette_extract::{extract_palette, sort_colors_by_luminance};

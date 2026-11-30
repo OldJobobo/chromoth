@@ -1,7 +1,9 @@
 use chromoth_core::{
     build_effect_layer, builtin_presets, engine_schema_json, generate_sample_image, render_frame,
-    render_frame_at_time, render_generator_frame, DisplacementMode, EffectLayer, EffectParams,
-    GeneratorConfig, GeneratorKind, ImageFrame, KineticTypeLayout, PipelineConfig, ThermalPalette,
+    render_frame_at_time, render_frame_with_context, render_generator_frame, DisplacementMode,
+    EffectLayer, EffectParams, GeneratorConfig, GeneratorKind, HudBoxStyle, HudDetectMode,
+    HudFillMode, HudProfile, ImageFrame, KineticTypeLayout, PipelineConfig, ThermalPalette,
+    VideoFrameContext,
 };
 use serde_json::json;
 
@@ -187,4 +189,141 @@ fn phase4_presets_and_schema_are_valid() {
         assert_eq!(out.frame.width, 128);
         assert_eq!(out.frame.height, 96);
     }
+}
+
+#[test]
+fn cv_hud_v2_supports_all_detectors_profiles_styles_fills_and_legacy_json() {
+    let sample = generate_sample_image(200, 150);
+    let base = render_frame(&sample, &PipelineConfig::default(), None).unwrap();
+
+    // 1. Legacy v0.2.0 BlobTrack JSON without new fields deserializes cleanly with defaults
+    let legacy_json = json!({
+        "id": "fx_legacy_hud",
+        "enabled": true,
+        "mix": 1.0,
+        "params": {
+            "kind": "blob_track",
+            "threshold": 0.42,
+            "minArea": 0.004,
+            "maxBlobs": 8,
+            "showBoxes": true,
+            "showLabels": true,
+            "connectLines": true,
+            "color": [208, 255, 68],
+            "opacity": 0.9
+        }
+    });
+    let legacy_layer: EffectLayer = serde_json::from_value(legacy_json).expect("legacy deserialize");
+    match &legacy_layer.params {
+        EffectParams::BlobTrack {
+            detect_mode,
+            hud_profile,
+            box_style,
+            fill_mode,
+            ..
+        } => {
+            assert_eq!(*detect_mode, HudDetectMode::Luminance);
+            assert_eq!(*hud_profile, HudProfile::CvBlob);
+            assert_eq!(*box_style, HudBoxStyle::Brackets);
+            assert_eq!(*fill_mode, HudFillMode::None);
+        }
+        other => panic!("Unexpected params: {other:?}"),
+    }
+
+    // 2. All 8 detect modes & all 5 HUD profiles + box styles + fills render cleanly
+    let combos: Vec<(HudDetectMode, HudProfile, HudBoxStyle, HudFillMode)> = vec![
+        (HudDetectMode::Luminance, HudProfile::CvBlob, HudBoxStyle::Brackets, HudFillMode::None),
+        (HudDetectMode::DarkBlobs, HudProfile::LocationId, HudBoxStyle::Leader, HudFillMode::Tint),
+        (HudDetectMode::Edges, HudProfile::Tactical, HudBoxStyle::Circle, HudFillMode::Scanlines),
+        (HudDetectMode::Color, HudProfile::Tactical, HudBoxStyle::Diamond, HudFillMode::None),
+        (HudDetectMode::TextLines, HudProfile::OcrScan, HudBoxStyle::FullBox, HudFillMode::Tint),
+        (HudDetectMode::Faces, HudProfile::FaceId, HudBoxStyle::Brackets, HudFillMode::Pixelate),
+        (HudDetectMode::Objects, HudProfile::Tactical, HudBoxStyle::Crosshair, HudFillMode::Scanlines),
+    ];
+    for (dm, prof, bs, fm) in combos {
+        let mut cfg = PipelineConfig::default();
+        cfg.effect_stack = vec![EffectLayer {
+            id: "fx_hud_v2".into(),
+            enabled: true,
+            mix: 1.0,
+            params: EffectParams::BlobTrack {
+                threshold: 0.35,
+                min_area: 0.002,
+                max_blobs: 6,
+                show_boxes: true,
+                show_labels: true,
+                connect_lines: true,
+                color: [208, 255, 68],
+                opacity: 0.92,
+                detect_mode: dm,
+                hud_profile: prof,
+                box_style: bs,
+                fill_mode: fm,
+                use_raw_source: true,
+                target_color: [220, 90, 60],
+                custom_labels: "SHIBUYA, VIP, GATE-04".into(),
+                geo_lat: 35.6762,
+                geo_lon: 139.6503,
+                accent_color: Some([255, 72, 96]),
+            },
+        }];
+        let out = render_frame(&sample, &cfg, None).unwrap();
+        assert_eq!(out.frame.width, 200);
+        assert_eq!(out.frame.height, 150);
+        if !matches!(dm, HudDetectMode::Faces | HudDetectMode::Objects) {
+            assert_ne!(
+                out.frame.rgba, base.frame.rgba,
+                "HUD mode {dm:?}/{prof:?} should draw overlay"
+            );
+        }
+    }
+
+    // 3. Motion mode tracks a moving bright block across 2 video frames
+    let mut f0_rgba = vec![10u8; 128 * 96 * 4];
+    let mut f1_rgba = vec![10u8; 128 * 96 * 4];
+    for i in (3..f0_rgba.len()).step_by(4) {
+        f0_rgba[i] = 255;
+        f1_rgba[i] = 255;
+    }
+    for y in 30..58 {
+        for x in 20..48 {
+            let idx = (y * 128 + x) * 4;
+            f0_rgba[idx..idx + 3].copy_from_slice(&[240, 240, 240]);
+        }
+        for x in 42..70 {
+            let idx = (y * 128 + x) * 4;
+            f1_rgba[idx..idx + 3].copy_from_slice(&[240, 240, 240]);
+        }
+    }
+    let vf0 = ImageFrame::new(128, 96, f0_rgba).unwrap();
+    let vf1 = ImageFrame::new(128, 96, f1_rgba).unwrap();
+    let frames = vec![vf0, vf1.clone()];
+    let vctx = VideoFrameContext {
+        video_frames: &frames,
+        prev_rendered: None,
+        audio: None,
+    };
+    let mut mcfg = PipelineConfig::default();
+    let base_f1 = render_frame_with_context(&vf1, &mcfg, &[], 1, None, Some(&vctx)).unwrap();
+    mcfg.effect_stack = vec![build_effect_layer(
+        "blob_track",
+        "fx_motion".into(),
+        Some(&json!({
+            "detectMode": "motion",
+            "hudProfile": "tactical",
+            "threshold": 0.25,
+            "useRawSource": true,
+            "customLabels": "DRONE-1"
+        })),
+    )
+    .unwrap()];
+    let tracked_f1 = render_frame_with_context(&vf1, &mcfg, &[], 1, None, Some(&vctx)).unwrap();
+    assert_ne!(base_f1.frame.rgba, tracked_f1.frame.rgba);
+
+    // 4. Schema exposes all new HUD enums
+    let schema = engine_schema_json();
+    assert_eq!(schema["hudDetectModes"].as_array().unwrap().len(), 8);
+    assert_eq!(schema["hudProfiles"].as_array().unwrap().len(), 5);
+    assert_eq!(schema["hudBoxStyles"].as_array().unwrap().len(), 6);
+    assert_eq!(schema["hudFillModes"].as_array().unwrap().len(), 4);
 }

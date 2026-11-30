@@ -283,6 +283,65 @@ pub enum TintBlendMode {
     Overlay,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudDetectMode {
+    #[default]
+    Luminance,
+    DarkBlobs,
+    Edges,
+    Color,
+    Motion,
+    TextLines,
+    Faces,
+    Objects,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudProfile {
+    #[default]
+    CvBlob,
+    FaceId,
+    LocationId,
+    Tactical,
+    OcrScan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudBoxStyle {
+    #[default]
+    Brackets,
+    FullBox,
+    Circle,
+    Diamond,
+    Crosshair,
+    Leader,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudFillMode {
+    #[default]
+    None,
+    Tint,
+    Scanlines,
+    Pixelate,
+}
+
+fn default_hud_target_color() -> [u8; 3] {
+    [255, 72, 96]
+}
+
+fn default_geo_lat() -> f32 {
+    35.6762
+}
+
+fn default_geo_lon() -> f32 {
+    139.6503
+}
+
 fn default_step_frames() -> u32 {
     2
 }
@@ -550,28 +609,60 @@ pub enum EffectParams {
         #[serde(default = "default_step_frames")]
         step_frames: u32,
     },
-    /// Brutalist computer-vision HUD: connected-component blob tracking, bounding boxes, telemetry & constellation lines.
+    /// Brutalist & tactical computer-vision HUD: multi-mode detection (luminance, edges, color,
+    /// motion, text lines, YuNet faces + landmarks, NanoDet 80-class objects), customizable HUD
+    /// profiles (CV Blob, Face ID, Location ID, Tactical, OCR Scan), box styles, and interior fills.
     #[serde(rename_all = "camelCase")]
     BlobTrack {
-        /// Luminance threshold for foreground blob detection (0.1..=0.95).
+        /// Detection threshold / confidence floor (0.05..=0.95).
         threshold: f32,
         /// Minimum blob area ratio (0.001..=0.12).
         min_area: f32,
-        /// Maximum tracked blobs (1..=32).
+        /// Maximum tracked targets (1..=32).
         max_blobs: u32,
-        /// Draw corner-bracket bounding boxes & centroid crosshairs.
+        /// Draw target reticles / bounding boxes & crosshairs.
         #[serde(default = "default_true")]
         show_boxes: bool,
-        /// Draw crisp pixel-font ID / X,Y / AREA telemetry readouts.
+        /// Draw crisp pixel-font telemetry readouts.
         #[serde(default = "default_true")]
         show_labels: bool,
-        /// Draw k-nearest-neighbor constellation lines between blob centroids.
+        /// Draw k-nearest-neighbor constellation lines between target centroids.
         #[serde(default = "default_true")]
         connect_lines: bool,
-        /// HUD overlay RGB color.
+        /// Primary HUD overlay RGB color.
         color: [u8; 3],
         /// HUD blend opacity (0.0..=1.0).
         opacity: f32,
+        /// Target detection backend (luminance, dark_blobs, edges, color, motion, text_lines, faces, objects).
+        #[serde(default)]
+        detect_mode: HudDetectMode,
+        /// Visual HUD telemetry profile (cv_blob, face_id, location_id, tactical, ocr_scan).
+        #[serde(default)]
+        hud_profile: HudProfile,
+        /// Target bounding / reticle geometry style.
+        #[serde(default)]
+        box_style: HudBoxStyle,
+        /// Optional interior box effect (none, tint, scanlines, pixelate censor).
+        #[serde(default)]
+        fill_mode: HudFillMode,
+        /// Run detection on the pre-dither raw source frame while compositing HUD after effects.
+        #[serde(default)]
+        use_raw_source: bool,
+        /// Target RGB color used when `detect_mode == Color`.
+        #[serde(default = "default_hud_target_color")]
+        target_color: [u8; 3],
+        /// Optional comma-separated custom labels assigned across tracked targets.
+        #[serde(default)]
+        custom_labels: String,
+        /// Base latitude used for `LocationId` GPS telemetry.
+        #[serde(default = "default_geo_lat")]
+        geo_lat: f32,
+        /// Base longitude used for `LocationId` GPS telemetry.
+        #[serde(default = "default_geo_lon")]
+        geo_lon: f32,
+        /// Optional secondary accent RGB for primary target lock, landmarks, and scanbars.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        accent_color: Option<[u8; 3]>,
     },
     /// Optical glass & procedural coordinate displacement (Fluted Glass, Liquid, Ripple, Kaleidoscope).
     #[serde(rename_all = "camelCase")]

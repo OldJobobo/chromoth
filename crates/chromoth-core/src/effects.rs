@@ -74,9 +74,47 @@ pub fn apply_effect_stack_with_scale(
     spatial_scale: f32,
     video_ctx: Option<&VideoFrameContext<'_>>,
 ) {
+    apply_effect_stack_with_raw_source(
+        frame,
+        stack,
+        frame_index,
+        total_frames,
+        grid_scale,
+        spatial_scale,
+        video_ctx,
+        None,
+    );
+}
+
+/// Runs all enabled post-processing layers with explicit `spatial_scale` and optional pre-dither
+/// `raw_source` so CV HUD detectors (faces, objects, text, motion) can analyze clean source pixels.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_effect_stack_with_raw_source(
+    frame: &mut ImageFrame,
+    stack: &[EffectLayer],
+    frame_index: u32,
+    total_frames: u32,
+    grid_scale: u32,
+    spatial_scale: f32,
+    video_ctx: Option<&VideoFrameContext<'_>>,
+    raw_source: Option<&ImageFrame>,
+) {
     if stack.is_empty() {
         return;
     }
+    let prev_source = video_ctx.and_then(|ctx| {
+        if ctx.video_frames.len() > 1 {
+            let cur = (frame_index as usize).min(ctx.video_frames.len() - 1);
+            let prev_idx = cur.saturating_sub(1);
+            if prev_idx != cur {
+                Some(&ctx.video_frames[prev_idx])
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    });
     let s = spatial_scale.max(0.05);
     for layer in stack {
         if !layer.enabled {
@@ -301,17 +339,43 @@ pub fn apply_effect_stack_with_scale(
                 connect_lines,
                 color,
                 opacity,
-            } => apply_blob_track(
+                detect_mode,
+                hud_profile,
+                box_style,
+                fill_mode,
+                use_raw_source,
+                target_color,
+                custom_labels,
+                geo_lat,
+                geo_lon,
+                accent_color,
+            } => crate::hud::apply_blob_track_hud(
                 frame,
-                *threshold,
-                *min_area,
-                *max_blobs,
-                *show_boxes,
-                *show_labels,
-                *connect_lines,
-                *color,
-                *opacity,
-                s,
+                &crate::hud::HudRenderParams {
+                    threshold: *threshold,
+                    min_area: *min_area,
+                    max_blobs: *max_blobs,
+                    show_boxes: *show_boxes,
+                    show_labels: *show_labels,
+                    connect_lines: *connect_lines,
+                    color: *color,
+                    opacity: *opacity,
+                    detect_mode: *detect_mode,
+                    hud_profile: *hud_profile,
+                    box_style: *box_style,
+                    fill_mode: *fill_mode,
+                    use_raw_source: *use_raw_source,
+                    target_color: *target_color,
+                    custom_labels,
+                    geo_lat: *geo_lat,
+                    geo_lon: *geo_lon,
+                    accent_color: *accent_color,
+                    frame_index,
+                    total_frames,
+                    scale: s,
+                    raw_source,
+                    prev_source,
+                },
             ),
             EffectParams::Displacement {
                 mode,
@@ -2602,321 +2666,8 @@ fn apply_ntsc_vhs(
 }
 
 // =========================================================================
-// Phase 4 Post-FX: BlobTrack HUD, Displacement, Thermal, LowPoly
+// Phase 4 Post-FX: Displacement, Thermal, LowPoly (BlobTrack HUD in hud.rs)
 // =========================================================================
-
-#[inline]
-fn blend_px_rgba(rgba: &mut [u8], w: usize, h: usize, x: i32, y: i32, col: [u8; 3], alpha: f32) {
-    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 || alpha <= 0.002 {
-        return;
-    }
-    let idx = ((y as usize) * w + (x as usize)) * 4;
-    let a = alpha.clamp(0.0, 1.0);
-    let inv = 1.0 - a;
-    rgba[idx] = (rgba[idx] as f32 * inv + col[0] as f32 * a).round() as u8;
-    rgba[idx + 1] = (rgba[idx + 1] as f32 * inv + col[1] as f32 * a).round() as u8;
-    rgba[idx + 2] = (rgba[idx + 2] as f32 * inv + col[2] as f32 * a).round() as u8;
-}
-
-fn draw_hud_line(
-    rgba: &mut [u8],
-    w: usize,
-    h: usize,
-    mut x0: i32,
-    mut y0: i32,
-    x1: i32,
-    y1: i32,
-    col: [u8; 3],
-    alpha: f32,
-) {
-    let dx = (x1 - x0).abs();
-    let sx = if x0 < x1 { 1 } else { -1 };
-    let dy = -(y1 - y0).abs();
-    let sy = if y0 < y1 { 1 } else { -1 };
-    let mut err = dx + dy;
-    let max_steps = (dx.max(-dy) + 2) as usize;
-    for _ in 0..max_steps {
-        blend_px_rgba(rgba, w, h, x0, y0, col, alpha);
-        if x0 == x1 && y0 == y1 {
-            break;
-        }
-        let e2 = 2 * err;
-        if e2 >= dy {
-            err += dy;
-            x0 += sx;
-        }
-        if e2 <= dx {
-            err += dx;
-            y0 += sy;
-        }
-    }
-}
-
-fn draw_hud_text(
-    rgba: &mut [u8],
-    w: usize,
-    h: usize,
-    start_x: i32,
-    start_y: i32,
-    text: &str,
-    scale: i32,
-    col: [u8; 3],
-    alpha: f32,
-) {
-    let s = scale.clamp(1, 8);
-    let char_w = 8 * s;
-    let char_h = 8 * s;
-    let total_w = (text.chars().count() as i32) * char_w + 4;
-    // Translucent dark telemetry backing pill
-    for py in (start_y - 2)..(start_y + char_h + 2) {
-        for px in (start_x - 2)..(start_x + total_w) {
-            blend_px_rgba(rgba, w, h, px, py, [6, 8, 10], alpha * 0.65);
-        }
-    }
-    for (ci, ch) in text.chars().enumerate() {
-        let ox = start_x + ci as i32 * char_w;
-        for gy in 0..8 {
-            for gx in 0..8 {
-                if sample_glyph_8x8(ch, gx, gy) {
-                    for sy in 0..s {
-                        for sx in 0..s {
-                            blend_px_rgba(
-                                rgba,
-                                w,
-                                h,
-                                ox + gx as i32 * s + sx,
-                                start_y + gy as i32 * s + sy,
-                                col,
-                                alpha,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Brutalist CV HUD: connected-component blob tracking, corner brackets, telemetry & constellation lines.
-#[allow(clippy::too_many_arguments)]
-fn apply_blob_track(
-    frame: &mut ImageFrame,
-    threshold: f32,
-    min_area: f32,
-    max_blobs: u32,
-    show_boxes: bool,
-    show_labels: bool,
-    connect_lines: bool,
-    color: [u8; 3],
-    opacity: f32,
-    s: f32,
-) {
-    let op = opacity.clamp(0.0, 1.0);
-    if op <= 0.005 || (!show_boxes && !show_labels && !connect_lines) {
-        return;
-    }
-
-    let w = frame.width as usize;
-    let h = frame.height as usize;
-    if w < 16 || h < 16 {
-        return;
-    }
-
-    // Fast downsampled analysis grid (max 160px) for sub-millisecond BFS blob labeling
-    let scale = ((w.max(h) as f32) / 160.0).max(1.0);
-    let gw = ((w as f32 / scale).round() as usize).max(8);
-    let gh = ((h as f32 / scale).round() as usize).max(8);
-    let thresh = threshold.clamp(0.05, 0.95);
-
-    let mut mask = vec![false; gw * gh];
-    for gy in 0..gh {
-        let sy = (((gy as f32 + 0.5) * scale) as usize).min(h - 1);
-        for gx in 0..gw {
-            let sx = (((gx as f32 + 0.5) * scale) as usize).min(w - 1);
-            let idx = (sy * w + sx) * 4;
-            let lum = luminance(
-                frame.rgba[idx] as f32 / 255.0,
-                frame.rgba[idx + 1] as f32 / 255.0,
-                frame.rgba[idx + 2] as f32 / 255.0,
-            );
-            mask[gy * gw + gx] = lum >= thresh;
-        }
-    }
-
-    struct Blob {
-        min_x: i32,
-        min_y: i32,
-        max_x: i32,
-        max_y: i32,
-        cx: i32,
-        cy: i32,
-        area_px: usize,
-        area_pct: f32,
-    }
-
-    let min_cells = ((gw * gh) as f32 * min_area.clamp(0.0005, 0.25)).max(3.0) as usize;
-    let mut visited = vec![false; gw * gh];
-    let mut queue: Vec<(usize, usize)> = Vec::with_capacity(256);
-    let mut blobs: Vec<Blob> = Vec::new();
-
-    for sy in 0..gh {
-        for sx in 0..gw {
-            let start = sy * gw + sx;
-            if !mask[start] || visited[start] {
-                continue;
-            }
-            visited[start] = true;
-            queue.clear();
-            queue.push((sx, sy));
-
-            let mut head = 0usize;
-            let mut min_x = sx;
-            let mut max_x = sx;
-            let mut min_y = sy;
-            let mut max_y = sy;
-            let mut sum_x = 0usize;
-            let mut sum_y = 0usize;
-
-            while head < queue.len() {
-                let (cx, cy) = queue[head];
-                head += 1;
-                min_x = min_x.min(cx);
-                max_x = max_x.max(cx);
-                min_y = min_y.min(cy);
-                max_y = max_y.max(cy);
-                sum_x += cx;
-                sum_y += cy;
-
-                let neighbors = [
-                    (cx.wrapping_sub(1), cy),
-                    (cx + 1, cy),
-                    (cx, cy.wrapping_sub(1)),
-                    (cx, cy + 1),
-                ];
-                for (nx, ny) in neighbors {
-                    if nx < gw && ny < gh {
-                        let ni = ny * gw + nx;
-                        if mask[ni] && !visited[ni] {
-                            visited[ni] = true;
-                            queue.push((nx, ny));
-                        }
-                    }
-                }
-            }
-
-            let count = queue.len();
-            if count >= min_cells {
-                let fx0 = (min_x as f32 * scale).floor() as i32;
-                let fy0 = (min_y as f32 * scale).floor() as i32;
-                let fx1 = (((max_x + 1) as f32) * scale).ceil().min((w - 1) as f32) as i32;
-                let fy1 = (((max_y + 1) as f32) * scale).ceil().min((h - 1) as f32) as i32;
-                let fcx = ((sum_x as f32 / count as f32 + 0.5) * scale).round() as i32;
-                let fcy = ((sum_y as f32 / count as f32 + 0.5) * scale).round() as i32;
-                blobs.push(Blob {
-                    min_x: fx0,
-                    min_y: fy0,
-                    max_x: fx1,
-                    max_y: fy1,
-                    cx: fcx,
-                    cy: fcy,
-                    area_px: count,
-                    area_pct: (count as f32 / (gw * gh) as f32) * 100.0,
-                });
-            }
-        }
-    }
-
-    blobs.sort_by(|a, b| b.area_px.cmp(&a.area_px));
-    blobs.truncate(max_blobs.clamp(1, 32) as usize);
-
-    if blobs.is_empty() {
-        return;
-    }
-
-    let rgba = &mut frame.rgba;
-
-    // 1. K-nearest-neighbor constellation lines
-    if connect_lines && blobs.len() >= 2 {
-        for i in 0..blobs.len() {
-            let mut dists: Vec<(f32, usize)> = (0..blobs.len())
-                .filter(|&j| j != i)
-                .map(|j| {
-                    let dx = (blobs[i].cx - blobs[j].cx) as f32;
-                    let dy = (blobs[i].cy - blobs[j].cy) as f32;
-                    (dx * dx + dy * dy, j)
-                })
-                .collect();
-            dists.sort_by(|a, b| a.0.total_cmp(&b.0));
-            for &(_, j) in dists.iter().take(2) {
-                if i < j {
-                    draw_hud_line(
-                        rgba,
-                        w,
-                        h,
-                        blobs[i].cx,
-                        blobs[i].cy,
-                        blobs[j].cx,
-                        blobs[j].cy,
-                        color,
-                        op * 0.52,
-                    );
-                }
-            }
-        }
-    }
-
-    let base_text_scale = if (w as f32 / s) >= 720.0 { 2.0 } else { 1.0 };
-    let text_scale = (base_text_scale * s).round().clamp(1.0, 8.0) as i32;
-    let brk_min = (5.0 * s).round().max(3.0) as i32;
-    let brk_max = (22.0 * s).round().max(8.0) as i32;
-    let thick = (2.0 * s).round().clamp(1.0, 8.0) as i32;
-    let ch = (6.0 * s).round().clamp(3.0, 24.0) as i32;
-
-    // 2. Bounding boxes, thick corner brackets, centroid crosshairs, and pixel telemetry
-    for (bi, b) in blobs.iter().enumerate() {
-        if show_boxes {
-            let bw = (b.max_x - b.min_x).max(4);
-            let bh = (b.max_y - b.min_y).max(4);
-            let brk = (bw.min(bh) / 4).clamp(brk_min, brk_max);
-
-            // Subtle hairline bounding frame
-            draw_hud_line(rgba, w, h, b.min_x, b.min_y, b.max_x, b.min_y, color, op * 0.34);
-            draw_hud_line(rgba, w, h, b.min_x, b.max_y, b.max_x, b.max_y, color, op * 0.34);
-            draw_hud_line(rgba, w, h, b.min_x, b.min_y, b.min_x, b.max_y, color, op * 0.34);
-            draw_hud_line(rgba, w, h, b.max_x, b.min_y, b.max_x, b.max_y, color, op * 0.34);
-
-            // Bold L-shaped corner brackets
-            for t in 0..thick {
-                // Top-left
-                draw_hud_line(rgba, w, h, b.min_x, b.min_y + t, b.min_x + brk, b.min_y + t, color, op);
-                draw_hud_line(rgba, w, h, b.min_x + t, b.min_y, b.min_x + t, b.min_y + brk, color, op);
-                // Top-right
-                draw_hud_line(rgba, w, h, b.max_x - brk, b.min_y + t, b.max_x, b.min_y + t, color, op);
-                draw_hud_line(rgba, w, h, b.max_x - t, b.min_y, b.max_x - t, b.min_y + brk, color, op);
-                // Bottom-left
-                draw_hud_line(rgba, w, h, b.min_x, b.max_y - t, b.min_x + brk, b.max_y - t, color, op);
-                draw_hud_line(rgba, w, h, b.min_x + t, b.max_y - brk, b.min_x + t, b.max_y, color, op);
-                // Bottom-right
-                draw_hud_line(rgba, w, h, b.max_x - brk, b.max_y - t, b.max_x, b.max_y - t, color, op);
-                draw_hud_line(rgba, w, h, b.max_x - t, b.max_y - brk, b.max_x - t, b.max_y, color, op);
-            }
-
-            // Centroid crosshair
-            draw_hud_line(rgba, w, h, b.cx - ch, b.cy, b.cx + ch, b.cy, color, op * 0.92);
-            draw_hud_line(rgba, w, h, b.cx, b.cy - ch, b.cx, b.cy + ch, color, op * 0.92);
-        }
-
-        if show_labels {
-            let tag = format!("ID{:02} {},{} {:.1}%", bi + 1, b.cx, b.cy, b.area_pct);
-            let ty = if b.min_y >= 12 * text_scale {
-                b.min_y - 10 * text_scale
-            } else {
-                b.min_y + 4
-            };
-            draw_hud_text(rgba, w, h, b.min_x + 2, ty, &tag, text_scale, color, op);
-        }
-    }
-}
 
 #[inline]
 fn disp_value_noise(x: f32, y: f32, seed: u32) -> f32 {

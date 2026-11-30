@@ -14,7 +14,7 @@ use crate::adjust::{
 use crate::algorithms::dispatch_algorithm;
 use crate::ascii::render_ascii_frame_scaled;
 use crate::effects::{
-    apply_compositor_with_scale, apply_effect_stack_with_scale, VideoFrameContext,
+    apply_compositor_with_scale, apply_effect_stack_with_raw_source, VideoFrameContext,
 };
 use crate::generators::render_generator_frame;
 use crate::modulators::apply_modulators_to_config;
@@ -223,7 +223,7 @@ pub fn render_frame_with_context(
         RenderMode::Risograph => 1,
         RenderMode::Plotter => 1,
     };
-    apply_effect_stack_with_scale(
+    apply_effect_stack_with_raw_source(
         &mut frame,
         &effective.effect_stack,
         frame_index,
@@ -231,6 +231,7 @@ pub fn render_frame_with_context(
         effect_grid_scale,
         spatial_scale,
         video_ctx,
+        Some(&working),
     );
     apply_compositor_with_scale(&mut frame, &working, &effective.compositor, spatial_scale);
     let render_ms = start.elapsed().as_secs_f64() * 1000.0;

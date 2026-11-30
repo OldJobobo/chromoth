@@ -26,9 +26,11 @@ import {
   exportAsciiTxtWithDialog,
   exportRenderedImage,
   exportSvgWithDialog,
+  getCvModelsStatus,
   getMetadata,
   getStartupFile,
   importCustomShapeDialog,
+  installCvModel,
   loadGeneratorCanvas,
   loadImageBytes,
   loadImagePath,
@@ -58,6 +60,8 @@ import type {
   AnimationExportProgress,
   AsciiCharset,
   AudioTrackInfo,
+  CvModelId,
+  CvModelInfo,
   EffectKind,
   EffectParams,
   ExportFormat,
@@ -210,6 +214,16 @@ function createDefaultEffectParams(kind: EffectKind): EffectParams {
         connectLines: true,
         color: [208, 255, 68],
         opacity: 0.92,
+        detectMode: "luminance",
+        hudProfile: "cv_blob",
+        boxStyle: "brackets",
+        fillMode: "none",
+        useRawSource: false,
+        targetColor: [255, 72, 96],
+        customLabels: "",
+        geoLat: 35.6762,
+        geoLon: 139.6503,
+        accentColor: null,
       };
     case "displacement":
       return {
@@ -511,6 +525,9 @@ export function App() {
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const [isNativeDragOver, setIsNativeDragOver] = useState(false);
   const [playbackProxy, setPlaybackProxy] = useState(false);
+  const [cvModels, setCvModels] = useState<CvModelInfo[]>([]);
+  const [installingCvModel, setInstallingCvModel] = useState<CvModelId | null>(null);
+  const [cvModelRev, setCvModelRev] = useState(0);
 
   const PLAYBACK_PROXY_DIM = 768;
   const PREVIEW_MAX_DIM = 1600;
@@ -522,7 +539,7 @@ export function App() {
     return active ? JSON.stringify(active.colors) : "";
   }, [palettes, config.color.paletteId]);
   const wantVideoSplitOrig = Boolean(splitCompare && source?.isVideo);
-  const cacheSignature = `${source?.sourceId ?? 0}:${audioTrack?.audioRevision ?? 0}:${audioTrack?.name ?? ""}:${wantVideoSplitOrig ? 1 : 0}:${activePaletteSig}:${configCacheKey}`;
+  const cacheSignature = `${source?.sourceId ?? 0}:${audioTrack?.audioRevision ?? 0}:${audioTrack?.name ?? ""}:${wantVideoSplitOrig ? 1 : 0}:${cvModelRev}:${activePaletteSig}:${configCacheKey}`;
 
   const generationRef = useRef(0);
   const activeSourceIdRef = useRef(0);
@@ -765,14 +782,16 @@ export function App() {
     let cancelled = false;
     (async () => {
       try {
-        const [meta, startupPath] = await Promise.all([
+        const [meta, startupPath, models] = await Promise.all([
           getMetadata(),
           getStartupFile().catch(() => null),
+          getCvModelsStatus().catch(() => [] as CvModelInfo[]),
         ]);
         if (cancelled) return;
         setAlgorithms(meta.algorithms);
         setAsciiCharsets(meta.asciiCharsets);
         setRisoInks(meta.risoInks ?? []);
+        setCvModels(models);
         setPalettes(meta.palettes);
         setPresets(meta.presets);
         setControlSocket(meta.controlSocket);
@@ -1953,6 +1972,23 @@ export function App() {
             onAddEffect={handleAddEffect}
             onTogglePlay={() => setIsPlaying((v) => !v)}
             onToggleTimeline={() => setShowTimeline((v) => !v)}
+            cvModels={cvModels}
+            installingCvModel={installingCvModel}
+            onInstallCvModel={async (model) => {
+              if (installingCvModel) return;
+              setInstallingCvModel(model);
+              try {
+                const info = await installCvModel(model);
+                const updated = await getCvModelsStatus().catch(() => []);
+                if (updated.length > 0) setCvModels(updated);
+                setCvModelRev((r) => r + 1);
+                notify(`Installed ${info.name} (SHA-256 verified)`);
+              } catch (err) {
+                notify(`Model download failed: ${String(err)}`, true);
+              } finally {
+                setInstallingCvModel(null);
+              }
+            }}
           />
         )}
       </div>
