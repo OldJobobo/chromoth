@@ -259,6 +259,64 @@ export type HudBoxStyle =
 
 export type HudFillMode = "none" | "tint" | "scanlines" | "pixelate";
 
+export type FilmStockLook =
+  | "kodak2383"
+  | "cinestill800_t"
+  | "fuji_eterna"
+  | "bleach_bypass"
+  | "technicolor2_strip"
+  | "tri_x400"
+  | "none";
+
+export type FilmGateFormat =
+  | "none"
+  | "scope239"
+  | "flat185"
+  | "academy43"
+  | "super16_sprockets"
+  | "film35_sprockets";
+
+export type AnamorphicFlareTint = "cobalt_blue" | "warm_amber" | "natural";
+
+export type NoirAtmosphereMode =
+  | "venetian_blinds"
+  | "searchlight"
+  | "light_pillars"
+  | "rain_lens"
+  | "light_leak";
+
+export type HeatFractureMode =
+  | "schlieren_haze"
+  | "shattered_glass"
+  | "kintsugi_gold";
+
+export type DisplayOpticsMode =
+  | "fiber_optic"
+  | "trinitron_grille"
+  | "oled_pentile"
+  | "e_ink_stipple"
+  | "dichroic_glass";
+
+export interface LoadedCubeLut {
+  name: string;
+  size: number;
+  cube: string;
+}
+
+export interface CameraConfig {
+  enabled: boolean;
+  zoom: number;
+  zoomDelta: number;
+  panX: number;
+  panY: number;
+  panDeltaX: number;
+  panDeltaY: number;
+  rotation: number;
+  handheld: number;
+  speed: number;
+  seamlessLoop: boolean;
+}
+
 export type CvModelId = "yunet" | "nanodet";
 
 export interface CvModelInfo {
@@ -556,6 +614,54 @@ export type EffectParams =
       angle: number;
       balance: number;
       dispersion: number;
+    }
+  | {
+      kind: "film_stock";
+      stock: FilmStockLook;
+      halation: number;
+      grain: number;
+      gateWeave: number;
+      gate: FilmGateFormat;
+      shadowTint?: RgbTriple | null;
+      highlightTint?: RgbTriple | null;
+      splitBalance?: number;
+      lutName?: string | null;
+      lutCube?: string | null;
+    }
+  | {
+      kind: "anamorphic_lens";
+      flareIntensity: number;
+      flareThreshold: number;
+      flareTint: AnamorphicFlareTint;
+      proMist: number;
+      tiltShift: number;
+      focusY: number;
+      irisOpen: number;
+    }
+  | {
+      kind: "noir_atmosphere";
+      mode: NoirAtmosphereMode;
+      intensity: number;
+      scale: number;
+      angle: number;
+      warmth: number;
+      speed: number;
+      seed: number;
+    }
+  | {
+      kind: "heat_fracture";
+      mode: HeatFractureMode;
+      amount: number;
+      scale: number;
+      speed: number;
+      seed: number;
+    }
+  | {
+      kind: "display_optics";
+      mode: DisplayOpticsMode;
+      pitch: number;
+      intensity: number;
+      angle: number;
     };
 
 export type EffectKind = EffectParams["kind"];
@@ -598,7 +704,8 @@ export type AnimatableParam =
   | "char_offset"
   | "draw_progress"
   | "compositor_opacity"
-  | "fx_mix";
+  | "fx_mix"
+  | "camera_zoom";
 
 export type Easing = "linear" | "ease_in" | "ease_out" | "ease_in_out" | "step";
 
@@ -859,6 +966,7 @@ export interface PipelineConfig {
   plotter: PlotterConfig;
   generator: GeneratorConfig;
   compositor: CompositorConfig;
+  camera?: CameraConfig;
 }
 
 export interface AlgorithmDescriptor {

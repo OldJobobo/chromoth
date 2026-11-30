@@ -9,10 +9,11 @@ use crate::palette::builtin_palettes;
 use crate::preset::builtin_presets;
 use crate::risograph::riso_ink_catalog;
 use crate::types::{
-    CompositorBlend, DiffractionMode, DisplacementMode, DitherError, EffectLayer, EffectParams,
-    GraphiteBrushMode, HudBoxStyle, HudDetectMode, HudFillMode, HudProfile, LenticularMode,
-    PaperFoldLayout, PipelineConfig, PixelSortAxis, PixelSortKey, PrintWearMode, SlitScanMode,
-    ThermalPalette, TintBlendMode,
+    AnamorphicFlareTint, CompositorBlend, DiffractionMode, DisplacementMode, DisplayOpticsMode,
+    DitherError, EffectLayer, EffectParams, FilmGateFormat, FilmStockLook, GraphiteBrushMode,
+    HeatFractureMode, HudBoxStyle, HudDetectMode, HudFillMode, HudProfile, LenticularMode,
+    NoirAtmosphereMode, PaperFoldLayout, PipelineConfig, PixelSortAxis, PixelSortKey,
+    PrintWearMode, SlitScanMode, ThermalPalette, TintBlendMode,
 };
 
 /// Default local user-scoped Unix socket path for Chromoth Live Desktop Control.
@@ -527,9 +528,69 @@ pub fn build_effect_layer(
             balance: 0.48,
             dispersion: 0.55,
         },
+        "film_stock" | "film" | "35mm" | "halation" => EffectParams::FilmStock {
+            stock: FilmStockLook::Kodak2383,
+            halation: 0.58,
+            grain: 0.36,
+            gate_weave: 0.25,
+            gate: FilmGateFormat::Scope239,
+            shadow_tint: None,
+            highlight_tint: None,
+            split_balance: 0.0,
+            lut_name: None,
+            lut_cube: None,
+        },
+        "anamorphic_lens" | "anamorphic" | "promist" | "iris" => EffectParams::AnamorphicLens {
+            flare_intensity: 0.72,
+            flare_threshold: 0.64,
+            flare_tint: AnamorphicFlareTint::CobaltBlue,
+            pro_mist: 0.42,
+            tilt_shift: 0.0,
+            focus_y: 0.5,
+            iris_open: 1.0,
+        },
+        "noir_atmosphere" | "noir" | "gobo" | "rain_lens" | "light_leak" => {
+            EffectParams::NoirAtmosphere {
+                mode: match kind {
+                    "rain_lens" => NoirAtmosphereMode::RainLens,
+                    "light_leak" => NoirAtmosphereMode::LightLeak,
+                    _ => NoirAtmosphereMode::VenetianBlinds,
+                },
+                intensity: 0.65,
+                scale: 1.0,
+                angle: 28.0,
+                warmth: 0.58,
+                speed: 1.0,
+                seed: 42,
+            }
+        }
+        "heat_fracture" | "heat_haze" | "shattered" | "kintsugi" => EffectParams::HeatFracture {
+            mode: match kind {
+                "shattered" => HeatFractureMode::ShatteredGlass,
+                "kintsugi" => HeatFractureMode::KintsugiGold,
+                _ => HeatFractureMode::SchlierenHaze,
+            },
+            amount: 0.58,
+            scale: 1.0,
+            speed: 1.0,
+            seed: 42,
+        },
+        "display_optics" | "fiber_optic" | "trinitron" | "oled" | "dichroic" => {
+            EffectParams::DisplayOptics {
+                mode: match kind {
+                    "trinitron" => DisplayOpticsMode::TrinitronGrille,
+                    "oled" => DisplayOpticsMode::OledPentile,
+                    "dichroic" => DisplayOpticsMode::DichroicGlass,
+                    _ => DisplayOpticsMode::FiberOptic,
+                },
+                pitch: 12.0,
+                intensity: 0.82,
+                angle: 24.0,
+            }
+        }
         other => {
             return Err(DitherError::DecodeError(format!(
-                "Unknown effect kind '{other}'. Expected one of: epsilon_glow, chromatic_aberration, jpeg_glitch, blur, sharpen, tint, lick, stress_relief, ink_bleed, copyscan, ntsc_vhs, blob_track, displacement, thermal, low_poly, pixel_sort, slit_scan, datamosh, feedback_loop, pixel_disintegrate, corona_pulse, scanline_melt, echo_trail, ascii_overlay, letterpress, pigment_pool, graphite_dry_brush, paper_fold_edge, scuff_scratches, print_wear, lenticular, diffraction, calcite_split"
+                "Unknown effect kind '{other}'. Expected one of: epsilon_glow, chromatic_aberration, jpeg_glitch, blur, sharpen, tint, lick, stress_relief, ink_bleed, copyscan, ntsc_vhs, blob_track, displacement, thermal, low_poly, pixel_sort, slit_scan, datamosh, feedback_loop, pixel_disintegrate, corona_pulse, scanline_melt, echo_trail, ascii_overlay, letterpress, pigment_pool, graphite_dry_brush, paper_fold_edge, scuff_scratches, print_wear, lenticular, diffraction, calcite_split, film_stock, anamorphic_lens, noir_atmosphere, heat_fracture, display_optics"
             )));
         }
     };
@@ -594,6 +655,12 @@ pub fn engine_schema_json() -> Value {
         obj.insert("printWearModes".into(), serde_json::json!(["water_stain", "water_rings", "char_front", "fingerprint"]));
         obj.insert("lenticularModes".into(), serde_json::json!(["lenticular", "fresnel"]));
         obj.insert("diffractionModes".into(), serde_json::json!(["grating", "polarizer_stress"]));
+        obj.insert("filmStockLooks".into(), serde_json::json!(["kodak2383", "cinestill800_t", "fuji_eterna", "bleach_bypass", "technicolor2_strip", "tri_x400", "none"]));
+        obj.insert("filmGateFormats".into(), serde_json::json!(["none", "scope239", "flat185", "academy43", "super16_sprockets", "film35_sprockets"]));
+        obj.insert("anamorphicFlareTints".into(), serde_json::json!(["cobalt_blue", "warm_amber", "natural"]));
+        obj.insert("noirAtmosphereModes".into(), serde_json::json!(["venetian_blinds", "searchlight", "light_pillars", "rain_lens", "light_leak"]));
+        obj.insert("heatFractureModes".into(), serde_json::json!(["schlieren_haze", "shattered_glass", "kintsugi_gold"]));
+        obj.insert("displayOpticsModes".into(), serde_json::json!(["fiber_optic", "trinitron_grille", "oled_pentile", "e_ink_stipple", "dichroic_glass"]));
         obj.insert("temporalPatterns".into(), serde_json::json!([
             "blue_noise_shift",
             "bayer_phase_offset",
@@ -638,7 +705,12 @@ pub fn engine_schema_json() -> Value {
             "print_wear",
             "lenticular",
             "diffraction",
-            "calcite_split"
+            "calcite_split",
+            "film_stock",
+            "anamorphic_lens",
+            "noir_atmosphere",
+            "heat_fracture",
+            "display_optics"
         ]));
         obj.insert("builtinShapes".into(), serde_json::json!([
             "dot", "ring", "square", "hollow_square", "diamond",

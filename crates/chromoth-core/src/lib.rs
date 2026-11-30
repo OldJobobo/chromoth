@@ -2,6 +2,7 @@ pub mod adjust;
 pub mod algorithms;
 pub mod ascii;
 pub mod batch;
+pub mod cinema_fx;
 pub mod control;
 pub mod effects;
 pub mod generators;
@@ -28,6 +29,7 @@ pub use adjust::{compute_spatial_scale, CANONICAL_REF_DIM};
 pub use algorithms::{algorithm_registry, AlgorithmDescriptor};
 pub use ascii::{ascii_charsets, render_ascii_text, AsciiCharset};
 pub use batch::{run_batch_processing, BatchOutputFormat, BatchReport, BatchResizeMode};
+pub use cinema_fx::{apply_camera_motion, Lut3D};
 pub use control::{
     apply_config_patch, build_effect_layer, default_control_socket_path, engine_schema_json,
     merge_json_patch, validate_pipeline_config, ControlRequest, ControlResponse,

@@ -1923,6 +1923,35 @@ async fn install_cv_model(model: CvModelId) -> Result<CvModelInfo, String> {
         .map_err(|e| format!("Model download task failed: {e}"))?
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LoadedCubeLut {
+    name: String,
+    size: usize,
+    cube: String,
+}
+
+#[tauri::command]
+fn read_lut_cube_file(path: String) -> Result<LoadedCubeLut, String> {
+    let pb = PathBuf::from(&path);
+    let meta = std::fs::metadata(&pb).map_err(|e| format!("Failed to stat LUT file: {e}"))?;
+    if meta.len() > 16 * 1024 * 1024 {
+        return Err("LUT .cube file exceeds 16 MiB safety limit".into());
+    }
+    let text = std::fs::read_to_string(&pb).map_err(|e| format!("Failed to read LUT file: {e}"))?;
+    let parsed = chromoth_core::Lut3D::parse_cube(&text)?;
+    let name = pb
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Custom LUT")
+        .to_string();
+    Ok(LoadedCubeLut {
+        name,
+        size: parsed.size,
+        cube: text,
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let initial_startup_file = parse_startup_file_arg();
@@ -2002,6 +2031,7 @@ pub fn run() {
             import_custom_shape,
             get_cv_models_status,
             install_cv_model,
+            read_lut_cube_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Chromoth");

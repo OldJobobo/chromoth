@@ -2,14 +2,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::palette_io::slugify_id;
 use crate::types::{
-    AlgorithmConfig, AlgorithmId, AsciiConfig, ColorConfig, CompositorBlend, CompositorConfig,
-    CompositorMask, DiffractionMode, DisplacementMode, DitherError, EffectLayer, EffectModParam,
-    EffectParams, GeneratorConfig, GeneratorKind, GraphiteBrushMode, HudBoxStyle, HudDetectMode,
-    HudFillMode, HudProfile, KineticTypeLayout, LenticularMode, LfoSync, LfoWaveform, Modulator,
-    ModulatorSource, ModulatorTarget, PaperFoldLayout, PipelineConfig, PixelSortAxis,
-    PixelSortKey, PlotterAlgorithm, PlotterConfig, PreAdjustConfig, PrintWearMode, QuantizeMode,
-    RampBehavior, RenderMode, RisoConfig, RisoPaperStock, RisoPaperTexture, ShapeDistribution,
-    ShapeShifterConfig, StrataLayout, TemporalConfig, ThermalPalette, TimelineConfig,
+    AlgorithmConfig, AlgorithmId, AnamorphicFlareTint, AsciiConfig, CameraConfig, ColorConfig,
+    CompositorBlend, CompositorConfig, CompositorMask, DiffractionMode, DisplacementMode,
+    DisplayOpticsMode, DitherError, EffectLayer, EffectModParam, EffectParams, FilmGateFormat,
+    FilmStockLook, GeneratorConfig, GeneratorKind, GraphiteBrushMode, HeatFractureMode,
+    HudBoxStyle, HudDetectMode, HudFillMode, HudProfile, KineticTypeLayout, LenticularMode,
+    LfoSync, LfoWaveform, Modulator, ModulatorSource, ModulatorTarget, NoirAtmosphereMode,
+    PaperFoldLayout, PipelineConfig, PixelSortAxis, PixelSortKey, PlotterAlgorithm, PlotterConfig,
+    PreAdjustConfig, PrintWearMode, QuantizeMode, RampBehavior, RenderMode, RisoConfig,
+    RisoPaperStock, RisoPaperTexture, ShapeDistribution, ShapeShifterConfig, StrataLayout,
+    TemporalConfig, ThermalPalette, TimelineConfig,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,6 +129,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 plotter: PlotterConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
+                camera: CameraConfig::default(),
             },
             builtin: true,
         },
@@ -166,6 +169,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 plotter: PlotterConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
+                camera: CameraConfig::default(),
             },
             builtin: true,
         },
@@ -231,6 +235,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 plotter: PlotterConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
+                camera: CameraConfig::default(),
             },
             builtin: true,
         },
@@ -271,6 +276,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 plotter: PlotterConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
+                camera: CameraConfig::default(),
             },
             builtin: true,
         },
@@ -310,6 +316,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 plotter: PlotterConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
+                camera: CameraConfig::default(),
             },
             builtin: true,
         },
@@ -349,6 +356,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 plotter: PlotterConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
+                camera: CameraConfig::default(),
             },
             builtin: true,
         },
@@ -387,6 +395,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 plotter: PlotterConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
+                camera: CameraConfig::default(),
             },
             builtin: true,
         },
@@ -425,6 +434,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 plotter: PlotterConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
+                camera: CameraConfig::default(),
             },
             builtin: true,
         },
@@ -464,6 +474,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 plotter: PlotterConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
+                camera: CameraConfig::default(),
             },
             builtin: true,
         },
@@ -501,6 +512,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 plotter: PlotterConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
+                camera: CameraConfig::default(),
             },
             builtin: true,
         },
@@ -1474,6 +1486,348 @@ pub fn builtin_presets() -> Vec<Preset> {
                         dispersion: 0.65,
                     },
                 }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_cinestill_anamorphic".into(),
+            name: "Cinestill 800T Anamorphic".into(),
+            category: "Cinema Lab".into(),
+            description: "Tungsten Cinestill 800T print with physical red-orange halation, cobalt anamorphic streak flares, Pro-Mist bloom, and 2.39:1 Cinemascope gate.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::FloydSteinberg,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 12,
+                    mode: QuantizeMode::NearestOklab,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![
+                    EffectLayer {
+                        id: "fx_anamorphic".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::AnamorphicLens {
+                            flare_intensity: 0.92,
+                            flare_threshold: 0.62,
+                            flare_tint: AnamorphicFlareTint::CobaltBlue,
+                            pro_mist: 0.48,
+                            tilt_shift: 0.0,
+                            focus_y: 0.5,
+                            iris_open: 1.0,
+                        },
+                    },
+                    EffectLayer {
+                        id: "fx_cinestill".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::FilmStock {
+                            stock: FilmStockLook::Cinestill800T,
+                            halation: 0.78,
+                            grain: 0.36,
+                            gate_weave: 0.28,
+                            gate: FilmGateFormat::Scope239,
+                            shadow_tint: None,
+                            highlight_tint: None,
+                            split_balance: 0.0,
+                            lut_name: None,
+                            lut_cube: None,
+                        },
+                    },
+                ],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_film_noir_blinds".into(),
+            name: "Film Noir Venetian Gobo".into(),
+            category: "Cinema Lab".into(),
+            description: "Tri-X 400 silver-gelatin B&W with slatted Venetian blind shadows, dusty room haze, and 35mm film sprocket borders.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Atkinson,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "bw_newsprint".into(),
+                    depth: 6,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![
+                    EffectLayer {
+                        id: "fx_noir_blinds".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::NoirAtmosphere {
+                            mode: NoirAtmosphereMode::VenetianBlinds,
+                            intensity: 0.82,
+                            scale: 1.05,
+                            angle: 24.0,
+                            warmth: 0.42,
+                            speed: 1.0,
+                            seed: 19,
+                        },
+                    },
+                    EffectLayer {
+                        id: "fx_trix".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::FilmStock {
+                            stock: FilmStockLook::TriX400,
+                            halation: 0.28,
+                            grain: 0.52,
+                            gate_weave: 0.32,
+                            gate: FilmGateFormat::Film35Sprockets,
+                            shadow_tint: None,
+                            highlight_tint: None,
+                            split_balance: 0.0,
+                            lut_name: None,
+                            lut_cube: None,
+                        },
+                    },
+                ],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_rain_noir_lens".into(),
+            name: "Midnight Rain on Lens".into(),
+            category: "Cinema Lab".into(),
+            description: "Refractive raindrops sliding down misty glass over Kodak 2383 cinema print with subtle handheld camera drift.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                camera: CameraConfig {
+                    enabled: true,
+                    zoom: 1.06,
+                    zoom_delta: 0.08,
+                    handheld: 0.35,
+                    ..CameraConfig::default()
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Stucki,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 10,
+                    mode: QuantizeMode::NearestOklab,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![
+                    EffectLayer {
+                        id: "fx_rain".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::NoirAtmosphere {
+                            mode: NoirAtmosphereMode::RainLens,
+                            intensity: 0.78,
+                            scale: 1.0,
+                            angle: 0.0,
+                            warmth: 0.32,
+                            speed: 1.0,
+                            seed: 73,
+                        },
+                    },
+                    EffectLayer {
+                        id: "fx_kodak".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::FilmStock {
+                            stock: FilmStockLook::Kodak2383,
+                            halation: 0.45,
+                            grain: 0.32,
+                            gate_weave: 0.22,
+                            gate: FilmGateFormat::Flat185,
+                            shadow_tint: None,
+                            highlight_tint: None,
+                            split_balance: 0.0,
+                            lut_name: None,
+                            lut_cube: None,
+                        },
+                    },
+                ],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_kintsugi_gold_press".into(),
+            name: "Kintsugi Gold Fracture".into(),
+            category: "Cinema Lab".into(),
+            description: "Domain-warped stoneware fracture seams repaired with lustrous 24k molten gold lacquer and urushi bevels.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Atkinson,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "monochrome_1bit".into(),
+                    depth: 4,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_kintsugi".into(),
+                    enabled: true,
+                    mix: 1.0,
+                    params: EffectParams::HeatFracture {
+                        mode: HeatFractureMode::KintsugiGold,
+                        amount: 0.68,
+                        scale: 1.0,
+                        speed: 0.0,
+                        seed: 42,
+                    },
+                }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_shattered_cinema_glass".into(),
+            name: "Shattered Safety Lens".into(),
+            category: "Cinema Lab".into(),
+            description: "Laminated safety-glass spiderweb impact fracture with per-shard refractive displacement and Bleach Bypass cinema contrast.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::FloydSteinberg,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 10,
+                    mode: QuantizeMode::NearestOklab,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![
+                    EffectLayer {
+                        id: "fx_shatter".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::HeatFracture {
+                            mode: HeatFractureMode::ShatteredGlass,
+                            amount: 0.72,
+                            scale: 1.0,
+                            speed: 0.0,
+                            seed: 27,
+                        },
+                    },
+                    EffectLayer {
+                        id: "fx_bleach".into(),
+                        enabled: true,
+                        mix: 0.85,
+                        params: EffectParams::FilmStock {
+                            stock: FilmStockLook::BleachBypass,
+                            halation: 0.35,
+                            grain: 0.38,
+                            gate_weave: 0.18,
+                            gate: FilmGateFormat::Scope239,
+                            shadow_tint: None,
+                            highlight_tint: None,
+                            split_balance: 0.0,
+                            lut_name: None,
+                            lut_cube: None,
+                        },
+                    },
+                ],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_fiber_optic_faceplate".into(),
+            name: "Fiber-Optic Faceplate".into(),
+            category: "Cinema Lab".into(),
+            description: "Hexagonal coherent glass fiber-optic bundle faceplate transmitting luminous dither cores through dark EMA cladding.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Bayer8x8,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 12,
+                    mode: QuantizeMode::NearestOklab,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_fiber".into(),
+                    enabled: true,
+                    mix: 1.0,
+                    params: EffectParams::DisplayOptics {
+                        mode: DisplayOpticsMode::FiberOptic,
+                        pitch: 12.0,
+                        intensity: 0.92,
+                        angle: 0.0,
+                    },
+                }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_trinitron_macro_dichroic".into(),
+            name: "Dichroic Prism & Trinitron".into(),
+            category: "Cinema Lab".into(),
+            description: "Kiln-fused dielectric thin-film dichroic color-shift glass viewed through macro Sony Trinitron aperture grille stripes.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::FloydSteinberg,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "monochrome_1bit".into(),
+                    depth: 6,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![
+                    EffectLayer {
+                        id: "fx_dichroic".into(),
+                        enabled: true,
+                        mix: 0.85,
+                        params: EffectParams::DisplayOptics {
+                            mode: DisplayOpticsMode::DichroicGlass,
+                            pitch: 10.0,
+                            intensity: 0.85,
+                            angle: 32.0,
+                        },
+                    },
+                    EffectLayer {
+                        id: "fx_trinitron".into(),
+                        enabled: true,
+                        mix: 0.82,
+                        params: EffectParams::DisplayOptics {
+                            mode: DisplayOpticsMode::TrinitronGrille,
+                            pitch: 9.0,
+                            intensity: 0.85,
+                            angle: 0.0,
+                        },
+                    },
+                ],
                 ..PipelineConfig::default()
             },
             builtin: true,

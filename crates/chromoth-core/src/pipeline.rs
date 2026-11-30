@@ -123,6 +123,16 @@ pub fn render_frame_with_context(
     } else {
         working
     };
+    let working = if effective.camera.enabled {
+        crate::cinema_fx::apply_camera_motion(
+            &working,
+            &effective.camera,
+            frame_index,
+            effective.timeline.total_frames,
+        )
+    } else {
+        working
+    };
 
     let spatial_scale =
         compute_spatial_scale(source.width, source.height, working.width, working.height);

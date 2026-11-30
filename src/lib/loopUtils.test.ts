@@ -142,4 +142,55 @@ describe("loopUtils keyframe deduplication", () => {
     expect(uniqueFrames.size).toBe(kfs.length);
     expect(kfs[0].value).toBeCloseTo(kfs[kfs.length - 1].value);
   });
+
+  it("snapConfigToSeamlessLoop quantizes Cinema Lab camera and FX speeds", () => {
+    const cfg = makeBaseConfig();
+    cfg.camera = {
+      enabled: true,
+      zoom: 1.1,
+      zoomDelta: 0.2,
+      panX: 0,
+      panY: 0,
+      panDeltaX: 0.08,
+      panDeltaY: 0,
+      rotation: 0,
+      handheld: 0.3,
+      speed: 1.7,
+      seamlessLoop: false,
+    };
+    cfg.effectStack = [
+      {
+        id: "fx_noir",
+        enabled: true,
+        params: {
+          kind: "noir_atmosphere",
+          mode: "rain_lens",
+          intensity: 0.7,
+          scale: 1,
+          angle: 15,
+          warmth: 0.4,
+          speed: 2.3,
+          seed: 42,
+        },
+      },
+      {
+        id: "fx_heat",
+        enabled: true,
+        params: {
+          kind: "heat_fracture",
+          mode: "schlieren_haze",
+          amount: 0.6,
+          scale: 1,
+          speed: 1.4,
+          seed: 42,
+        },
+      },
+    ];
+    const { config, changes } = snapConfigToSeamlessLoop(cfg);
+    expect(changes).toBeGreaterThanOrEqual(4);
+    expect(config.camera?.speed).toBe(2);
+    expect(config.camera?.seamlessLoop).toBe(true);
+    expect(config.effectStack[0].params.kind === "noir_atmosphere" && config.effectStack[0].params.speed).toBe(2);
+    expect(config.effectStack[1].params.kind === "heat_fracture" && config.effectStack[1].params.speed).toBe(1);
+  });
 });

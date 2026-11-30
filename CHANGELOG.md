@@ -2,11 +2,18 @@
 
 All notable changes to **Chromoth** are documented in this file.
 
-## [0.3.0] - 2026-11-29
+## [0.3.0] - 2026-11-30
 
-**Physical Print, Marbling, Surface Wear, Optics & CV HUD v2** release.
+**Physical Print, Marbling, Surface Wear, Optics, Cinema & Film Lab, and CV HUD v2** release.
 
 ### Added
+- **Cinema & Film Lab (6-Part Cinematic Suite — 38 Total Post-FX):**
+  - **`FilmStock` Post-FX & `.cube` 3D LUT Engine:** Built-in cinema looks (`kodak2383`, `cinestill800_t`, `fuji_eterna`, `bleach_bypass`, `technicolor2_strip`, `tri_x400`, `none`), full `.cube` 3D LUT parser & trilinear lookup (with Studio `.CUBE` picker and self-contained embedded project storage), Shadow/Highlight Split-Toning, physical red-orange film-base halation, luminance-weighted silver-halide grain, sub-pixel gate weave + micro exposure flicker, and cinema aspect gates/sprockets (`scope239`, `flat185`, `academy43`, `super16_sprockets`, `film35_sprockets`).
+  - **`AnamorphicLens` Post-FX:** Thresholded horizontal anamorphic streak flares (`cobalt_blue`, `warm_amber`, `natural`), Black Pro-Mist frosted highlight bloom diffusion, tilt-shift selective focus blur plane, and animatable 9-blade overlapping mechanical variable iris wipe (`iris_open: 0.0..=1.0`).
+  - **`NoirAtmosphere` Post-FX:** 5 atmospheric cinema modes — Film Noir `venetian_blinds` gobos, volumetric sweeping `searchlight`, ice-crystal `light_pillars`, refractive sliding `rain_lens` droplets with cleaned trails, and animated analog 35mm `light_leak` burns (all seamlessly looping).
+  - **`HeatFracture` Post-FX:** Convective `schlieren_haze` thermal mirage plumes, laminated safety-glass `shattered_glass` radial/spiderweb cracks, and domain-warped 24k `kintsugi_gold` fracture lacquer seams.
+  - **`DisplayOptics` Post-FX:** Macro optical & electronic display surfaces — hexagonal `fiber_optic` faceplate bundles, `trinitron_grille` vertical phosphor stripes + damper wires, `oled_pentile` diamond RGBG subpixels, `e_ink_stipple` microcapsules, and kiln-fused `dichroic_glass` dielectric thin-film color shifts.
+  - **Camera Motion Stage (`00B CAMERA` / `camera` config):** Seamless-looping or linear pan, optical zoom, roll rotation, and handheld micro-drift applied at input stage (with `camera_zoom` keyframe & LFO/audio modulation and `--snap-loop` support), turning stills, posters, and procedural generators into cinema loops.
 - **CV HUD v2 (`BlobTrack` Multi-Detector & Telemetry Profiles):** 8 detection backends (`luminance`, `dark_blobs`, `edges`, `color`, `motion`, `text_lines`, plus local `tract-onnx` `faces` via YuNet 5-point landmarks and `objects` via NanoDet-Plus 80-class COCO), 5 customizable HUD profiles (`cv_blob`, `face_id`, `location_id`, `tactical`, `ocr_scan`), 6 reticle styles, 4 interior fills (`none`, `tint`, `scanlines`, `pixelate`), custom labels, GPS coordinates, and Studio + CLI (`chromoth models`) model manager.
 - **Physical Print & Paper Engine (Phase A):**
   - **Cellulose Paper Stock (`PULP`):** Optional 3-sheet matted cellulose fiber relief with raised-fiber ink-miss breakthrough in Risograph mode (`paperTexture: "classic" | "cellulose"`, defaulting to `"classic"` for 100% `v0.2.0` project compatibility).
@@ -24,7 +31,7 @@ All notable changes to **Chromoth** are documented in this file.
   - **`Lenticular`:** Refractive extruded PMMA `lenticular` sheet and concentric sawtooth `fresnel` condenser grooves.
   - **`Diffraction`:** Physically grounded spectral ruled `grating` rainbow dispersion (`m=1, 2` orders) and crossed-polarizer photoelastic `polarizer_stress` birefringent fringes (with seamless timeline looping).
   - **`CalciteSplit`:** Iceland-spar calcite birefringent double-imaging (O-ray + E-ray walk-off, chromatic prism spread, and internal cleavage glints).
-- **9 New Built-In Presets:** *Letterpress Zine*, *Ebru Marbled Press*, *Watercolor Riso Wash*, *Graphite Tooth Study*, *Damascus Contour Plotter*, *Charred Archive*, *Lenticular Signal*, *Diffraction Chrome*, and *Calcite Prism Double* (34 built-in presets total), plus full Studio UI, LFO/Audio modulator, Live Control, and CLI schema parity.
+- **16 New Built-In Presets (41 Total):** *Letterpress Zine*, *Ebru Marbled Press*, *Watercolor Riso Wash*, *Graphite Tooth Study*, *Damascus Contour Plotter*, *Charred Archive*, *Lenticular Signal*, *Diffraction Chrome*, *Calcite Prism Double*, *CineStill 800T Anamorphic*, *Film Noir Venetian*, *Rain on Cinema Lens*, *Kintsugi Gold Press*, *Shattered Cinema Glass*, *Fiber Optic Faceplate*, and *Trinitron Macro Dichroic*, with full Studio UI, LFO/Audio modulator, Live Control, and CLI schema parity.
 - **Attribution:** Added explicit MIT attribution to Gökay Aydoğan (`gokayfem/glsl-studies`) in `THIRD_PARTY_NOTICES.md`.
 
 ### Fixed

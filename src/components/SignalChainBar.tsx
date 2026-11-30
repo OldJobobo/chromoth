@@ -85,6 +85,11 @@ const FX_MENU: { kind: EffectKind; label: string; group: string }[] = [
   { kind: "lenticular", label: "Lenticular / Fresnel", group: "OPTICS" },
   { kind: "diffraction", label: "Diffraction / Polarizer", group: "OPTICS" },
   { kind: "calcite_split", label: "Calcite Double-Image", group: "OPTICS" },
+  { kind: "film_stock", label: "Film Stock & 3D LUT", group: "CINEMA" },
+  { kind: "anamorphic_lens", label: "Anamorphic & Iris", group: "CINEMA" },
+  { kind: "noir_atmosphere", label: "Noir & Rain Atmosphere", group: "CINEMA" },
+  { kind: "heat_fracture", label: "Heat Mirage / Fracture", group: "CINEMA" },
+  { kind: "display_optics", label: "Display & Dichroic Optics", group: "OPTICS" },
   { kind: "pixel_disintegrate", label: "Pixel Disintegrate", group: "ANIM" },
   { kind: "corona_pulse", label: "Corona Pulse", group: "ANIM" },
   { kind: "scanline_melt", label: "Scanline Melt", group: "ANIM" },
@@ -168,6 +173,16 @@ function shortEffectLabel(kind: EffectKind): string {
       return "DIFFRACT";
     case "calcite_split":
       return "CALCITE";
+    case "film_stock":
+      return "FILM";
+    case "anamorphic_lens":
+      return "ANAMORPH";
+    case "noir_atmosphere":
+      return "NOIR";
+    case "heat_fracture":
+      return "HEAT/FX";
+    case "display_optics":
+      return "DISPLAY";
   }
 }
 

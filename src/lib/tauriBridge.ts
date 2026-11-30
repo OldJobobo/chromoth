@@ -16,6 +16,7 @@ import type {
   ExportResponse,
   ExtractPaletteResponse,
   ImportPalettesResponse,
+  LoadedCubeLut,
   OpenProjectResponse,
   Palette,
   PaletteExtractionMethod,
@@ -536,4 +537,16 @@ export async function getCvModelsStatus(): Promise<CvModelInfo[]> {
 
 export async function installCvModel(model: CvModelId): Promise<CvModelInfo> {
   return invoke<CvModelInfo>("install_cv_model", { model });
+}
+
+export async function openImportCubeLutDialog(): Promise<LoadedCubeLut | null> {
+  const selected = await open({
+    multiple: false,
+    title: "Import 3D LUT (.cube)",
+    filters: [{ name: "3D LUT (.cube)", extensions: ["cube", "CUBE"] }],
+  });
+  if (!selected || typeof selected !== "string") {
+    return null;
+  }
+  return invoke<LoadedCubeLut>("read_lut_cube_file", { path: selected });
 }

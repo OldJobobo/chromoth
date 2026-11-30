@@ -38,6 +38,7 @@ import {
   loadVideoPath,
   openAudioDialog,
   openImageDialog,
+  openImportCubeLutDialog,
   openImportPaletteDialog,
   openImportPresetDialog,
   openProjectPath,
@@ -376,6 +377,59 @@ function createDefaultEffectParams(kind: EffectKind): EffectParams {
         balance: 0.48,
         dispersion: 0.55,
       };
+    case "film_stock":
+      return {
+        kind: "film_stock",
+        stock: "kodak2383",
+        halation: 0.42,
+        grain: 0.34,
+        gateWeave: 0.2,
+        gate: "scope239",
+        shadowTint: null,
+        highlightTint: null,
+        splitBalance: 0.0,
+        lutName: null,
+        lutCube: null,
+      };
+    case "anamorphic_lens":
+      return {
+        kind: "anamorphic_lens",
+        flareIntensity: 0.62,
+        flareThreshold: 0.7,
+        flareTint: "cobalt_blue",
+        proMist: 0.35,
+        tiltShift: 0.25,
+        focusY: 0.5,
+        irisOpen: 1.0,
+      };
+    case "noir_atmosphere":
+      return {
+        kind: "noir_atmosphere",
+        mode: "venetian_blinds",
+        intensity: 0.65,
+        scale: 1.0,
+        angle: 18,
+        warmth: 0.42,
+        speed: 1.0,
+        seed: 42,
+      };
+    case "heat_fracture":
+      return {
+        kind: "heat_fracture",
+        mode: "schlieren_haze",
+        amount: 0.55,
+        scale: 1.0,
+        speed: 1.0,
+        seed: 42,
+      };
+    case "display_optics":
+      return {
+        kind: "display_optics",
+        mode: "fiber_optic",
+        pitch: 11,
+        intensity: 0.72,
+        angle: 24,
+      };
   }
 }
 
@@ -548,6 +602,19 @@ const FALLBACK_CONFIG: PipelineConfig = {
     maskThreshold: 0.45,
     maskSoftness: 0.18,
     invertMask: false,
+  },
+  camera: {
+    enabled: false,
+    zoom: 1.0,
+    zoomDelta: 0.16,
+    panX: 0.0,
+    panY: 0.0,
+    panDeltaX: 0.06,
+    panDeltaY: 0.0,
+    rotation: 0.0,
+    handheld: 0.25,
+    speed: 1.0,
+    seamlessLoop: true,
   },
 };
 
@@ -2054,6 +2121,17 @@ export function App() {
             onAddEffect={handleAddEffect}
             onTogglePlay={() => setIsPlaying((v) => !v)}
             onToggleTimeline={() => setShowTimeline((v) => !v)}
+            onLoadCubeLut={async () => {
+              try {
+                const loaded = await openImportCubeLutDialog();
+                if (!loaded) return null;
+                notify(`Loaded ${loaded.size}³ 3D LUT: ${loaded.name}`);
+                return { name: loaded.name, cube: loaded.cube };
+              } catch (err) {
+                notify(`LUT import failed: ${String(err)}`, true);
+                return null;
+              }
+            }}
             cvModels={cvModels}
             installingCvModel={installingCvModel}
             onInstallCvModel={async (model) => {

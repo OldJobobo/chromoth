@@ -32,7 +32,7 @@ source=(
   "$pkgname-$pkgver.tar.gz"
   'chromoth.desktop'
 )
-sha256sums=('13a3fa690b90588069ae45522ff43160b7cfd4afb61129d7777f27b3f6384c8f'
+sha256sums=('c16483b5900d87edc5e2fcec2f578adc66b40c41ed3d4f7ac56180debfaeb139'
             '2f840580febee57332b79bed35dda8d39d0b2bfde64f1d43669a27314a59c0ae')
 
 prepare() {

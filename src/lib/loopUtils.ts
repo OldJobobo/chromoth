@@ -124,7 +124,9 @@ export function snapConfigToSeamlessLoop(prev: PipelineConfig): {
       case "ascii_overlay":
       case "displacement":
       case "slit_scan":
-      case "diffraction": {
+      case "diffraction":
+      case "noir_atmosphere":
+      case "heat_fracture": {
         const s = snapNonZeroInt(p.speed, 4);
         if (s.changed) {
           p.speed = s.value;
@@ -182,6 +184,27 @@ export function snapConfigToSeamlessLoop(prev: PipelineConfig): {
     }
   }
 
+  let nextCamera = prev.camera;
+  if (prev.camera?.enabled) {
+    let camChanged = false;
+    let nextSpeed = prev.camera.speed;
+    let nextSeamless = prev.camera.seamlessLoop;
+    const s = snapNonZeroInt(prev.camera.speed, 4);
+    if (s.changed) {
+      nextSpeed = s.value;
+      camChanged = true;
+      changes += 1;
+    }
+    if (!nextSeamless) {
+      nextSeamless = true;
+      camChanged = true;
+      changes += 1;
+    }
+    if (camChanged) {
+      nextCamera = { ...prev.camera, speed: nextSpeed, seamlessLoop: nextSeamless };
+    }
+  }
+
   // 4. Close every keyframe track so endFrame returns cleanly to start value (and dedupe per frame)
   const nextTracks = prev.timeline.tracks.map((track) => {
     const clamped = clampAndDedupeKeyframes(track.keyframes, endFrame);
@@ -226,6 +249,7 @@ export function snapConfigToSeamlessLoop(prev: PipelineConfig): {
       riso: nextRiso,
       generator: nextGenerator,
       temporal: nextTemporal,
+      ...(nextCamera !== undefined ? { camera: nextCamera } : {}),
       effectStack: nextEffects,
       timeline: {
         ...prev.timeline,

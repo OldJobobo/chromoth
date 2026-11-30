@@ -167,6 +167,15 @@ const PARAM_SPECS: ParamSpec[] = [
     format: (v) => `${Math.round(v * 100)}%`,
     read: (c) => c.compositor?.opacity ?? 1,
   },
+  {
+    id: "camera_zoom",
+    label: "Camera Zoom",
+    min: 0.5,
+    max: 3.0,
+    step: 0.05,
+    format: (v) => `${v.toFixed(2)}×`,
+    read: (c) => c.camera?.zoom ?? 1,
+  },
 ];
 
 function shortFxTrackName(kind: string): string {
@@ -730,6 +739,8 @@ export function TimelineDock({
             ? Math.max(2, baseVal - 2)
             : param === "compositor_opacity"
             ? 0.25
+            : param === "camera_zoom"
+            ? Math.min(spec.max, Number((baseVal + 0.35).toFixed(2)))
             : Math.min(spec.max, baseVal + (spec.max - spec.min) * 0.22);
         const endVal = param === "fx_mix" ? 0 : baseVal;
         let keyframes: Keyframe[];

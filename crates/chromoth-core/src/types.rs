@@ -446,6 +446,71 @@ pub enum DiffractionMode {
     PolarizerStress,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilmStockLook {
+    #[default]
+    Kodak2383,
+    Cinestill800T,
+    FujiEterna,
+    BleachBypass,
+    Technicolor2Strip,
+    TriX400,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilmGateFormat {
+    #[default]
+    None,
+    Scope239,
+    Flat185,
+    Academy43,
+    Super16Sprockets,
+    Film35Sprockets,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnamorphicFlareTint {
+    #[default]
+    CobaltBlue,
+    WarmAmber,
+    Natural,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoirAtmosphereMode {
+    #[default]
+    VenetianBlinds,
+    Searchlight,
+    LightPillars,
+    RainLens,
+    LightLeak,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeatFractureMode {
+    #[default]
+    SchlierenHaze,
+    ShatteredGlass,
+    KintsugiGold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayOpticsMode {
+    #[default]
+    FiberOptic,
+    TrinitronGrille,
+    OledPentile,
+    EInkStipple,
+    DichroicGlass,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EffectParams {
@@ -949,6 +1014,101 @@ pub enum EffectParams {
         /// Sub-channel chromatic prism dispersion & crystal cleavage glint (0.0..=1.0).
         dispersion: f32,
     },
+    /// 35mm / 16mm motion-picture film stock: print emulation, `.cube` 3D LUTs, red-orange halation,
+    /// luminance-weighted silver-halide grain, gate weave, split-toning, and cinema aspect gates/sprockets.
+    #[serde(rename_all = "camelCase")]
+    FilmStock {
+        #[serde(default)]
+        stock: FilmStockLook,
+        /// Red-orange film-base highlight halation glow (0.0..=1.0).
+        halation: f32,
+        /// Luminance-weighted silver-halide film grain clumping (0.0..=1.0).
+        grain: f32,
+        /// Sub-pixel projector gate weave & micro exposure flicker (0.0..=1.0).
+        gate_weave: f32,
+        #[serde(default)]
+        gate: FilmGateFormat,
+        /// Optional split-tone shadow RGB tint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shadow_tint: Option<[u8; 3]>,
+        /// Optional split-tone highlight RGB tint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        highlight_tint: Option<[u8; 3]>,
+        /// Split-toning blend strength (0.0..=1.0).
+        #[serde(default)]
+        split_balance: f32,
+        /// Display name of imported `.cube` 3D LUT (optional).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lut_name: Option<String>,
+        /// Embedded `.cube` 3D LUT contents for self-contained projects & CLI renders (optional).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lut_cube: Option<String>,
+    },
+    /// Anamorphic cinema lens: thresholded horizontal streak flares, Black Pro-Mist frosted highlight
+    /// diffusion, tilt-shift selective focus plane, and animatable 9-blade mechanical iris wipe.
+    #[serde(rename_all = "camelCase")]
+    AnamorphicLens {
+        /// Horizontal anamorphic streak flare intensity (0.0..=1.5).
+        flare_intensity: f32,
+        /// Luminance floor for anamorphic flare streaks (0.2..=0.98).
+        flare_threshold: f32,
+        #[serde(default)]
+        flare_tint: AnamorphicFlareTint,
+        /// Black Pro-Mist highlight bloom diffusion (0.0..=1.0).
+        pro_mist: f32,
+        /// Tilt-shift selective focus blur outside focal plane (0.0..=1.0).
+        tilt_shift: f32,
+        /// Normalized vertical focal plane position (0.0..=1.0).
+        focus_y: f32,
+        /// 9-blade mechanical aperture opening (0.0 = closed iris wipe, 1.0 = wide open).
+        iris_open: f32,
+    },
+    /// Cinematic lighting & atmosphere: Film Noir Venetian blind gobos, volumetric sweeping searchlight,
+    /// ice-crystal light pillars, rain-on-lens droplets with clean trails, and animated analog light leaks.
+    #[serde(rename_all = "camelCase")]
+    NoirAtmosphere {
+        #[serde(default)]
+        mode: NoirAtmosphereMode,
+        /// Effect visibility / atmospheric density (0.0..=1.0).
+        intensity: f32,
+        /// Slat / beam / raindrop / leak spatial scale (0.3..=3.0).
+        scale: f32,
+        /// Projection or lighting azimuth angle in degrees (0.0..=180.0).
+        angle: f32,
+        /// Color temperature warmth (0.0 = cool steel/moonlight, 1.0 = warm tungsten/amber).
+        warmth: f32,
+        /// Seamless timeline loop animation speed (0.0..=4.0).
+        speed: f32,
+        /// Deterministic atmospheric layout seed.
+        seed: u32,
+    },
+    /// Convective Schlieren heat-haze mirage, shattered laminated lens spiderweb glass, or molten Kintsugi gold seams.
+    #[serde(rename_all = "camelCase")]
+    HeatFracture {
+        #[serde(default)]
+        mode: HeatFractureMode,
+        /// Distortion / fracture severity / gold seam width (0.0..=1.0).
+        amount: f32,
+        /// Plume / crack cell scale (0.3..=3.0).
+        scale: f32,
+        /// Seamless buoyant plume animation speed for Schlieren haze (0.0..=4.0).
+        speed: f32,
+        /// Deterministic fracture impact / plume seed.
+        seed: u32,
+    },
+    /// Macro optical & electronic display surfaces: coherent fiber-optic faceplate bundle, Trinitron
+    /// aperture grille, OLED PenTile subpixels, E-Ink microcapsules, and kiln-fused dichroic glass.
+    #[serde(rename_all = "camelCase")]
+    DisplayOptics {
+        #[serde(default)]
+        mode: DisplayOpticsMode,
+        /// Fiber / phosphor / subpixel pitch in canonical pixels (4.0..=32.0).
+        pitch: f32,
+        /// Optical structure / dichroic color-shift intensity (0.0..=1.0).
+        intensity: f32,
+        /// Optical orientation / dichroic viewing angle in degrees (0.0..=180.0).
+        angle: f32,
+    },
 }
 
 fn default_layer_mix() -> f32 {
@@ -1019,6 +1179,7 @@ pub enum AnimatableParam {
     DrawProgress,
     CompositorOpacity,
     FxMix,
+    CameraZoom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1860,6 +2021,66 @@ impl Default for GeneratorConfig {
     }
 }
 
+fn default_camera_zoom() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraConfig {
+    /// When true, applies cinema camera zoom, pan, rotation, and handheld drift to the input frame.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Base optical zoom factor (0.5..=3.0; 1.0 = neutral).
+    #[serde(default = "default_camera_zoom")]
+    pub zoom: f32,
+    /// Animated zoom delta across the loop (-0.6..=0.8).
+    #[serde(default)]
+    pub zoom_delta: f32,
+    /// Base horizontal pan offset (-0.5..=0.5 normalized width).
+    #[serde(default)]
+    pub pan_x: f32,
+    /// Base vertical pan offset (-0.5..=0.5 normalized height).
+    #[serde(default)]
+    pub pan_y: f32,
+    /// Animated horizontal pan sweep across the loop (-0.5..=0.5).
+    #[serde(default)]
+    pub pan_delta_x: f32,
+    /// Animated vertical pan sweep across the loop (-0.5..=0.5).
+    #[serde(default)]
+    pub pan_delta_y: f32,
+    /// Static camera roll rotation in degrees (-45.0..=45.0).
+    #[serde(default)]
+    pub rotation: f32,
+    /// Organic handheld micro-drift & breathing amplitude (0.0..=1.0).
+    #[serde(default)]
+    pub handheld: f32,
+    /// Animation speed cycles per loop (0.0..=4.0).
+    #[serde(default = "default_camera_zoom")]
+    pub speed: f32,
+    /// When true, pan/zoom oscillate smoothly back to start so loops close seamlessly.
+    #[serde(default = "default_true")]
+    pub seamless_loop: bool,
+}
+
+impl Default for CameraConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            zoom: 1.0,
+            zoom_delta: 0.16,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            pan_delta_x: 0.06,
+            pan_delta_y: 0.0,
+            rotation: 0.0,
+            handheld: 0.25,
+            speed: 1.0,
+            seamless_loop: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PipelineConfig {
@@ -1887,6 +2108,8 @@ pub struct PipelineConfig {
     pub generator: GeneratorConfig,
     #[serde(default)]
     pub compositor: CompositorConfig,
+    #[serde(default)]
+    pub camera: CameraConfig,
 }
 
 impl Default for PipelineConfig {
@@ -1906,6 +2129,7 @@ impl Default for PipelineConfig {
             plotter: PlotterConfig::default(),
             generator: GeneratorConfig::default(),
             compositor: CompositorConfig::default(),
+            camera: CameraConfig::default(),
         }
     }
 }

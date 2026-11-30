@@ -55,7 +55,13 @@ fn schema_exposes_full_agent_capabilities() {
     assert_eq!(schema["algorithms"].as_array().unwrap().len(), 67);
     assert_eq!(schema["asciiCharsets"].as_array().unwrap().len(), 48);
     assert_eq!(schema["temporalPatterns"].as_array().unwrap().len(), 9);
-    assert_eq!(schema["effectKinds"].as_array().unwrap().len(), 33);
+    assert_eq!(schema["effectKinds"].as_array().unwrap().len(), 38);
     assert_eq!(schema["generatorKinds"].as_array().unwrap().len(), 6);
     assert_eq!(schema["builtinPalettes"].as_array().unwrap().len(), 24);
+    assert_eq!(schema["filmStockLooks"].as_array().unwrap().len(), 7);
+    assert_eq!(schema["filmGateFormats"].as_array().unwrap().len(), 6);
+    assert_eq!(schema["anamorphicFlareTints"].as_array().unwrap().len(), 3);
+    assert_eq!(schema["noirAtmosphereModes"].as_array().unwrap().len(), 5);
+    assert_eq!(schema["heatFractureModes"].as_array().unwrap().len(), 3);
+    assert_eq!(schema["displayOpticsModes"].as_array().unwrap().len(), 5);
 }

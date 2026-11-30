@@ -20,25 +20,32 @@ import {
 import type {
   AlgorithmCategory,
   AlgorithmDescriptor,
+  AnamorphicFlareTint,
   AsciiCharset,
   BuiltinShape,
+  CameraConfig,
   CompositorBlend,
   CompositorMask,
   CvModelId,
   CvModelInfo,
   DiffractionMode,
   DisplacementMode,
+  DisplayOpticsMode,
   EffectKind,
   EffectLayer,
   EffectParams,
+  FilmGateFormat,
+  FilmStockLook,
   GeneratorKind,
   GraphiteBrushMode,
+  HeatFractureMode,
   HudBoxStyle,
   HudDetectMode,
   HudFillMode,
   HudProfile,
   KineticTypeLayout,
   LenticularMode,
+  NoirAtmosphereMode,
   Palette,
   PaperFoldLayout,
   PipelineConfig,
@@ -97,6 +104,7 @@ export interface RackDockProps {
   onAddEffect: (kind: EffectKind) => void;
   onTogglePlay: () => void;
   onToggleTimeline: () => void;
+  onLoadCubeLut?: () => Promise<{ name: string; cube: string } | null>;
   cvModels?: CvModelInfo[];
   installingCvModel?: CvModelId | null;
   onInstallCvModel?: (model: CvModelId) => void;
@@ -150,6 +158,11 @@ const FX_PICKER: { kind: EffectKind; label: string; group: string }[] = [
   { kind: "lenticular", label: "Lenticular / Fresnel", group: "OPTICS" },
   { kind: "diffraction", label: "Diffraction / Polarizer", group: "OPTICS" },
   { kind: "calcite_split", label: "Calcite Double-Image", group: "OPTICS" },
+  { kind: "film_stock", label: "Film Stock & 3D LUT", group: "CINEMA" },
+  { kind: "anamorphic_lens", label: "Anamorphic & Iris", group: "CINEMA" },
+  { kind: "noir_atmosphere", label: "Noir & Rain Atmosphere", group: "CINEMA" },
+  { kind: "heat_fracture", label: "Heat Mirage / Fracture", group: "CINEMA" },
+  { kind: "display_optics", label: "Display & Dichroic Optics", group: "OPTICS" },
   { kind: "pixel_disintegrate", label: "Pixel Disintegrate", group: "ANIM" },
   { kind: "corona_pulse", label: "Corona Pulse", group: "ANIM" },
   { kind: "scanline_melt", label: "Scanline Melt", group: "ANIM" },
@@ -284,6 +297,16 @@ function fxTitle(kind: EffectKind): string {
       return "FX · DIFFRACTION";
     case "calcite_split":
       return "FX · CALCITE PRISM";
+    case "film_stock":
+      return "FX · FILM STOCK & LUT";
+    case "anamorphic_lens":
+      return "FX · ANAMORPHIC LENS";
+    case "noir_atmosphere":
+      return "FX · NOIR ATMOSPHERE";
+    case "heat_fracture":
+      return "FX · HEAT / FRACTURE";
+    case "display_optics":
+      return "FX · DISPLAY OPTICS";
   }
 }
 
@@ -311,6 +334,7 @@ export function RackDock({
   onAddEffect,
   onTogglePlay,
   onToggleTimeline,
+  onLoadCubeLut,
   cvModels = [],
   installingCvModel = null,
   onInstallCvModel,
@@ -1037,6 +1061,170 @@ export function RackDock({
         </div>
         )}
 
+        {/* ═══ MODULE 00B: CAMERA MOTION (when enabled) ═══ */}
+        {config.camera?.enabled && (() => {
+          const cam: CameraConfig = config.camera;
+          const patchCam = (patch: Partial<CameraConfig>) =>
+            onChangeConfig((p) => ({
+              ...p,
+              camera: {
+                enabled: true,
+                zoom: 1.0,
+                zoomDelta: 0.16,
+                panX: 0.0,
+                panY: 0.0,
+                panDeltaX: 0.06,
+                panDeltaY: 0.0,
+                rotation: 0.0,
+                handheld: 0.25,
+                speed: 1.0,
+                seamlessLoop: true,
+                ...(p.camera ?? {}),
+                ...patch,
+              },
+            }));
+          return (
+            <div
+              ref={(el) => {
+                modRefs.current["camera"] = el;
+              }}
+              className={`rk-mod rk-mod-tone ${activeModule === "camera" ? "is-focused" : ""}`}
+              onClick={() => onFocusModule("camera")}
+            >
+              <div className="rk-mod-hdr">
+                <span className="rk-mod-title">
+                  <span className="rk-num">00B</span>CAMERA
+                </span>
+                <div className="rk-mod-tools">
+                  <button
+                    className={`rk-chip-btn ${cam.seamlessLoop ? "is-on" : ""}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      patchCam({ seamlessLoop: !cam.seamlessLoop });
+                    }}
+                    title="Oscillate smoothly back to start for seamless loops"
+                  >
+                    LOOP
+                  </button>
+                  <button
+                    className="rk-icon-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      patchCam({ enabled: false });
+                    }}
+                    title="Disable Camera Motion"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="rk-mod-body">
+                <div className="rk-knob-row">
+                  <RotaryKnob
+                    accent="acid"
+                    label="ZOOM"
+                    value={cam.zoom}
+                    min={0.5}
+                    max={3.0}
+                    step={0.02}
+                    defaultValue={1.0}
+                    size={40}
+                    display={`${cam.zoom.toFixed(2)}×`}
+                    onChange={(zoom) => patchCam({ zoom })}
+                  />
+                  <RotaryKnob
+                    accent="acid"
+                    label="Z-SWP"
+                    value={cam.zoomDelta}
+                    min={-0.6}
+                    max={0.8}
+                    step={0.02}
+                    defaultValue={0.16}
+                    size={40}
+                    display={`${cam.zoomDelta >= 0 ? "+" : ""}${cam.zoomDelta.toFixed(2)}`}
+                    onChange={(zoomDelta) => patchCam({ zoomDelta })}
+                  />
+                  <RotaryKnob
+                    accent="acid"
+                    label="PAN X"
+                    value={cam.panDeltaX}
+                    min={-0.5}
+                    max={0.5}
+                    step={0.01}
+                    defaultValue={0.06}
+                    size={40}
+                    display={`${Math.round(cam.panDeltaX * 100)}%`}
+                    onChange={(panDeltaX) => patchCam({ panDeltaX })}
+                  />
+                  <RotaryKnob
+                    accent="acid"
+                    label="PAN Y"
+                    value={cam.panDeltaY}
+                    min={-0.5}
+                    max={0.5}
+                    step={0.01}
+                    defaultValue={0.0}
+                    size={40}
+                    display={`${Math.round(cam.panDeltaY * 100)}%`}
+                    onChange={(panDeltaY) => patchCam({ panDeltaY })}
+                  />
+                </div>
+                <div className="rk-knob-row">
+                  <RotaryKnob
+                    accent="acid"
+                    label="ROLL"
+                    value={cam.rotation}
+                    min={-45}
+                    max={45}
+                    step={0.5}
+                    defaultValue={0}
+                    size={40}
+                    display={`${cam.rotation >= 0 ? "+" : ""}${cam.rotation.toFixed(1)}°`}
+                    onChange={(rotation) => patchCam({ rotation })}
+                  />
+                  <RotaryKnob
+                    accent="acid"
+                    label="DRIFT"
+                    value={cam.handheld}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    defaultValue={0.25}
+                    size={40}
+                    display={`${Math.round(cam.handheld * 100)}%`}
+                    onChange={(handheld) => patchCam({ handheld })}
+                  />
+                  <RotaryKnob
+                    accent="acid"
+                    label="SPEED"
+                    value={cam.speed}
+                    min={0}
+                    max={4}
+                    step={0.25}
+                    defaultValue={1.0}
+                    size={40}
+                    display={`${cam.speed.toFixed(2)}×`}
+                    onChange={(speed) => patchCam({ speed })}
+                  />
+                  <RotaryKnob
+                    accent="acid"
+                    label="OFF X"
+                    value={cam.panX}
+                    min={-0.5}
+                    max={0.5}
+                    step={0.01}
+                    defaultValue={0}
+                    size={40}
+                    display={`${Math.round(cam.panX * 100)}%`}
+                    onChange={(panX) => patchCam({ panX })}
+                  />
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* ═══ MODULE 01: PRE-TONE ═══ */}
         <div
           ref={(el) => {
@@ -1050,6 +1238,34 @@ export function RackDock({
               <span className="rk-num">01</span>PRE-TONE
             </span>
             <div className="rk-mod-tools">
+              <button
+                className={`rk-chip-btn ${config.camera?.enabled ? "is-on" : ""}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onChangeConfig((p) => {
+                    const base: CameraConfig = p.camera ?? {
+                      enabled: false,
+                      zoom: 1.0,
+                      zoomDelta: 0.16,
+                      panX: 0.0,
+                      panY: 0.0,
+                      panDeltaX: 0.06,
+                      panDeltaY: 0.0,
+                      rotation: 0.0,
+                      handheld: 0.25,
+                      speed: 1.0,
+                      seamlessLoop: true,
+                    };
+                    return {
+                      ...p,
+                      camera: { ...base, enabled: !base.enabled },
+                    };
+                  });
+                }}
+                title="Toggle Cinema Camera Motion (pan, zoom, roll, handheld drift)"
+              >
+                CAM
+              </button>
               <button
                 className={`rk-chip-btn ${config.preAdjust.invert ? "is-on" : ""}`}
                 onClick={(e) => {
@@ -3293,6 +3509,7 @@ export function RackDock({
                 onChange={(nextParams) =>
                   updateFxLayer(layer.id, (l) => ({ ...l, params: nextParams }))
                 }
+                onLoadCubeLut={onLoadCubeLut}
                 cvModels={cvModels}
                 installingCvModel={installingCvModel}
                 onInstallCvModel={onInstallCvModel}
@@ -3638,12 +3855,14 @@ export function RackDock({
 function FxRackModuleBody({
   params,
   onChange,
+  onLoadCubeLut,
   cvModels = [],
   installingCvModel = null,
   onInstallCvModel,
 }: {
   params: EffectParams;
   onChange: (next: EffectParams) => void;
+  onLoadCubeLut?: () => Promise<{ name: string; cube: string } | null>;
   cvModels?: CvModelInfo[];
   installingCvModel?: CvModelId | null;
   onInstallCvModel?: (model: CvModelId) => void;
@@ -6306,6 +6525,516 @@ function FxRackModuleBody({
           />
         </div>
       );
+
+    case "film_stock": {
+      const stockLooks: { id: FilmStockLook; label: string }[] = [
+        { id: "kodak2383", label: "2383" },
+        { id: "cinestill800_t", label: "800T" },
+        { id: "fuji_eterna", label: "ETERNA" },
+        { id: "bleach_bypass", label: "BLEACH" },
+        { id: "technicolor2_strip", label: "2-STRP" },
+        { id: "tri_x400", label: "TRI-X" },
+        { id: "none", label: "RAW" },
+      ];
+      const gateFormats: { id: FilmGateFormat; label: string }[] = [
+        { id: "none", label: "OFF" },
+        { id: "scope239", label: "2.39" },
+        { id: "flat185", label: "1.85" },
+        { id: "academy43", label: "4:3" },
+        { id: "super16_sprockets", label: "S16" },
+        { id: "film35_sprockets", label: "35MM" },
+      ];
+      const splitBalance = params.splitBalance ?? 0;
+      const shadowTint = params.shadowTint ?? [18, 52, 76];
+      const highlightTint = params.highlightTint ?? [255, 214, 162];
+      return (
+        <>
+          <div className="rk-seg-row">
+            {stockLooks.map((st) => (
+              <button
+                key={st.id}
+                className={`rk-seg-btn ${params.stock === st.id ? "is-coral" : ""}`}
+                onClick={() => onChange({ ...params, stock: st.id })}
+              >
+                {st.label}
+              </button>
+            ))}
+          </div>
+          <div className="rk-seg-row">
+            {gateFormats.map((gt) => (
+              <button
+                key={gt.id}
+                className={`rk-seg-btn ${params.gate === gt.id ? "is-coral" : ""}`}
+                onClick={() => onChange({ ...params, gate: gt.id })}
+              >
+                {gt.label}
+              </button>
+            ))}
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob
+              accent="coral"
+              label="HALAT"
+              value={params.halation}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.42}
+              size={42}
+              display={`${Math.round(params.halation * 100)}%`}
+              onChange={(halation) => onChange({ ...params, halation })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="GRAIN"
+              value={params.grain}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.34}
+              size={42}
+              display={`${Math.round(params.grain * 100)}%`}
+              onChange={(grain) => onChange({ ...params, grain })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="WEAVE"
+              value={params.gateWeave}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.2}
+              size={42}
+              display={`${Math.round(params.gateWeave * 100)}%`}
+              onChange={(gateWeave) => onChange({ ...params, gateWeave })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="SPLIT"
+              value={splitBalance}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0}
+              size={42}
+              display={`${Math.round(splitBalance * 100)}%`}
+              onChange={(nextSplit) =>
+                onChange({
+                  ...params,
+                  splitBalance: nextSplit,
+                  shadowTint: params.shadowTint ?? shadowTint,
+                  highlightTint: params.highlightTint ?? highlightTint,
+                })
+              }
+            />
+          </div>
+          <div className="rk-seg-row">
+            <label className="rk-inline-color" title="Split-tone shadows">
+              <span>SHAD</span>
+              <input
+                type="color"
+                className="rk-color-well"
+                value={rgbToHex(shadowTint)}
+                onChange={(e) => {
+                  const rgb = hexToRgb(e.target.value);
+                  if (rgb) {
+                    onChange({
+                      ...params,
+                      shadowTint: rgb,
+                      splitBalance: splitBalance > 0.01 ? splitBalance : 0.35,
+                    });
+                  }
+                }}
+              />
+            </label>
+            <label className="rk-inline-color" title="Split-tone highlights">
+              <span>HIGH</span>
+              <input
+                type="color"
+                className="rk-color-well"
+                value={rgbToHex(highlightTint)}
+                onChange={(e) => {
+                  const rgb = hexToRgb(e.target.value);
+                  if (rgb) {
+                    onChange({
+                      ...params,
+                      highlightTint: rgb,
+                      splitBalance: splitBalance > 0.01 ? splitBalance : 0.35,
+                    });
+                  }
+                }}
+              />
+            </label>
+            {onLoadCubeLut && (
+              <button
+                className={`rk-chip-btn ${params.lutCube ? "is-on" : ""}`}
+                onClick={() => {
+                  void onLoadCubeLut().then((res) => {
+                    if (res) {
+                      onChange({
+                        ...params,
+                        lutName: res.name,
+                        lutCube: res.cube,
+                      });
+                    }
+                  });
+                }}
+                title="Import external .cube 3D LUT file"
+              >
+                <Upload size={10} /> {params.lutName ? params.lutName.slice(0, 10) : ".CUBE"}
+              </button>
+            )}
+            {params.lutCube && (
+              <button
+                className="rk-icon-btn"
+                onClick={() =>
+                  onChange({ ...params, lutName: null, lutCube: null })
+                }
+                title="Clear loaded .cube 3D LUT"
+              >
+                <X size={10} />
+              </button>
+            )}
+          </div>
+        </>
+      );
+    }
+
+    case "anamorphic_lens": {
+      const flareTints: { id: AnamorphicFlareTint; label: string }[] = [
+        { id: "cobalt_blue", label: "COBALT" },
+        { id: "warm_amber", label: "AMBER" },
+        { id: "natural", label: "NAT" },
+      ];
+      return (
+        <>
+          <div className="rk-seg-row">
+            {flareTints.map((ft) => (
+              <button
+                key={ft.id}
+                className={`rk-seg-btn ${params.flareTint === ft.id ? "is-coral" : ""}`}
+                onClick={() => onChange({ ...params, flareTint: ft.id })}
+              >
+                {ft.label}
+              </button>
+            ))}
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob
+              accent="coral"
+              label="FLARE"
+              value={params.flareIntensity}
+              min={0}
+              max={1.5}
+              step={0.02}
+              defaultValue={0.62}
+              size={42}
+              display={`${Math.round(params.flareIntensity * 100)}%`}
+              onChange={(flareIntensity) => onChange({ ...params, flareIntensity })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="THRESH"
+              value={params.flareThreshold}
+              min={0.2}
+              max={0.98}
+              step={0.02}
+              defaultValue={0.7}
+              size={42}
+              display={`${Math.round(params.flareThreshold * 100)}%`}
+              onChange={(flareThreshold) => onChange({ ...params, flareThreshold })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="MIST"
+              value={params.proMist}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.35}
+              size={42}
+              display={`${Math.round(params.proMist * 100)}%`}
+              onChange={(proMist) => onChange({ ...params, proMist })}
+            />
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob
+              accent="coral"
+              label="TILT"
+              value={params.tiltShift}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.25}
+              size={42}
+              display={`${Math.round(params.tiltShift * 100)}%`}
+              onChange={(tiltShift) => onChange({ ...params, tiltShift })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="FOCUS"
+              value={params.focusY}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.5}
+              size={42}
+              display={`${Math.round(params.focusY * 100)}%`}
+              onChange={(focusY) => onChange({ ...params, focusY })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="IRIS"
+              value={params.irisOpen}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={1.0}
+              size={42}
+              display={`${Math.round(params.irisOpen * 100)}%`}
+              onChange={(irisOpen) => onChange({ ...params, irisOpen })}
+            />
+          </div>
+        </>
+      );
+    }
+
+    case "noir_atmosphere": {
+      const noirModes: { id: NoirAtmosphereMode; label: string }[] = [
+        { id: "venetian_blinds", label: "BLINDS" },
+        { id: "searchlight", label: "BEAM" },
+        { id: "light_pillars", label: "PILLAR" },
+        { id: "rain_lens", label: "RAIN" },
+        { id: "light_leak", label: "LEAK" },
+      ];
+      return (
+        <>
+          <div className="rk-seg-row">
+            {noirModes.map((nm) => (
+              <button
+                key={nm.id}
+                className={`rk-seg-btn ${params.mode === nm.id ? "is-coral" : ""}`}
+                onClick={() => onChange({ ...params, mode: nm.id })}
+              >
+                {nm.label}
+              </button>
+            ))}
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob
+              accent="coral"
+              label="AMT"
+              value={params.intensity}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.65}
+              size={42}
+              display={`${Math.round(params.intensity * 100)}%`}
+              onChange={(intensity) => onChange({ ...params, intensity })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="SCALE"
+              value={params.scale}
+              min={0.3}
+              max={3.0}
+              step={0.05}
+              defaultValue={1.0}
+              size={42}
+              display={`${params.scale.toFixed(2)}×`}
+              onChange={(scale) => onChange({ ...params, scale })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="ANGLE"
+              value={params.angle}
+              min={0}
+              max={180}
+              step={2}
+              defaultValue={18}
+              size={42}
+              display={`${Math.round(params.angle)}°`}
+              onChange={(angle) => onChange({ ...params, angle })}
+            />
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob
+              accent="coral"
+              label="WARM"
+              value={params.warmth}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.42}
+              size={42}
+              display={`${Math.round(params.warmth * 100)}%`}
+              onChange={(warmth) => onChange({ ...params, warmth })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="SPEED"
+              value={params.speed}
+              min={0}
+              max={4}
+              step={0.25}
+              defaultValue={1.0}
+              size={42}
+              display={`${params.speed.toFixed(2)}×`}
+              onChange={(speed) => onChange({ ...params, speed })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="SEED"
+              value={params.seed}
+              min={1}
+              max={999}
+              step={1}
+              defaultValue={42}
+              size={42}
+              display={`#${Math.round(params.seed)}`}
+              onChange={(seed) => onChange({ ...params, seed: Math.round(seed) })}
+            />
+          </div>
+        </>
+      );
+    }
+
+    case "heat_fracture": {
+      const heatModes: { id: HeatFractureMode; label: string }[] = [
+        { id: "schlieren_haze", label: "MIRAGE" },
+        { id: "shattered_glass", label: "GLASS" },
+        { id: "kintsugi_gold", label: "KINTSUGI" },
+      ];
+      return (
+        <>
+          <div className="rk-seg-row">
+            {heatModes.map((hm) => (
+              <button
+                key={hm.id}
+                className={`rk-seg-btn ${params.mode === hm.id ? "is-coral" : ""}`}
+                onClick={() => onChange({ ...params, mode: hm.id })}
+              >
+                {hm.label}
+              </button>
+            ))}
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob
+              accent="coral"
+              label="AMT"
+              value={params.amount}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.55}
+              size={42}
+              display={`${Math.round(params.amount * 100)}%`}
+              onChange={(amount) => onChange({ ...params, amount })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="SCALE"
+              value={params.scale}
+              min={0.3}
+              max={3.0}
+              step={0.05}
+              defaultValue={1.0}
+              size={42}
+              display={`${params.scale.toFixed(2)}×`}
+              onChange={(scale) => onChange({ ...params, scale })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="SPEED"
+              value={params.speed}
+              min={0}
+              max={4}
+              step={0.25}
+              defaultValue={1.0}
+              size={42}
+              display={`${params.speed.toFixed(2)}×`}
+              onChange={(speed) => onChange({ ...params, speed })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="SEED"
+              value={params.seed}
+              min={1}
+              max={999}
+              step={1}
+              defaultValue={42}
+              size={42}
+              display={`#${Math.round(params.seed)}`}
+              onChange={(seed) => onChange({ ...params, seed: Math.round(seed) })}
+            />
+          </div>
+        </>
+      );
+    }
+
+    case "display_optics": {
+      const displayModes: { id: DisplayOpticsMode; label: string }[] = [
+        { id: "fiber_optic", label: "FIBER" },
+        { id: "trinitron_grille", label: "TRINI" },
+        { id: "oled_pentile", label: "OLED" },
+        { id: "e_ink_stipple", label: "E-INK" },
+        { id: "dichroic_glass", label: "DICHRO" },
+      ];
+      return (
+        <>
+          <div className="rk-seg-row">
+            {displayModes.map((dm) => (
+              <button
+                key={dm.id}
+                className={`rk-seg-btn ${params.mode === dm.id ? "is-coral" : ""}`}
+                onClick={() => onChange({ ...params, mode: dm.id })}
+              >
+                {dm.label}
+              </button>
+            ))}
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob
+              accent="coral"
+              label="PITCH"
+              value={params.pitch}
+              min={4}
+              max={32}
+              step={0.5}
+              defaultValue={11}
+              size={44}
+              display={`${params.pitch.toFixed(1)}px`}
+              onChange={(pitch) => onChange({ ...params, pitch })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="AMT"
+              value={params.intensity}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.72}
+              size={44}
+              display={`${Math.round(params.intensity * 100)}%`}
+              onChange={(intensity) => onChange({ ...params, intensity })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="ANGLE"
+              value={params.angle}
+              min={0}
+              max={180}
+              step={2}
+              defaultValue={24}
+              size={44}
+              display={`${Math.round(params.angle)}°`}
+              onChange={(angle) => onChange({ ...params, angle })}
+            />
+          </div>
+        </>
+      );
+    }
 
     case "ascii_overlay": {
       const quickCharsets: { id: string; label: string }[] = [

@@ -245,6 +245,10 @@ pub fn apply_modulators_to_config(
                         layer.mix = (layer.mix + delta * 0.85).clamp(0.0, 1.0);
                     }
                 }
+                AnimatableParam::CameraZoom => {
+                    cfg.camera.enabled = true;
+                    cfg.camera.zoom = (cfg.camera.zoom + delta * 0.65).clamp(0.5, 3.0);
+                }
             },
             ModulatorTarget::EffectParam { layer_index, param } => {
                 if let Some(layer) = cfg.effect_stack.get_mut(*layer_index) {
@@ -610,6 +614,66 @@ fn modulate_effect_params(params: &mut EffectParams, slot: EffectModParam, delta
             EffectModParam::Scale => *balance = (*balance + delta * 0.6).clamp(0.0, 1.0),
             EffectModParam::Angle => *angle = (*angle + delta * 180.0).rem_euclid(360.0),
             _ => *separation = (*separation + delta * 22.0).clamp(0.0, 48.0),
+        },
+        EffectParams::FilmStock {
+            halation,
+            grain,
+            gate_weave,
+            split_balance,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *grain = (*grain + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Scale => *split_balance = (*split_balance + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Speed => *gate_weave = (*gate_weave + delta * 0.6).clamp(0.0, 1.0),
+            _ => *halation = (*halation + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::AnamorphicLens {
+            flare_intensity,
+            pro_mist,
+            tilt_shift,
+            focus_y,
+            iris_open,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *pro_mist = (*pro_mist + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Scale => *tilt_shift = (*tilt_shift + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Angle => *focus_y = (*focus_y + delta * 0.5).clamp(0.0, 1.0),
+            EffectModParam::Speed => *iris_open = (*iris_open + delta * 0.7).clamp(0.0, 1.0),
+            _ => *flare_intensity = (*flare_intensity + delta * 0.85).clamp(0.0, 1.5),
+        },
+        EffectParams::NoirAtmosphere {
+            intensity,
+            scale,
+            angle,
+            warmth,
+            speed,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *warmth = (*warmth + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Scale => *scale = (*scale + delta * 1.2).clamp(0.3, 3.0),
+            EffectModParam::Angle => *angle = (*angle + delta * 90.0).rem_euclid(180.0),
+            EffectModParam::Speed => *speed = (*speed + delta * 1.5).clamp(0.0, 4.0),
+            _ => *intensity = (*intensity + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::HeatFracture {
+            amount,
+            scale,
+            speed,
+            ..
+        } => match slot {
+            EffectModParam::Scale => *scale = (*scale + delta * 1.2).clamp(0.3, 3.0),
+            EffectModParam::Speed => *speed = (*speed + delta * 1.5).clamp(0.0, 4.0),
+            _ => *amount = (*amount + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::DisplayOptics {
+            pitch,
+            intensity,
+            angle,
+            ..
+        } => match slot {
+            EffectModParam::Scale => *pitch = (*pitch + delta * 14.0).clamp(4.0, 32.0),
+            EffectModParam::Angle => *angle = (*angle + delta * 90.0).rem_euclid(180.0),
+            _ => *intensity = (*intensity + delta * 0.6).clamp(0.0, 1.0),
         },
     }
 }

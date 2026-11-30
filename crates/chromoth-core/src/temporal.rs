@@ -206,6 +206,10 @@ pub fn evaluate_config_at_frame(base: &PipelineConfig, frame_index: u32) -> Pipe
                     layer.mix = clamped;
                 }
             }
+            AnimatableParam::CameraZoom => {
+                cfg.camera.enabled = true;
+                cfg.camera.zoom = val.clamp(0.5, 3.0);
+            }
         }
     }
     cfg
@@ -345,7 +349,9 @@ pub fn snap_config_to_seamless_loop(cfg: &mut PipelineConfig) -> usize {
             | EffectParams::AsciiOverlay { speed, .. }
             | EffectParams::Displacement { speed, .. }
             | EffectParams::SlitScan { speed, .. }
-            | EffectParams::Diffraction { speed, .. } => {
+            | EffectParams::Diffraction { speed, .. }
+            | EffectParams::NoirAtmosphere { speed, .. }
+            | EffectParams::HeatFracture { speed, .. } => {
                 if snap_nonzero_int(speed, 4.0) {
                     changes += 1;
                 }
@@ -387,6 +393,15 @@ pub fn snap_config_to_seamless_loop(cfg: &mut PipelineConfig) -> usize {
     }
     if cfg.temporal.enabled && snap_nonzero_int(&mut cfg.temporal.speed, 4.0) {
         changes += 1;
+    }
+    if cfg.camera.enabled {
+        if !cfg.camera.seamless_loop {
+            cfg.camera.seamless_loop = true;
+            changes += 1;
+        }
+        if snap_nonzero_int(&mut cfg.camera.speed, 4.0) {
+            changes += 1;
+        }
     }
 
     // 4. Close every keyframe track so end_frame returns cleanly to start value (and dedupe per frame)
