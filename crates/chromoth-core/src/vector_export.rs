@@ -4,7 +4,6 @@ use std::fmt::Write as FmtWrite;
 use serde::{Deserialize, Serialize};
 
 use crate::adjust::{apply_pre_adjust, compute_spatial_scale};
-use crate::generators::render_generator_frame;
 use crate::modulators::apply_modulators_to_config;
 use crate::palette::{luminance, luminance_u8, PaletteSampler};
 use crate::palette_io::{format_hex_color, slugify_id};
@@ -213,19 +212,8 @@ pub fn export_riso_plates_to_svg_with_context(
     let mut effective = evaluate_config_at_frame(config, frame_index);
     apply_modulators_to_config(&mut effective, frame_index, audio);
 
-    let generated = if effective.generator.enabled {
-        Some(render_generator_frame(
-            source.width,
-            source.height,
-            &effective.generator,
-            frame_index,
-            effective.timeline.total_frames,
-        ))
-    } else {
-        None
-    };
-    let working = generated.as_ref().unwrap_or(source);
-    let adjusted = apply_pre_adjust(working, &effective.pre_adjust);
+    let working = crate::pipeline::prepare_working_source_cow(source, &effective, frame_index);
+    let adjusted = apply_pre_adjust(working.as_ref(), &effective.pre_adjust);
     let palette_ramp = if effective.riso.sync_palette {
         Some(
             crate::palette::PaletteSampler::from_config_with_palettes(
@@ -370,19 +358,8 @@ pub fn export_plotter_to_svg_with_context(
 ) -> SvgExportResult {
     let mut effective = evaluate_config_at_frame(config, frame_index);
     apply_modulators_to_config(&mut effective, frame_index, audio);
-    let generated = if effective.generator.enabled {
-        Some(render_generator_frame(
-            source.width,
-            source.height,
-            &effective.generator,
-            frame_index,
-            effective.timeline.total_frames,
-        ))
-    } else {
-        None
-    };
-    let working = generated.as_ref().unwrap_or(source);
-    let adjusted = apply_pre_adjust(working, &effective.pre_adjust);
+    let working = crate::pipeline::prepare_working_source_cow(source, &effective, frame_index);
+    let adjusted = apply_pre_adjust(working.as_ref(), &effective.pre_adjust);
     let spatial_scale = compute_spatial_scale(
         source.width,
         source.height,

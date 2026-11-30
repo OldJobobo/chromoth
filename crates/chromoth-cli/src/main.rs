@@ -12,12 +12,13 @@ use chromoth_core::{
     export_image_to_path, export_palette_bytes, export_plotter_to_svg_with_palettes,
     export_riso_plates_to_svg_with_palettes, extract_palette, generate_sample_image,
     import_palette_bytes, import_preset_bytes, load_project_file, ping_pong_sequence,
-    render_ascii_text, render_frame_at_time, render_frame_deterministic,
+    read_regular_file_bounded, render_ascii_text, render_frame_at_time, render_frame_deterministic,
     render_frame_with_context, render_generator_frame, run_batch_processing, save_project_bytes,
     seamless_blend_weight, snap_config_to_seamless_loop, validate_pipeline_config,
     write_bytes_atomic, BatchOutputFormat, BatchResizeMode, ControlRequest, ControlResponse,
     CvModelId, ExportFormat, ImageFrame, LoopMode, Palette, PaletteExtractionMethod,
     PaletteFileFormat, PipelineConfig, QuantizeMode, RenderMode, SvgExportMode, VideoFrameContext,
+    MAX_PRESET_FILE_BYTES,
 };
 
 const MAX_CLI_ANIM_FRAMES: u32 = 18_000;
@@ -818,12 +819,16 @@ fn run(cli: Cli) -> Result<(), String> {
                     );
                 } else {
                     for m in &status {
-                        let state = if m.installed { "INSTALLED" } else { "NOT INSTALLED" };
+                        let state = match m.status.as_str() {
+                            "ready" => "VERIFIED",
+                            "invalid" => "INVALID/SHA",
+                            _ => "MISSING",
+                        };
                         println!(
                             "{:<28} {:<14} {:.1} KiB  {}",
                             m.name,
                             state,
-                            if m.installed {
+                            if m.size_bytes > 0 {
                                 m.size_bytes as f64 / 1024.0
                             } else {
                                 m.expected_bytes as f64 / 1024.0
@@ -1297,12 +1302,11 @@ fn load_base_config_unpatched(
     config_path: Option<&Path>,
 ) -> Result<PipelineConfig, String> {
     let cfg: PipelineConfig = if let Some(path) = config_path {
-        let bytes = std::fs::read(path).map_err(|e| format!("Failed to read config: {e}"))?;
-        if let Ok(p) = import_preset_bytes(&path.to_string_lossy(), &bytes) {
-            p.config
-        } else {
-            serde_json::from_slice(&bytes).map_err(|e| format!("Invalid config JSON: {e}"))?
-        }
+        let bytes = read_regular_file_bounded(path, MAX_PRESET_FILE_BYTES as u64)
+            .map_err(|e| format!("Failed to read config: {e}"))?;
+        import_preset_bytes(&path.to_string_lossy(), &bytes)
+            .map_err(|e| format!("Invalid config JSON: {e}"))?
+            .config
     } else if let Some(pid) = preset {
         builtin_presets()
             .into_iter()

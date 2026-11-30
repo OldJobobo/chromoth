@@ -237,6 +237,29 @@ pub fn validate_pipeline_config(config: &PipelineConfig) -> Result<(), DitherErr
             config.timeline.fps
         )));
     }
+    for layer in &config.effect_stack {
+        if let EffectParams::FilmStock {
+            lut_cube: Some(cube),
+            ..
+        } = &layer.params
+        {
+            if cube.len() > crate::cinema_fx::MAX_LUT_CUBE_BYTES {
+                return Err(DitherError::DecodeError(format!(
+                    "Embedded .cube 3D LUT in FX layer '{}' exceeds {} MiB safety limit",
+                    layer.id,
+                    crate::cinema_fx::MAX_LUT_CUBE_BYTES / (1024 * 1024)
+                )));
+            }
+            if !cube.trim().is_empty() {
+                crate::cinema_fx::Lut3D::parse_cube(cube).map_err(|e| {
+                    DitherError::DecodeError(format!(
+                        "Invalid embedded .cube 3D LUT in FX layer '{}': {e}",
+                        layer.id
+                    ))
+                })?;
+            }
+        }
+    }
     Ok(())
 }
 

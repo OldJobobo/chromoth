@@ -327,6 +327,8 @@ export interface CvModelInfo {
   filename: string;
   path: string;
   installed: boolean;
+  verified?: boolean;
+  status?: "ready" | "missing" | "invalid" | string;
   sizeBytes: number;
   expectedBytes: number;
 }

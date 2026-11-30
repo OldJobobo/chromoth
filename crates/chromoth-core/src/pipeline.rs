@@ -1,4 +1,6 @@
-use std::io::Cursor;
+use std::borrow::Cow;
+use std::fs::OpenOptions;
+use std::io::{Cursor, Read};
 use std::path::Path;
 use std::time::Instant;
 
@@ -14,7 +16,7 @@ use crate::adjust::{
 use crate::algorithms::dispatch_algorithm;
 use crate::ascii::render_ascii_frame_scaled;
 use crate::effects::{
-    apply_compositor_with_scale, apply_effect_stack_with_raw_source, VideoFrameContext,
+    apply_compositor_with_scale, apply_effect_stack_with_sources, VideoFrameContext,
 };
 use crate::generators::render_generator_frame;
 use crate::modulators::apply_modulators_to_config;
@@ -90,6 +92,77 @@ pub fn render_frame_at_time(
     render_frame_with_context(source, config, extra_palettes, frame_index, max_preview_dim, None)
 }
 
+/// Opens a path non-blockingly on Unix, verifies the opened descriptor is a regular file,
+/// and reads at most `max_bytes` bytes (returning an error if the file exceeds `max_bytes`).
+pub fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const O_NONBLOCK: i32 = 0o4000;
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        const O_NONBLOCK: i32 = 0x0004;
+        opts.custom_flags(O_NONBLOCK);
+    }
+    let mut file = opts
+        .open(path)
+        .map_err(|e| format!("Failed opening '{}': {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Failed reading metadata for '{}': {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("'{}' is not a regular file", path.display()));
+    }
+    let cap = max_bytes.saturating_add(1);
+    let mut buf = Vec::with_capacity((meta.len().min(max_bytes)) as usize);
+    file.by_ref()
+        .take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(format!(
+            "'{}' exceeds maximum allowed size ({max_bytes} bytes)",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
+
+/// Shared pre-engine source preparation stage (active procedural generator + camera motion).
+/// Borrows `source` without copying when both generator and camera are disabled.
+pub fn prepare_working_source_cow<'a>(
+    source: &'a ImageFrame,
+    effective: &PipelineConfig,
+    frame_index: u32,
+) -> Cow<'a, ImageFrame> {
+    if !effective.generator.enabled && !effective.camera.enabled {
+        return Cow::Borrowed(source);
+    }
+    let base: Cow<'a, ImageFrame> = if effective.generator.enabled {
+        Cow::Owned(render_generator_frame(
+            source.width,
+            source.height,
+            &effective.generator,
+            frame_index,
+            effective.timeline.total_frames,
+        ))
+    } else {
+        Cow::Borrowed(source)
+    };
+    if effective.camera.enabled {
+        Cow::Owned(crate::cinema_fx::apply_camera_motion(
+            base.as_ref(),
+            &effective.camera,
+            frame_index,
+            effective.timeline.total_frames,
+        ))
+    } else {
+        base
+    }
+}
+
 /// Full context-aware rendering pipeline supporting multi-frame video time-sculpting
 /// (`SlitScan`, `Datamosh`, `FeedbackLoop`) and audio-reactive modulators.
 pub fn render_frame_with_context(
@@ -108,30 +181,65 @@ pub fn render_frame_with_context(
         video_ctx.and_then(|ctx| ctx.audio),
     );
 
-    let working = match max_preview_dim {
-        Some(limit) if limit > 0 => resize_frame_if_needed(source, limit),
-        _ => source.clone(),
+    let resized: Cow<'_, ImageFrame> = match max_preview_dim {
+        Some(limit) if limit > 0 => Cow::Owned(resize_frame_if_needed(source, limit)),
+        _ => Cow::Borrowed(source),
     };
-    let working = if effective.generator.enabled {
-        render_generator_frame(
-            working.width,
-            working.height,
-            &effective.generator,
-            frame_index,
-            effective.timeline.total_frames,
-        )
+    let working = prepare_working_source_cow(resized.as_ref(), &effective, frame_index);
+
+    // Prepare previous frame in the exact same coordinate space when HUD Motion detection is active
+    let needs_motion_prev = effective.effect_stack.iter().any(|l| {
+        l.enabled
+            && matches!(
+                l.params,
+                crate::types::EffectParams::BlobTrack {
+                    detect_mode: crate::types::HudDetectMode::Motion,
+                    ..
+                }
+            )
+    });
+    let prepared_prev = if needs_motion_prev && frame_index > 0 {
+        let prev_frame_idx = frame_index.saturating_sub(1);
+        let mut prev_effective = evaluate_config_at_frame(config, prev_frame_idx);
+        apply_modulators_to_config(
+            &mut prev_effective,
+            prev_frame_idx,
+            video_ctx.and_then(|ctx| ctx.audio),
+        );
+        if prev_effective.generator.enabled {
+            let blank = ImageFrame::new(
+                working.width,
+                working.height,
+                vec![0u8; (working.width * working.height * 4) as usize],
+            )?;
+            Some(
+                prepare_working_source_cow(&blank, &prev_effective, prev_frame_idx).into_owned(),
+            )
+        } else if let Some(ctx) = video_ctx {
+            if !ctx.video_frames.is_empty() {
+                // Always supply previous timeline frame for every video frame > 0 (even when
+                // holding the last frame or on a 1-frame video clip) so Motion compares B vs B
+                // rather than falling back to still-image edge detection.
+                let last = ctx.video_frames.len() - 1;
+                let prev_idx = (prev_frame_idx as usize).min(last);
+                let prev_raw: Cow<'_, ImageFrame> = match max_preview_dim {
+                    Some(limit) if limit > 0 => {
+                        Cow::Owned(resize_frame_if_needed(&ctx.video_frames[prev_idx], limit))
+                    }
+                    _ => Cow::Borrowed(&ctx.video_frames[prev_idx]),
+                };
+                Some(
+                    prepare_working_source_cow(prev_raw.as_ref(), &prev_effective, prev_frame_idx)
+                        .into_owned(),
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        }
     } else {
-        working
-    };
-    let working = if effective.camera.enabled {
-        crate::cinema_fx::apply_camera_motion(
-            &working,
-            &effective.camera,
-            frame_index,
-            effective.timeline.total_frames,
-        )
-    } else {
-        working
+        None
     };
 
     let spatial_scale =
@@ -233,7 +341,7 @@ pub fn render_frame_with_context(
         RenderMode::Risograph => 1,
         RenderMode::Plotter => 1,
     };
-    apply_effect_stack_with_raw_source(
+    apply_effect_stack_with_sources(
         &mut frame,
         &effective.effect_stack,
         frame_index,
@@ -242,6 +350,7 @@ pub fn render_frame_with_context(
         spatial_scale,
         video_ctx,
         Some(&working),
+        prepared_prev.as_ref(),
     );
     apply_compositor_with_scale(&mut frame, &working, &effective.compositor, spatial_scale);
     let render_ms = start.elapsed().as_secs_f64() * 1000.0;

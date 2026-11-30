@@ -27,7 +27,11 @@ pub struct Preset {
     pub builtin: bool,
 }
 
+pub const MAX_PRESET_FILE_BYTES: usize = 8 * 1024 * 1024;
+
 pub fn export_preset_bytes(preset: &Preset) -> Result<Vec<u8>, DitherError> {
+    crate::control::validate_pipeline_config(&preset.config)
+        .map_err(|e| DitherError::EncodeError(format!("Invalid preset config: {e}")))?;
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct ExportEnvelope<'a> {
@@ -48,10 +52,24 @@ pub fn export_preset_bytes(preset: &Preset) -> Result<Vec<u8>, DitherError> {
         description: &preset.description,
         config: &preset.config,
     };
-    serde_json::to_vec_pretty(&env).map_err(|e| DitherError::EncodeError(e.to_string()))
+    let bytes = serde_json::to_vec_pretty(&env).map_err(|e| DitherError::EncodeError(e.to_string()))?;
+    if bytes.len() > MAX_PRESET_FILE_BYTES {
+        return Err(DitherError::EncodeError(format!(
+            "Preset export size ({} bytes) exceeds {} MiB limit; remove or shrink embedded .cube LUTs",
+            bytes.len(),
+            MAX_PRESET_FILE_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(bytes)
 }
 
 pub fn import_preset_bytes(filename: &str, bytes: &[u8]) -> Result<Preset, DitherError> {
+    if bytes.len() > MAX_PRESET_FILE_BYTES {
+        return Err(DitherError::PresetParseError(format!(
+            "Preset file exceeds {} MiB safety limit",
+            MAX_PRESET_FILE_BYTES / (1024 * 1024)
+        )));
+    }
     let text = std::str::from_utf8(bytes)
         .map_err(|e| DitherError::PresetParseError(e.to_string()))?;
     let val: serde_json::Value = serde_json::from_str(text)
@@ -62,8 +80,8 @@ pub fn import_preset_bytes(filename: &str, bytes: &[u8]) -> Result<Preset, Dithe
         .and_then(|s| s.to_str())
         .unwrap_or("Imported Preset");
 
-    // Accept either a full Preset object OR a raw PipelineConfig JSON
-    if val.get("config").is_some() {
+    // Accept either a full Preset object OR a raw PipelineConfig JSON, validating both strictly
+    let preset = if val.get("config").is_some() {
         let mut preset: Preset = serde_json::from_value(val)
             .map_err(|e| DitherError::PresetParseError(format!("Invalid preset schema: {e}")))?;
         preset.builtin = false;
@@ -76,20 +94,23 @@ pub fn import_preset_bytes(filename: &str, bytes: &[u8]) -> Result<Preset, Dithe
         if preset.id.trim().is_empty() {
             preset.id = format!("preset_{}", slugify_id(&preset.name));
         }
-        Ok(preset)
+        preset
     } else {
         let config: PipelineConfig = serde_json::from_value(val)
             .map_err(|e| DitherError::PresetParseError(format!("Invalid pipeline config: {e}")))?;
         let name = stem.replace(['_', '-'], " ");
-        Ok(Preset {
+        Preset {
             id: format!("preset_{}", slugify_id(&name)),
             name,
             category: "Imported".into(),
             description: "Imported pipeline preset".into(),
             config,
             builtin: false,
-        })
-    }
+        }
+    };
+    crate::control::validate_pipeline_config(&preset.config)
+        .map_err(|e| DitherError::PresetParseError(format!("Invalid preset config: {e}")))?;
+    Ok(preset)
 }
 
 pub fn builtin_presets() -> Vec<Preset> {
@@ -1268,7 +1289,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                     ..AlgorithmConfig::default()
                 },
                 color: ColorConfig {
-                    palette_id: "bw_newsprint".into(),
+                    palette_id: "newsprint_4".into(),
                     depth: 4,
                     ..ColorConfig::default()
                 },
@@ -1314,9 +1335,9 @@ pub fn builtin_presets() -> Vec<Preset> {
                     enabled: true,
                     kind: GeneratorKind::ContourStrata,
                     strata_layout: StrataLayout::Damascus,
-                    scale: 1.1,
+                    scale: 0.38,
                     speed: 1.0,
-                    distortion: 0.58,
+                    distortion: 0.22,
                     angle: 14.0,
                     color_a: [236, 236, 230],
                     color_b: [130, 134, 140],
@@ -1326,11 +1347,12 @@ pub fn builtin_presets() -> Vec<Preset> {
                 },
                 plotter: PlotterConfig {
                     algorithm: PlotterAlgorithm::FlowField,
-                    spacing: 6.5,
-                    min_stroke: 0.6,
-                    max_stroke: 2.8,
-                    curvature: 0.62,
-                    iterations: 6,
+                    spacing: 8.5,
+                    min_stroke: 0.7,
+                    max_stroke: 2.2,
+                    threshold: 0.18,
+                    curvature: 0.85,
+                    iterations: 10,
                     ..PlotterConfig::default()
                 },
                 ..PipelineConfig::default()
@@ -1351,7 +1373,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                     ..AlgorithmConfig::default()
                 },
                 color: ColorConfig {
-                    palette_id: "bw_newsprint".into(),
+                    palette_id: "newsprint_4".into(),
                     depth: 3,
                     ..ColorConfig::default()
                 },
@@ -1470,9 +1492,9 @@ pub fn builtin_presets() -> Vec<Preset> {
                     ..AlgorithmConfig::default()
                 },
                 color: ColorConfig {
-                    palette_id: "cyber_rim".into(),
-                    depth: 8,
-                    mode: QuantizeMode::NearestOklab,
+                    palette_id: "graphite_5".into(),
+                    depth: 6,
+                    mode: QuantizeMode::LuminanceRamp,
                     ..ColorConfig::default()
                 },
                 effect_stack: vec![EffectLayer {
@@ -1515,10 +1537,10 @@ pub fn builtin_presets() -> Vec<Preset> {
                         enabled: true,
                         mix: 1.0,
                         params: EffectParams::AnamorphicLens {
-                            flare_intensity: 0.92,
-                            flare_threshold: 0.62,
+                            flare_intensity: 0.64,
+                            flare_threshold: 0.78,
                             flare_tint: AnamorphicFlareTint::CobaltBlue,
-                            pro_mist: 0.48,
+                            pro_mist: 0.28,
                             tilt_shift: 0.0,
                             focus_y: 0.5,
                             iris_open: 1.0,
@@ -1530,9 +1552,9 @@ pub fn builtin_presets() -> Vec<Preset> {
                         mix: 1.0,
                         params: EffectParams::FilmStock {
                             stock: FilmStockLook::Cinestill800T,
-                            halation: 0.78,
-                            grain: 0.36,
-                            gate_weave: 0.28,
+                            halation: 0.44,
+                            grain: 0.34,
+                            gate_weave: 0.24,
                             gate: FilmGateFormat::Scope239,
                             shadow_tint: None,
                             highlight_tint: None,
@@ -1560,7 +1582,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                     ..AlgorithmConfig::default()
                 },
                 color: ColorConfig {
-                    palette_id: "bw_newsprint".into(),
+                    palette_id: "graphite_5".into(),
                     depth: 6,
                     ..ColorConfig::default()
                 },
@@ -1622,9 +1644,9 @@ pub fn builtin_presets() -> Vec<Preset> {
                     ..AlgorithmConfig::default()
                 },
                 color: ColorConfig {
-                    palette_id: "cyber_rim".into(),
+                    palette_id: "mac_cobalt".into(),
                     depth: 10,
-                    mode: QuantizeMode::NearestOklab,
+                    mode: QuantizeMode::LuminanceRamp,
                     ..ColorConfig::default()
                 },
                 effect_stack: vec![
@@ -1634,10 +1656,10 @@ pub fn builtin_presets() -> Vec<Preset> {
                         mix: 1.0,
                         params: EffectParams::NoirAtmosphere {
                             mode: NoirAtmosphereMode::RainLens,
-                            intensity: 0.78,
-                            scale: 1.0,
+                            intensity: 0.84,
+                            scale: 1.12,
                             angle: 0.0,
-                            warmth: 0.32,
+                            warmth: 0.20,
                             speed: 1.0,
                             seed: 73,
                         },

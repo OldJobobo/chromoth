@@ -50,15 +50,17 @@ pub use palette_io::{
 };
 pub use pipeline::{
     config_needs_sequential_frames, decode_image_bytes, encode_png_bytes, export_image_to_path,
-    render_frame, render_frame_at_time, render_frame_deterministic, render_frame_with_context,
-    render_frame_with_palettes, validate_export_memory_budget, write_bytes_atomic,
-    FEEDBACK_EXPORT_LOOKBACK_FRAMES, MAX_EXPORT_RGBA_BYTES,
+    read_regular_file_bounded, render_frame, render_frame_at_time, render_frame_deterministic,
+    render_frame_with_context, render_frame_with_palettes, validate_export_memory_budget,
+    write_bytes_atomic, FEEDBACK_EXPORT_LOOKBACK_FRAMES, MAX_EXPORT_RGBA_BYTES,
 };
 pub use plotter::{
     generate_plotter_drawing, generate_plotter_drawing_with_palette, resolve_plotter_colors,
     PlotterCircle, PlotterPolyline, ResolvedPlotterColors, VectorDrawing,
 };
-pub use preset::{builtin_presets, export_preset_bytes, import_preset_bytes, Preset};
+pub use preset::{
+    builtin_presets, export_preset_bytes, import_preset_bytes, Preset, MAX_PRESET_FILE_BYTES,
+};
 pub use project::{
     load_project_bytes, load_project_file, save_project_bytes, LoadedProject,
     MAX_PROJECT_ARCHIVE_BYTES,

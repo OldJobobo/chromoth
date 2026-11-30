@@ -99,21 +99,46 @@ pub fn apply_effect_stack_with_raw_source(
     video_ctx: Option<&VideoFrameContext<'_>>,
     raw_source: Option<&ImageFrame>,
 ) {
+    apply_effect_stack_with_sources(
+        frame,
+        stack,
+        frame_index,
+        total_frames,
+        grid_scale,
+        spatial_scale,
+        video_ctx,
+        raw_source,
+        None,
+    );
+}
+
+/// Runs all enabled post-processing layers with explicit `raw_source` and optional coordinate-aligned
+/// `prev_source_override` (used when camera motion or procedural generators are active).
+#[allow(clippy::too_many_arguments)]
+pub fn apply_effect_stack_with_sources(
+    frame: &mut ImageFrame,
+    stack: &[EffectLayer],
+    frame_index: u32,
+    total_frames: u32,
+    grid_scale: u32,
+    spatial_scale: f32,
+    video_ctx: Option<&VideoFrameContext<'_>>,
+    raw_source: Option<&ImageFrame>,
+    prev_source_override: Option<&ImageFrame>,
+) {
     if stack.is_empty() {
         return;
     }
-    let prev_source = video_ctx.and_then(|ctx| {
-        if ctx.video_frames.len() > 1 {
-            let cur = (frame_index as usize).min(ctx.video_frames.len() - 1);
-            let prev_idx = cur.saturating_sub(1);
-            if prev_idx != cur {
+    let prev_source = prev_source_override.or_else(|| {
+        video_ctx.and_then(|ctx| {
+            if !ctx.video_frames.is_empty() && frame_index > 0 {
+                let last = ctx.video_frames.len() - 1;
+                let prev_idx = (frame_index.saturating_sub(1) as usize).min(last);
                 Some(&ctx.video_frames[prev_idx])
             } else {
                 None
             }
-        } else {
-            None
-        }
+        })
     });
     let s = spatial_scale.max(0.05);
     for layer in stack {
@@ -660,7 +685,13 @@ pub fn apply_effect_stack_with_raw_source(
                 *halation,
                 *grain,
                 *gate_weave,
-                *gate,
+                // When blending at partial mix < 1.0, apply the physical cinema gate ONCE after
+                // wet/dry blending so feathered aperture edges are never double-darkened.
+                if before.is_some() {
+                    crate::types::FilmGateFormat::None
+                } else {
+                    *gate
+                },
                 *shadow_tint,
                 *highlight_tint,
                 *split_balance,
@@ -751,6 +782,13 @@ pub fn apply_effect_stack_with_raw_source(
                         .round()
                         .clamp(0.0, 255.0) as u8;
                 });
+            // Physical cinema aperture gates / sprocket mattes always mask cleanly even when
+            // the FilmStock grade itself is blended at mix < 1.0.
+            if let EffectParams::FilmStock { gate, .. } = &layer.params {
+                if *gate != crate::types::FilmGateFormat::None {
+                    crate::cinema_fx::apply_film_gate(frame, *gate);
+                }
+            }
         }
     }
 }

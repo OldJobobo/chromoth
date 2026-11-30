@@ -529,15 +529,16 @@ pub fn apply_print_wear(
                             (exposure * (oil * (0.72 + 0.22 * lamp) + drag), lamp)
                         };
 
-                        let dx1 = (px - fp1_x) * (1.28 / sc);
-                        let dy1 = (py - fp1_y) * (1.28 / sc);
-                        let (m1, l1) = eval_fp(dx1 * fp1_c - dy1 * fp1_s, dx1 * fp1_s + dy1 * fp1_c, 1.0);
+                        // Localized authentic thumbprint + secondary faint edge smudge (keeps central subject readable)
+                        let dx1 = (px - fp1_x) * (2.15 / sc);
+                        let dy1 = (py - fp1_y) * (2.15 / sc);
+                        let (m1, l1) = eval_fp(dx1 * fp1_c - dy1 * fp1_s, dx1 * fp1_s + dy1 * fp1_c, 0.92);
 
-                        let dx2 = (px - fp2_x) * (1.72 / sc);
-                        let dy2 = (py - fp2_y) * (1.72 / sc);
-                        let (m2, l2) = eval_fp(dx2 * fp2_c - dy2 * fp2_s, dx2 * fp2_s + dy2 * fp2_c, 0.52);
+                        let dx2 = (px - fp2_x) * (2.65 / sc);
+                        let dy2 = (py - fp2_y) * (2.65 / sc);
+                        let (m2, l2) = eval_fp(dx2 * fp2_c - dy2 * fp2_s, dx2 * fp2_s + dy2 * fp2_c, 0.44);
 
-                        let oil_mix = ((m1.max(m2)) * amt * 0.85).clamp(0.0, 0.88);
+                        let oil_mix = ((m1.max(m2)) * amt * 0.72).clamp(0.0, 0.76);
                         if oil_mix > 1e-4 {
                             let lamp = if m1 >= m2 { l1 } else { l2 };
                             let lum = luminance(r, g, b);
@@ -791,11 +792,11 @@ pub fn apply_diffraction(
                         let qy = px * sin_a + py * cos_a;
                         let u_px = nx * cos_a - ny * sin_a;
 
-                        // Incident viewing angle modulated by image luminance/edges & seamless phase
+                        // Incident viewing angle modulated by image luminance/edges & seamless integer-harmonic phase
                         let edge_tilt = (gx * cos_a - gy * sin_a) * 0.42;
                         let diff_ang = 0.165
                             + 0.11 * (qx * 1.45 * p_scale + anim_phase).sin()
-                            + 0.065 * (qy * 0.9 + anim_phase * 0.5).cos()
+                            + 0.065 * (qy * 0.9 + anim_phase).cos()
                             + edge_tilt
                             + (lum - 0.5) * 0.075;
 

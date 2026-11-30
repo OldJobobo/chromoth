@@ -339,10 +339,19 @@ fn generators_and_diffraction_loop_seamlessly() {
     let changes = snap_config_to_seamless_loop(&mut cfg);
     assert!(changes >= 1, "snap_config_to_seamless_loop should snap fractional diffraction speed");
     let r0 = render_frame_at_time(&src, &cfg, &[], 0, None).unwrap();
+    let r1 = render_frame_at_time(&src, &cfg, &[], 1, None).unwrap();
     let rmid = render_frame_at_time(&src, &cfg, &[], total / 2, None).unwrap();
+    let rlast = render_frame_at_time(&src, &cfg, &[], total - 1, None).unwrap();
     let rend = render_frame_at_time(&src, &cfg, &[], total, None).unwrap();
     assert_eq!(r0.frame.rgba, rend.frame.rgba, "Diffraction must loop seamlessly");
     assert_ne!(r0.frame.rgba, rmid.frame.rgba, "Diffraction should animate when speed > 0");
+    // Verify true seam continuity across the displayed wrap (frame N-1 -> frame 0) vs adjacent step (0 -> 1)
+    let adj_delta = mean_abs_diff(&r0.frame.rgba, &r1.frame.rgba);
+    let seam_delta = mean_abs_diff(&rlast.frame.rgba, &r0.frame.rgba);
+    assert!(
+        seam_delta <= adj_delta * 1.6 + 0.5,
+        "Diffraction Grating jumped at loop seam: seam_delta={seam_delta:.3} vs adj_delta={adj_delta:.3}"
+    );
 }
 
 #[test]

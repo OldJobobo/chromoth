@@ -457,6 +457,20 @@ export function SignalChainBar({
 
         <span className="sc-wire" aria-hidden="true" />
 
+        {config.camera?.enabled && (
+          <>
+            <button
+              className={`sc-node ${activeModule === "camera" ? "is-selected" : ""}`}
+              onClick={() => onFocusModule("camera")}
+              title="Focus Camera Motion module (pan, zoom, roll, handheld drift)"
+            >
+              <span className="sc-led" />
+              <span>CAM</span>
+            </button>
+            <span className="sc-wire" aria-hidden="true" />
+          </>
+        )}
+
         <button
           className={`sc-node ${activeModule === "tone" ? "is-selected" : ""}`}
           onClick={() => onFocusModule("tone")}

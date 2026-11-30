@@ -357,7 +357,9 @@ fn estimate_border_luma(rgba: &[u8], w: usize, h: usize) -> f32 {
     }
 }
 
-/// Bilinear RGBA sample in `0.0..=1.0`.
+/// Premultiplied-alpha bilinear RGBA sample in `0.0..=1.0`.
+/// Weighting RGB by alpha before interpolation guarantees transparent pixels' hidden RGB
+/// can never bleed across opaque boundaries.
 #[inline]
 pub(crate) fn sample_rgba_bilinear(src: &[u8], w: usize, h: usize, fx: f32, fy: f32) -> [f32; 4] {
     let x = fx.clamp(0.0, (w - 1) as f32);
@@ -375,16 +377,29 @@ pub(crate) fn sample_rgba_bilinear(src: &[u8], w: usize, h: usize, fx: f32, fy: 
     let i11 = (y1 * w + x1) * 4;
     let inv = 1.0 / 255.0;
 
-    let mut out = [0.0f32; 4];
-    for ch in 0..4 {
-        let a = src[i00 + ch] as f32 * inv;
-        let b = src[i10 + ch] as f32 * inv;
-        let c = src[i01 + ch] as f32 * inv;
-        let d = src[i11 + ch] as f32 * inv;
-        let top = a + (b - a) * tx;
-        let bot = c + (d - c) * tx;
-        out[ch] = top + (bot - top) * ty;
+    let a00 = src[i00 + 3] as f32 * inv;
+    let a10 = src[i10 + 3] as f32 * inv;
+    let a01 = src[i01 + 3] as f32 * inv;
+    let a11 = src[i11 + 3] as f32 * inv;
+
+    let a_top = a00 + (a10 - a00) * tx;
+    let a_bot = a01 + (a11 - a01) * tx;
+    let out_a = (a_top + (a_bot - a_top) * ty).clamp(0.0, 1.0);
+    if out_a <= 1e-5 {
+        return [0.0, 0.0, 0.0, 0.0];
     }
+
+    let mut out = [0.0f32; 4];
+    for ch in 0..3 {
+        let c00 = src[i00 + ch] as f32 * inv * a00;
+        let c10 = src[i10 + ch] as f32 * inv * a10;
+        let c01 = src[i01 + ch] as f32 * inv * a01;
+        let c11 = src[i11 + ch] as f32 * inv * a11;
+        let top = c00 + (c10 - c00) * tx;
+        let bot = c01 + (c11 - c01) * tx;
+        out[ch] = ((top + (bot - top) * ty) / out_a).clamp(0.0, 1.0);
+    }
+    out[3] = out_a;
     out
 }
 
@@ -846,31 +861,47 @@ pub fn apply_graphite_dry_brush(
                         let bristle = hair_fine * 0.58 + hair_clump * 0.42;
 
                         // Drag paint slightly along stroke direction from nearby pixel
-                        let drag_px = (3.5 + 8.5 * (1.0 - skip * 0.35)) * s * (hair_clump - 0.35);
+                        let drag_px = (2.5 + 6.5 * (1.0 - skip * 0.35)) * s * (hair_clump - 0.35);
                         let sx = x as f32 - cos_a * drag_px;
                         let sy = y as f32 - sin_a * drag_px;
                         let dragged = sample_rgba_bilinear(&src, w, h, sx, sy);
+                        let drag_lum = luminance(dragged[0], dragged[1], dragged[2]);
+                        let drag_tone = if light_stock { 1.0 - drag_lum } else { drag_lum };
 
-                        let brush_load = (0.25 + 0.75 * press) * (0.45 + 0.55 * tone);
+                        // Gate bristle-skip texture by deposited pigment so empty background stays quiet
+                        let pigment_presence = smoothstep(0.06, 0.28, tone.max(drag_tone * 0.75));
+                        let brush_load = (0.35 + 0.65 * press) * (0.45 + 0.55 * tone);
                         let skip_gate = smoothstep(
-                            0.22 + skip * 0.44 - brush_load * 0.36,
-                            0.62 + skip * 0.28 - brush_load * 0.22,
-                            bristle * (0.55 + 0.45 * tooth) + pulp_h * 0.22,
+                            0.18 + skip * 0.42 - brush_load * 0.34,
+                            0.58 + skip * 0.26 - brush_load * 0.20,
+                            bristle * (0.58 + 0.42 * tooth) + pulp_h * 0.18,
                         );
-                        let paper_relief = 0.96 + 0.07 * (pulp_h - 0.5);
-                        let pr = paper_col[0] * paper_relief;
-                        let pg = paper_col[1] * paper_relief;
-                        let pb = paper_col[2] * paper_relief;
+                        let substrate_relief = 1.0 + 0.05 * (pulp_h - 0.5);
+                        let pr = if light_stock {
+                            paper_col[0] * substrate_relief
+                        } else {
+                            (r0 * 0.45 + paper_col[0] * 0.55 * pigment_presence) * substrate_relief
+                        };
+                        let pg = if light_stock {
+                            paper_col[1] * substrate_relief
+                        } else {
+                            (g0 * 0.45 + paper_col[1] * 0.55 * pigment_presence) * substrate_relief
+                        };
+                        let pb = if light_stock {
+                            paper_col[2] * substrate_relief
+                        } else {
+                            (b0 * 0.45 + paper_col[2] * 0.55 * pigment_presence) * substrate_relief
+                        };
 
-                        let paint_r = r0 * 0.48 + dragged[0] * 0.52;
-                        let paint_g = g0 * 0.48 + dragged[1] * 0.52;
-                        let paint_b = b0 * 0.48 + dragged[2] * 0.52;
+                        let paint_r = r0 * 0.58 + dragged[0] * 0.42;
+                        let paint_g = g0 * 0.58 + dragged[1] * 0.42;
+                        let paint_b = b0 * 0.58 + dragged[2] * 0.42;
 
-                        // Keep unpainted background mostly clean while breaking inked strokes into dry bristles
-                        let coverage = (skip_gate * (0.35 + 0.65 * press)).clamp(0.0, 1.0);
-                        let out_r = pr + (paint_r - pr) * coverage;
-                        let out_g = pg + (paint_g - pg) * coverage;
-                        let out_b = pb + (paint_b - pb) * coverage;
+                        // Preserve strong midtone silhouette coverage while exposing bristle skips inside painted strokes
+                        let stroke_cov = (0.32 + 0.68 * skip_gate) * (0.48 + 0.52 * press);
+                        let out_r = r0 + ((pr + (paint_r - pr) * stroke_cov) - r0) * (0.14 + 0.86 * pigment_presence);
+                        let out_g = g0 + ((pg + (paint_g - pg) * stroke_cov) - g0) * (0.14 + 0.86 * pigment_presence);
+                        let out_b = b0 + ((pb + (paint_b - pb) * stroke_cov) - b0) * (0.14 + 0.86 * pigment_presence);
 
                         row[i] = to_u8(out_r);
                         row[i + 1] = to_u8(out_g);

@@ -29,6 +29,13 @@ pub struct HudRenderParams<'a> {
     pub prev_source: Option<&'a ImageFrame>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetectionProvenance {
+    Heuristic,
+    Yunet,
+    Nanodet,
+}
+
 #[derive(Debug, Clone)]
 pub struct TrackedTarget {
     pub min_x: i32,
@@ -43,7 +50,7 @@ pub struct TrackedTarget {
     pub class_label: Option<String>,
     pub landmarks: Option<[[f32; 2]; 5]>,
     pub velocity: Option<[f32; 2]>,
-    pub is_neural: bool,
+    pub provenance: DetectionProvenance,
 }
 
 #[inline]
@@ -126,6 +133,17 @@ fn draw_hud_circle(
     }
 }
 
+const MAX_CUSTOM_LABEL_COUNT: usize = 64;
+const MAX_CUSTOM_LABEL_CHARS: usize = 48;
+const MAX_DRAWN_HUD_CHARS: usize = 64;
+
+fn truncate_hud_str(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((idx, _)) => &s[..idx],
+        None => s,
+    }
+}
+
 fn draw_hud_text(
     rgba: &mut [u8],
     w: usize,
@@ -137,20 +155,40 @@ fn draw_hud_text(
     col: [u8; 3],
     alpha: f32,
 ) {
-    if text.is_empty() {
+    if text.is_empty() || start_x >= w as i32 || start_y >= h as i32 {
         return;
     }
     let s = scale.clamp(1, 8);
     let char_w = 8 * s;
     let char_h = 8 * s;
-    let total_w = (text.chars().count() as i32) * char_w + 4;
-    for py in (start_y - 2)..(start_y + char_h + 2) {
-        for px in (start_x - 2)..(start_x + total_w) {
+    let max_fit_chars = if start_x < 0 {
+        MAX_DRAWN_HUD_CHARS
+    } else {
+        (((w as i32 - start_x) / char_w).max(0) as usize + 1).min(MAX_DRAWN_HUD_CHARS)
+    };
+    let clipped_text = truncate_hud_str(text, max_fit_chars);
+    let char_count = clipped_text.chars().count() as i32;
+    if char_count <= 0 {
+        return;
+    }
+    let total_w = char_count * char_w + 4;
+    let bg_x0 = (start_x - 2).clamp(0, w as i32);
+    let bg_x1 = (start_x + total_w).clamp(0, w as i32);
+    let bg_y0 = (start_y - 2).clamp(0, h as i32);
+    let bg_y1 = (start_y + char_h + 2).clamp(0, h as i32);
+    for py in bg_y0..bg_y1 {
+        for px in bg_x0..bg_x1 {
             blend_px_rgba(rgba, w, h, px, py, [6, 8, 10], alpha * 0.72);
         }
     }
-    for (ci, ch) in text.chars().enumerate() {
+    for (ci, ch) in clipped_text.chars().enumerate() {
         let ox = start_x + ci as i32 * char_w;
+        if ox >= w as i32 {
+            break;
+        }
+        if ox + char_w <= 0 {
+            continue;
+        }
         for gy in 0..8 {
             for gx in 0..8 {
                 if sample_glyph_8x8(ch, gx, gy) {
@@ -309,7 +347,7 @@ fn connected_components(
                     class_label: class_label.map(|s| s.to_string()),
                     landmarks: None,
                     velocity: None,
-                    is_neural: false,
+                    provenance: DetectionProvenance::Heuristic,
                 });
             }
         }
@@ -329,9 +367,10 @@ fn sample_grid_rgb_lum(src: &ImageFrame, gw: usize, gh: usize) -> (Vec<[f32; 3]>
         for gx in 0..gw {
             let sx = (((gx as f32 + 0.5) * sx_scale) as usize).min(sw - 1);
             let idx = (sy * sw + sx) * 4;
-            let r = src.rgba[idx] as f32 / 255.0;
-            let g = src.rgba[idx + 1] as f32 / 255.0;
-            let b = src.rgba[idx + 2] as f32 / 255.0;
+            let a = src.rgba[idx + 3] as f32 / 255.0;
+            let r = (src.rgba[idx] as f32 / 255.0) * a;
+            let g = (src.rgba[idx + 1] as f32 / 255.0) * a;
+            let b = (src.rgba[idx + 2] as f32 / 255.0) * a;
             let gi = gy * gw + gx;
             rgb[gi] = [r, g, b];
             lum[gi] = luminance(r, g, b);
@@ -710,20 +749,26 @@ fn detect_targets(frame: &ImageFrame, params: &HudRenderParams<'_>) -> Vec<Track
     let sx_to_out = out_w as f32 / analysis_src.width.max(1) as f32;
     let sy_to_out = out_h as f32 / analysis_src.height.max(1) as f32;
 
+    let min_area_frac = params.min_area.clamp(0.0005, 0.25);
+
     // Try real local ONNX neural models first for Faces (YuNet) & Objects (NanoDet)
     match params.detect_mode {
         HudDetectMode::Faces => {
-            if let Ok(Some(dets)) = detect_faces_yunet(analysis_src, params.threshold, max_blobs) {
+            if let Ok(Some(dets)) = detect_faces_yunet(analysis_src, params.threshold, 64) {
                 return dets
                     .into_iter()
-                    .map(|d| {
+                    .filter_map(|d| {
                         let min_x = (d.min_x * sx_to_out).round() as i32;
                         let min_y = (d.min_y * sy_to_out).round() as i32;
                         let max_x = (d.max_x * sx_to_out).round() as i32;
                         let max_y = (d.max_y * sy_to_out).round() as i32;
                         let area = ((max_x - min_x).max(1) as usize)
                             * ((max_y - min_y).max(1) as usize);
-                        let area_pct = (area as f32 / (out_w * out_h).max(1) as f32) * 100.0;
+                        let area_frac = area as f32 / (out_w * out_h).max(1) as f32;
+                        if area_frac < min_area_frac {
+                            return None;
+                        }
+                        let area_pct = area_frac * 100.0;
                         let landmarks = d.landmarks.map(|pts| {
                             let mut scaled = [[0.0f32; 2]; 5];
                             for i in 0..5 {
@@ -731,7 +776,7 @@ fn detect_targets(frame: &ImageFrame, params: &HudRenderParams<'_>) -> Vec<Track
                             }
                             scaled
                         });
-                        TrackedTarget {
+                        Some(TrackedTarget {
                             min_x,
                             min_y,
                             max_x,
@@ -744,27 +789,30 @@ fn detect_targets(frame: &ImageFrame, params: &HudRenderParams<'_>) -> Vec<Track
                             class_label: Some(d.label),
                             landmarks,
                             velocity: None,
-                            is_neural: true,
-                        }
+                            provenance: DetectionProvenance::Yunet,
+                        })
                     })
+                    .take(max_blobs)
                     .collect();
             }
         }
         HudDetectMode::Objects => {
-            if let Ok(Some(dets)) =
-                detect_objects_nanodet(analysis_src, params.threshold, max_blobs)
-            {
+            if let Ok(Some(dets)) = detect_objects_nanodet(analysis_src, params.threshold, 64) {
                 return dets
                     .into_iter()
-                    .map(|d| {
+                    .filter_map(|d| {
                         let min_x = (d.min_x * sx_to_out).round() as i32;
                         let min_y = (d.min_y * sy_to_out).round() as i32;
                         let max_x = (d.max_x * sx_to_out).round() as i32;
                         let max_y = (d.max_y * sy_to_out).round() as i32;
                         let area = ((max_x - min_x).max(1) as usize)
                             * ((max_y - min_y).max(1) as usize);
-                        let area_pct = (area as f32 / (out_w * out_h).max(1) as f32) * 100.0;
-                        TrackedTarget {
+                        let area_frac = area as f32 / (out_w * out_h).max(1) as f32;
+                        if area_frac < min_area_frac {
+                            return None;
+                        }
+                        let area_pct = area_frac * 100.0;
+                        Some(TrackedTarget {
                             min_x,
                             min_y,
                             max_x,
@@ -777,9 +825,10 @@ fn detect_targets(frame: &ImageFrame, params: &HudRenderParams<'_>) -> Vec<Track
                             class_label: Some(d.label),
                             landmarks: None,
                             velocity: None,
-                            is_neural: true,
-                        }
+                            provenance: DetectionProvenance::Nanodet,
+                        })
                     })
+                    .take(max_blobs)
                     .collect();
             }
         }
@@ -905,11 +954,13 @@ fn format_target_labels(
         None
     };
     let conf_pct = (b.confidence * 100.0).clamp(1.0, 99.9);
-    // Deterministic 16-bit signature from index & normalized centroid
+    // Deterministic resolution-independent 16-bit signature from index & quantized normalized centroid
+    let ncx = (((b.cx as f32 / w.max(1) as f32).clamp(0.0, 1.0)) * 256.0).round() as u32;
+    let ncy = (((b.cy as f32 / h.max(1) as f32).clamp(0.0, 1.0)) * 256.0).round() as u32;
     let sig = (((bi as u32 + 1)
         .wrapping_mul(0x9E37_79B1)
-        ^ ((b.cx as u32).wrapping_mul(0x85EB_CA6B))
-        ^ ((b.cy as u32).wrapping_mul(0xC2B2_AE35)))
+        ^ ncx.wrapping_mul(0x85EB_CA6B)
+        ^ ncy.wrapping_mul(0xC2B2_AE35))
         >> 16)
         & 0xFFFF;
 
@@ -937,7 +988,11 @@ fn format_target_labels(
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| format!("SUBJ-{:02}", bi + 1));
             let line1 = format!("{subject} MATCH {conf_pct:.1}%");
-            let mode_tag = if b.is_neural { "YUNET-5PT" } else { "BIO-SCAN" };
+            let mode_tag = match b.provenance {
+                DetectionProvenance::Yunet => "YUNET-5PT",
+                DetectionProvenance::Nanodet => "NANODET",
+                DetectionProvenance::Heuristic => "BIO-SCAN",
+            };
             let line2 = format!("{mode_tag} ID:{sig:04X}");
             (line1, Some(line2))
         }
@@ -1086,7 +1141,12 @@ pub fn apply_blob_track_hud(frame: &mut ImageFrame, params: &HudRenderParams<'_>
         .split(',')
         .map(|part| part.trim())
         .filter(|part| !part.is_empty())
+        .take(MAX_CUSTOM_LABEL_COUNT)
+        .map(|part| truncate_hud_str(part, MAX_CUSTOM_LABEL_CHARS))
         .collect();
+
+    // Track occupied label rectangles `[x0, y0, x1, y1]` so clustered targets never overwrite each other
+    let mut occupied_labels: Vec<[i32; 4]> = Vec::with_capacity(targets.len());
 
     // 2. Reticles, landmarks, motion vectors, and telemetry labels
     for (bi, b) in targets.iter().enumerate() {
@@ -1176,17 +1236,23 @@ pub fn apply_blob_track_hud(frame: &mut ImageFrame, params: &HudRenderParams<'_>
                     draw_hud_circle(rgba, w, h, b.cx, b.cy, ring_r, thick, accent_col, op);
                     draw_hud_line(rgba, w, h, b.cx - ch, b.cy, b.cx + ch, b.cy, box_col, op);
                     draw_hud_line(rgba, w, h, b.cx, b.cy - ch, b.cx, b.cy + ch, box_col, op);
-                    let dir_x = if b.cx > (w as i32 / 2) { -1 } else { 1 };
-                    let dir_y = if b.cy < (h as i32 / 3) { 1 } else { -1 };
-                    let leg = (28.0 * s).round() as i32;
-                    let elbow_x = (b.cx + dir_x * leg).clamp(8, w as i32 - 8);
-                    let elbow_y = (b.cy + dir_y * leg).clamp(16, h as i32 - 16);
-                    let shelf = (36.0 * s).round() as i32;
-                    let tip_x = (elbow_x + dir_x * shelf).clamp(8, w as i32 - 8);
-                    draw_hud_line(rgba, w, h, b.cx, b.cy, elbow_x, elbow_y, box_col, op * 0.92);
-                    draw_hud_line(rgba, w, h, elbow_x, elbow_y, tip_x, elbow_y, box_col, op * 0.92);
-                    label_anchor_x = if dir_x > 0 { elbow_x + 4 } else { tip_x };
-                    label_anchor_y = elbow_y - (8 * text_scale) - 5;
+                    let inset_x = (w as i32 / 6).clamp(2, 8);
+                    let inset_y = (h as i32 / 6).clamp(2, 16);
+                    let max_x = (w as i32 - inset_x).max(inset_x);
+                    let max_y = (h as i32 - inset_y).max(inset_y);
+                    if h >= 28 && w >= 36 {
+                        let dir_x = if b.cx > (w as i32 / 2) { -1 } else { 1 };
+                        let dir_y = if b.cy < (h as i32 / 3) { 1 } else { -1 };
+                        let leg = ((28.0 * s).round() as i32).min((h as i32 / 3).max(4));
+                        let elbow_x = (b.cx + dir_x * leg).clamp(inset_x, max_x);
+                        let elbow_y = (b.cy + dir_y * leg).clamp(inset_y, max_y);
+                        let shelf = ((36.0 * s).round() as i32).min((w as i32 / 3).max(4));
+                        let tip_x = (elbow_x + dir_x * shelf).clamp(inset_x, max_x);
+                        draw_hud_line(rgba, w, h, b.cx, b.cy, elbow_x, elbow_y, box_col, op * 0.92);
+                        draw_hud_line(rgba, w, h, elbow_x, elbow_y, tip_x, elbow_y, box_col, op * 0.92);
+                        label_anchor_x = if dir_x > 0 { elbow_x + 4 } else { tip_x };
+                        label_anchor_y = elbow_y - (8 * text_scale) - 5;
+                    }
                 }
             }
 
@@ -1236,36 +1302,130 @@ pub fn apply_blob_track_hud(frame: &mut ImageFrame, params: &HudRenderParams<'_>
         }
 
         if params.show_labels {
-            let (line1, line2) = format_target_labels(bi, b, w, h, params, &custom_pool);
+            let (raw_line1, raw_line2) = format_target_labels(bi, b, w, h, params, &custom_pool);
+            let line1 = truncate_hud_str(&raw_line1, MAX_DRAWN_HUD_CHARS);
+            let line2 = raw_line2
+                .as_deref()
+                .map(|sub| truncate_hud_str(sub, MAX_DRAWN_HUD_CHARS));
+            let char_w = 8 * text_scale;
             let char_h = 8 * text_scale;
-            let total_h = if line2.is_some() { char_h * 2 + 6 } else { char_h };
-            let max_chars = line1
-                .chars()
-                .count()
-                .max(line2.as_ref().map(|s| s.chars().count()).unwrap_or(0)) as i32;
-            let max_w_px = max_chars * 8 * text_scale + 8;
+            let line_gap = 5;
+            let pad = 4;
 
-            let lx = label_anchor_x.clamp(4, (w as i32 - max_w_px - 4).max(4));
-            let mut ly = label_anchor_y;
-            if ly < 4 {
-                ly = (b.max_y + 6).min((h as i32 - total_h - 4).max(4));
-            }
-            if ly + total_h + 4 > h as i32 {
-                ly = (h as i32 - total_h - 4).max(4);
-            }
-            draw_hud_text(rgba, w, h, lx, ly, &line1, text_scale, box_col, op);
-            if let Some(sub) = line2 {
-                draw_hud_text(
-                    rgba,
-                    w,
-                    h,
-                    lx,
-                    ly + char_h + 5,
-                    &sub,
-                    text_scale,
-                    accent_col,
-                    op * 0.88,
-                );
+            let measure = |l1: &str, l2: Option<&str>| -> (i32, i32) {
+                let c1 = l1.chars().count() as i32;
+                let c2 = l2.map(|s| s.chars().count() as i32).unwrap_or(0);
+                let rw = c1.max(c2) * char_w + 8;
+                let rh = if l2.is_some() {
+                    char_h * 2 + line_gap + 4
+                } else {
+                    char_h + 4
+                };
+                (rw, rh)
+            };
+
+            let collides = |rect: [i32; 4], used: &[[i32; 4]]| -> bool {
+                used.iter().any(|u| {
+                    rect[0] < u[2] + 3 && rect[2] + 3 > u[0] && rect[1] < u[3] + 3 && rect[3] + 3 > u[1]
+                })
+            };
+
+            let fits_and_clear = |cx: i32, cy: i32, rw: i32, rh: i32, used: &[[i32; 4]]| -> Option<[i32; 4]> {
+                if rw + 2 * pad > w as i32 || rh + 2 * pad > h as i32 {
+                    return None;
+                }
+                let max_x = w as i32 - rw - pad;
+                let max_y = h as i32 - rh - pad;
+                let x = cx.clamp(pad, max_x);
+                let y = cy.clamp(pad, max_y);
+                let rect = [x - 2, y - 2, x + rw + 2, y + rh + 2];
+                if rect[0] < 0 || rect[1] < 0 || rect[2] > w as i32 || rect[3] > h as i32 {
+                    return None;
+                }
+                if collides(rect, used) {
+                    return None;
+                }
+                Some(rect)
+            };
+
+            let try_place = |l1: &str, l2: Option<&str>, used: &[[i32; 4]]| -> Option<(i32, i32, [i32; 4], bool)> {
+                let (rw, rh) = measure(l1, l2);
+                let above_y = b.min_y - rh - 6;
+                let below_y = b.max_y + 6;
+                let right_x = b.max_x + 8;
+                let left_x = b.min_x - rw - 8;
+                // Candidate anchors prioritize keeping both lines completely clear of box edges
+                let candidates = [
+                    (label_anchor_x, if params.box_style == HudBoxStyle::Leader { label_anchor_y - if l2.is_some() { char_h + line_gap } else { 0 } } else { above_y }),
+                    (b.min_x, above_y),
+                    (b.min_x, below_y),
+                    (b.max_x - rw, above_y),
+                    (b.max_x - rw, below_y),
+                    (right_x, b.min_y),
+                    (left_x, b.min_y),
+                    (right_x, b.cy - rh / 2),
+                    (left_x, b.cy - rh / 2),
+                    (b.min_x + 4, b.min_y + 6),
+                ];
+                for &(cx_raw, cy_raw) in &candidates {
+                    if let Some(rect) = fits_and_clear(cx_raw, cy_raw, rw, rh, used) {
+                        let cx = rect[0] + 2;
+                        let cy = rect[1] + 2;
+                        let far = (cx - b.min_x).abs() > rw + 24 || (cy - b.min_y).abs() > bh + rh + 24;
+                        return Some((cx, cy, rect, far));
+                    }
+                }
+                // Try vertically nudged slots above/below with a leader tick
+                for step in 1..=6 {
+                    let dy = step * (rh + 6);
+                    for &(cx_raw, cy_raw) in &[
+                        (b.min_x, above_y - dy),
+                        (b.min_x, below_y + dy),
+                        (right_x, b.min_y + dy),
+                        (left_x, b.min_y + dy),
+                    ] {
+                        if let Some(rect) = fits_and_clear(cx_raw, cy_raw, rw, rh, used) {
+                            let cx = rect[0] + 2;
+                            let cy = rect[1] + 2;
+                            return Some((cx, cy, rect, true));
+                        }
+                    }
+                }
+                None
+            };
+
+            let placed = if let Some((x, y, r, far)) = try_place(line1, line2, &occupied_labels) {
+                Some((x, y, line2, r, far))
+            } else if let Some((x, y, r, far)) = try_place(line1, None, &occupied_labels) {
+                // Omit secondary telemetry row if 2-line box cannot fit without colliding
+                Some((x, y, None, r, far))
+            } else {
+                // No non-colliding fitting slot exists: omit lower-priority label cleanly
+                None
+            };
+
+            if let Some((lx, ly, chosen_line2, rect, draw_leader)) = placed {
+                occupied_labels.push(rect);
+                if draw_leader && params.show_boxes {
+                    let anchor_tx = (lx + 6).clamp(b.min_x.min(lx), b.max_x.max(lx));
+                    let anchor_ty = if ly > b.cy { ly - 2 } else { rect[3] };
+                    draw_hud_line(rgba, w, h, b.cx, b.cy, anchor_tx, anchor_ty, box_col, op * 0.55);
+                }
+
+                draw_hud_text(rgba, w, h, lx, ly, line1, text_scale, box_col, op);
+                if let Some(sub) = chosen_line2 {
+                    draw_hud_text(
+                        rgba,
+                        w,
+                        h,
+                        lx,
+                        ly + char_h + line_gap,
+                        sub,
+                        text_scale,
+                        accent_col,
+                        op * 0.88,
+                    );
+                }
             }
         }
     }

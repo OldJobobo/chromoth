@@ -1,12 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tract_onnx::prelude::*;
 
-use crate::pipeline::write_bytes_atomic;
+use crate::pipeline::{read_regular_file_bounded, write_bytes_atomic};
 use crate::types::ImageFrame;
 
 pub const YUNET_FILENAME: &str = "face_detection_yunet_2023mar.onnx";
@@ -17,7 +18,10 @@ pub const YUNET_EXPECTED_BYTES: u64 = 232_589;
 pub const NANODET_FILENAME: &str = "object_detection_nanodet_2022nov.onnx";
 pub const NANODET_URL: &str = "https://huggingface.co/opencv/object_detection_nanodet/resolve/main/object_detection_nanodet_2022nov.onnx";
 pub const NANODET_SHA256: &str = "4b82da9944b88577175ee23a459dce2e26e6e4be573def65b1055dc2d9720186";
-pub const NANODET_EXPECTED_BYTES: u64 = 3_885_118;
+pub const NANODET_EXPECTED_BYTES: u64 = 3_800_954;
+
+const MAX_MODEL_OVERHEAD_BYTES: u64 = 65_536;
+static DL_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 const YUNET_SIZE: usize = 640;
 const NANODET_SIZE: usize = 416;
@@ -39,6 +43,10 @@ pub struct CvModelInfo {
     pub filename: String,
     pub path: String,
     pub installed: bool,
+    #[serde(default)]
+    pub verified: bool,
+    #[serde(default)]
+    pub status: String,
     pub size_bytes: u64,
     pub expected_bytes: u64,
 }
@@ -110,14 +118,62 @@ pub fn model_path(id: CvModelId) -> PathBuf {
     }
 }
 
+fn model_spec(id: CvModelId) -> (&'static str, &'static str, &'static str, u64) {
+    match id {
+        CvModelId::Yunet => (YUNET_URL, YUNET_SHA256, YUNET_FILENAME, YUNET_EXPECTED_BYTES),
+        CvModelId::Nanodet => (
+            NANODET_URL,
+            NANODET_SHA256,
+            NANODET_FILENAME,
+            NANODET_EXPECTED_BYTES,
+        ),
+    }
+}
+
+enum ModelFileCheck {
+    Absent,
+    Valid { bytes: Vec<u8>, size: u64 },
+    Invalid { size: u64, reason: String },
+}
+
+fn verify_model_on_disk(id: CvModelId, path: &Path) -> ModelFileCheck {
+    let (_, expected_sha, filename, expected_bytes) = model_spec(id);
+    if !path.exists() {
+        return ModelFileCheck::Absent;
+    }
+    let max_bytes = expected_bytes + MAX_MODEL_OVERHEAD_BYTES;
+    match read_regular_file_bounded(path, max_bytes) {
+        Ok(bytes) => {
+            let size = bytes.len() as u64;
+            let actual_sha = sha256_hex(&bytes);
+            if actual_sha == expected_sha {
+                ModelFileCheck::Valid { bytes, size }
+            } else {
+                ModelFileCheck::Invalid {
+                    size,
+                    reason: format!(
+                        "SHA-256 mismatch for {filename}: expected {expected_sha}, got {actual_sha}"
+                    ),
+                }
+            }
+        }
+        Err(reason) => {
+            let size = std::fs::symlink_metadata(path).map(|m| m.len()).unwrap_or(0);
+            ModelFileCheck::Invalid { size, reason }
+        }
+    }
+}
+
 pub fn cv_models_status() -> Vec<CvModelInfo> {
     [CvModelId::Yunet, CvModelId::Nanodet]
         .into_iter()
         .map(|id| {
             let path = model_path(id);
-            let meta = std::fs::metadata(&path).ok();
-            let installed = meta.as_ref().is_some_and(|m| m.is_file() && m.len() > 1024);
-            let size_bytes = meta.map(|m| m.len()).unwrap_or(0);
+            let (installed, verified, status, size_bytes) = match verify_model_on_disk(id, &path) {
+                ModelFileCheck::Valid { size, .. } => (true, true, "ready".to_string(), size),
+                ModelFileCheck::Absent => (false, false, "missing".to_string(), 0),
+                ModelFileCheck::Invalid { size, .. } => (false, false, "invalid".to_string(), size),
+            };
             match id {
                 CvModelId::Yunet => CvModelInfo {
                     id,
@@ -127,6 +183,8 @@ pub fn cv_models_status() -> Vec<CvModelInfo> {
                     filename: YUNET_FILENAME.into(),
                     path: path.display().to_string(),
                     installed,
+                    verified,
+                    status,
                     size_bytes,
                     expected_bytes: YUNET_EXPECTED_BYTES,
                 },
@@ -138,6 +196,8 @@ pub fn cv_models_status() -> Vec<CvModelInfo> {
                     filename: NANODET_FILENAME.into(),
                     path: path.display().to_string(),
                     installed,
+                    verified,
+                    status,
                     size_bytes,
                     expected_bytes: NANODET_EXPECTED_BYTES,
                 },
@@ -160,25 +220,27 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Downloads and SHA-256 verifies an ONNX CV model into `cv_models_dir()` atomically.
 pub fn download_cv_model(id: CvModelId) -> Result<CvModelInfo, String> {
-    let (url, expected_sha, filename) = match id {
-        CvModelId::Yunet => (YUNET_URL, YUNET_SHA256, YUNET_FILENAME),
-        CvModelId::Nanodet => (NANODET_URL, NANODET_SHA256, NANODET_FILENAME),
-    };
+    let (url, expected_sha, filename, expected_bytes) = model_spec(id);
+    let max_bytes = expected_bytes + MAX_MODEL_OVERHEAD_BYTES;
     let dest = model_path(id);
-    if let Ok(existing) = std::fs::read(&dest) {
-        if sha256_hex(&existing) == expected_sha {
-            return Ok(cv_models_status()
-                .into_iter()
-                .find(|m| m.id == id)
-                .unwrap());
-        }
+    if matches!(verify_model_on_disk(id, &dest), ModelFileCheck::Valid { .. }) {
+        return Ok(cv_models_status()
+            .into_iter()
+            .find(|m| m.id == id)
+            .unwrap());
     }
 
     let dir = cv_models_dir();
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed creating model directory '{}': {e}", dir.display()))?;
 
-    let tmp_dl = dir.join(format!(".chromoth_dl_{}_{filename}", std::process::id()));
+    let seq = DL_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_dl = dir.join(format!(
+        ".chromoth_dl_{}_{}_{filename}",
+        std::process::id(),
+        seq
+    ));
+    let max_size_arg = max_bytes.to_string();
     let status = Command::new("curl")
         .args([
             "-fsSL",
@@ -186,6 +248,8 @@ pub fn download_cv_model(id: CvModelId) -> Result<CvModelInfo, String> {
             "15",
             "--max-time",
             "180",
+            "--max-filesize",
+            &max_size_arg,
             "-o",
         ])
         .arg(&tmp_dl)
@@ -200,9 +264,8 @@ pub fn download_cv_model(id: CvModelId) -> Result<CvModelInfo, String> {
         ));
     }
 
-    let bytes = std::fs::read(&tmp_dl).map_err(|e| {
+    let bytes = read_regular_file_bounded(&tmp_dl, max_bytes).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp_dl);
-        format!("Failed reading downloaded {filename}: {e}")
     })?;
     let _ = std::fs::remove_file(&tmp_dl);
 
@@ -240,9 +303,10 @@ pub fn download_cv_model(id: CvModelId) -> Result<CvModelInfo, String> {
         .unwrap())
 }
 
-fn load_yunet_plan(path: &Path) -> Result<RunnableOnnx, String> {
+fn load_yunet_plan_from_bytes(bytes: &[u8]) -> Result<RunnableOnnx, String> {
+    let mut reader = std::io::Cursor::new(bytes);
     tract_onnx::onnx()
-        .model_for_path(path)
+        .model_for_read(&mut reader)
         .map_err(|e| format!("YuNet load failed: {e}"))?
         .with_input_fact(0, f32::fact([1, 3, YUNET_SIZE, YUNET_SIZE]).into())
         .map_err(|e| format!("YuNet input fact failed: {e}"))?
@@ -252,9 +316,10 @@ fn load_yunet_plan(path: &Path) -> Result<RunnableOnnx, String> {
         .map_err(|e| format!("YuNet runnable failed: {e}"))
 }
 
-fn load_nanodet_plan(path: &Path) -> Result<RunnableOnnx, String> {
+fn load_nanodet_plan_from_bytes(bytes: &[u8]) -> Result<RunnableOnnx, String> {
+    let mut reader = std::io::Cursor::new(bytes);
     tract_onnx::onnx()
-        .model_for_path(path)
+        .model_for_read(&mut reader)
         .map_err(|e| format!("NanoDet load failed: {e}"))?
         .with_input_fact(0, f32::fact([1, 3, NANODET_SIZE, NANODET_SIZE]).into())
         .map_err(|e| format!("NanoDet input fact failed: {e}"))?
@@ -304,7 +369,7 @@ pub fn detect_faces_yunet(
 ) -> Result<Option<Vec<NeuralDetection>>, String> {
     let path = model_path(CvModelId::Yunet);
     let meta = match std::fs::metadata(&path) {
-        Ok(m) if m.is_file() && m.len() > 1024 => m,
+        Ok(m) if m.is_file() => m,
         _ => return Ok(None),
     };
     let modified = meta.modified().ok();
@@ -316,7 +381,12 @@ pub fn detect_faces_yunet(
             .as_ref()
             .is_none_or(|c| c.path != path || c.modified != modified);
         if needs_reload {
-            let plan = load_yunet_plan(&path)?;
+            let bytes = match verify_model_on_disk(CvModelId::Yunet, &path) {
+                ModelFileCheck::Valid { bytes, .. } => bytes,
+                ModelFileCheck::Absent => return Ok(None),
+                ModelFileCheck::Invalid { reason, .. } => return Err(reason),
+            };
+            let plan = load_yunet_plan_from_bytes(&bytes)?;
             *guard = Some(CachedModel {
                 path: path.clone(),
                 modified,
@@ -332,7 +402,7 @@ pub fn detect_faces_yunet(
         return Ok(Some(Vec::new()));
     }
 
-    // Letterbox into 320x320 BGR float32 (0..255) preserving aspect ratio
+    // Letterbox into 640x640 BGR float32 (0..255) preserving aspect ratio & weighting by alpha
     let scale = (YUNET_SIZE as f32 / w as f32).min(YUNET_SIZE as f32 / h as f32);
     let new_w = ((w as f32 * scale).round() as usize).clamp(1, YUNET_SIZE);
     let new_h = ((h as f32 * scale).round() as usize).clamp(1, YUNET_SIZE);
@@ -347,11 +417,12 @@ pub fn detect_faces_yunet(
         for dx in 0..new_w {
             let sx = ((dx as f32 + 0.5) / scale).floor().clamp(0.0, (w - 1) as f32) as usize;
             let idx = (sy * w + sx) * 4;
+            let a = frame.rgba[idx + 3] as f32 / 255.0;
             let out_idx = out_y * YUNET_SIZE + (dx + pad_x);
             // OpenCV YuNet expects BGR in 0..255
-            input_data[out_idx] = frame.rgba[idx + 2] as f32;
-            input_data[plane + out_idx] = frame.rgba[idx + 1] as f32;
-            input_data[2 * plane + out_idx] = frame.rgba[idx] as f32;
+            input_data[out_idx] = frame.rgba[idx + 2] as f32 * a;
+            input_data[plane + out_idx] = frame.rgba[idx + 1] as f32 * a;
+            input_data[2 * plane + out_idx] = frame.rgba[idx] as f32 * a;
         }
     }
 
@@ -461,7 +532,7 @@ pub fn detect_objects_nanodet(
 ) -> Result<Option<Vec<NeuralDetection>>, String> {
     let path = model_path(CvModelId::Nanodet);
     let meta = match std::fs::metadata(&path) {
-        Ok(m) if m.is_file() && m.len() > 1024 => m,
+        Ok(m) if m.is_file() => m,
         _ => return Ok(None),
     };
     let modified = meta.modified().ok();
@@ -475,7 +546,12 @@ pub fn detect_objects_nanodet(
             .as_ref()
             .is_none_or(|c| c.path != path || c.modified != modified);
         if needs_reload {
-            let plan = load_nanodet_plan(&path)?;
+            let bytes = match verify_model_on_disk(CvModelId::Nanodet, &path) {
+                ModelFileCheck::Valid { bytes, .. } => bytes,
+                ModelFileCheck::Absent => return Ok(None),
+                ModelFileCheck::Invalid { reason, .. } => return Err(reason),
+            };
+            let plan = load_nanodet_plan_from_bytes(&bytes)?;
             *guard = Some(CachedModel {
                 path: path.clone(),
                 modified,
@@ -491,7 +567,7 @@ pub fn detect_objects_nanodet(
         return Ok(Some(Vec::new()));
     }
 
-    // Letterbox into 416x416 BGR normalized with OpenCV Zoo NanoDet ImageNet mean/std
+    // Letterbox into 416x416 BGR normalized with OpenCV Zoo NanoDet ImageNet mean/std (alpha-weighted)
     let scale = (NANODET_SIZE as f32 / w as f32).min(NANODET_SIZE as f32 / h as f32);
     let new_w = ((w as f32 * scale).round() as usize).clamp(1, NANODET_SIZE);
     let new_h = ((h as f32 * scale).round() as usize).clamp(1, NANODET_SIZE);
@@ -509,10 +585,11 @@ pub fn detect_objects_nanodet(
         for dx in 0..new_w {
             let sx = ((dx as f32 + 0.5) / scale).floor().clamp(0.0, (w - 1) as f32) as usize;
             let idx = (sy * w + sx) * 4;
+            let a = frame.rgba[idx + 3] as f32 / 255.0;
             let out_idx = out_y * NANODET_SIZE + (dx + pad_x);
-            let b = frame.rgba[idx + 2] as f32;
-            let g = frame.rgba[idx + 1] as f32;
-            let r = frame.rgba[idx] as f32;
+            let b = frame.rgba[idx + 2] as f32 * a;
+            let g = frame.rgba[idx + 1] as f32 * a;
+            let r = frame.rgba[idx] as f32 * a;
             input_data[out_idx] = (b - MEAN[0]) / STD[0];
             input_data[plane + out_idx] = (g - MEAN[1]) / STD[1];
             input_data[2 * plane + out_idx] = (r - MEAN[2]) / STD[2];
@@ -619,13 +696,28 @@ mod tests {
     use crate::sample::generate_sample_image;
 
     #[test]
-    fn missing_models_return_none_gracefully() {
+    fn missing_and_corrupt_models_are_classified_distinctly() {
         let dir = std::env::temp_dir().join(format!("chromoth_empty_models_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(&dir);
         let sample = generate_sample_image(128, 96);
-        let yunet = load_yunet_plan(&dir.join(YUNET_FILENAME));
-        assert!(yunet.is_err());
         assert_eq!(sample.width, 128);
+        assert_eq!(NANODET_EXPECTED_BYTES, 3_800_954);
+
+        // Absent file -> ModelFileCheck::Absent
+        let yunet_path = dir.join(YUNET_FILENAME);
+        assert!(matches!(
+            verify_model_on_disk(CvModelId::Yunet, &yunet_path),
+            ModelFileCheck::Absent
+        ));
+
+        // Corrupt file > 1 KiB with wrong SHA -> ModelFileCheck::Invalid (never reported valid)
+        std::fs::write(&yunet_path, vec![0xAAu8; 4096]).unwrap();
+        assert!(matches!(
+            verify_model_on_disk(CvModelId::Yunet, &yunet_path),
+            ModelFileCheck::Invalid { .. }
+        ));
+        assert!(load_yunet_plan_from_bytes(&[0xAAu8; 64]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -634,13 +726,17 @@ mod tests {
         let yunet_tmp = Path::new("/tmp/chromoth-onnx-check/yunet.onnx");
         let nanodet_tmp = Path::new("/tmp/chromoth-onnx-check/nanodet.onnx");
         if yunet_tmp.is_file() {
-            let plan = load_yunet_plan(yunet_tmp).expect("YuNet should load & optimize in tract-onnx");
+            let bytes = std::fs::read(yunet_tmp).unwrap();
+            let plan = load_yunet_plan_from_bytes(&bytes)
+                .expect("YuNet should load & optimize in tract-onnx");
             let input = Tensor::zero::<f32>(&[1, 3, YUNET_SIZE, YUNET_SIZE]).unwrap();
             let outs = plan.run(tvec!(input.into())).expect("YuNet inference should succeed");
             assert_eq!(outs.len(), 12);
         }
         if nanodet_tmp.is_file() {
-            let plan = load_nanodet_plan(nanodet_tmp).expect("NanoDet should load & optimize in tract-onnx");
+            let bytes = std::fs::read(nanodet_tmp).unwrap();
+            let plan = load_nanodet_plan_from_bytes(&bytes)
+                .expect("NanoDet should load & optimize in tract-onnx");
             let input = Tensor::zero::<f32>(&[1, 3, NANODET_SIZE, NANODET_SIZE]).unwrap();
             let outs = plan.run(tvec!(input.into())).expect("NanoDet inference should succeed");
             assert_eq!(outs.len(), 6);

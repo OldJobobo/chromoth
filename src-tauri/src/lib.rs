@@ -801,7 +801,11 @@ fn import_preset_file(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<SavePresetResponse, String> {
-    let bytes = std::fs::read(&path).map_err(|e| format!("Failed to read preset file: {e}"))?;
+    let bytes = chromoth_core::read_regular_file_bounded(
+        &PathBuf::from(&path),
+        chromoth_core::MAX_PRESET_FILE_BYTES as u64,
+    )
+        .map_err(|e| format!("Failed to read preset file: {e}"))?;
     let parsed = import_preset_bytes(&path, &bytes).map_err(|e| e.to_string())?;
     let mut guard = state
         .presets
@@ -1198,6 +1202,21 @@ fn sync_playhead(
     Ok(())
 }
 
+fn config_needs_video_history(config: &PipelineConfig) -> bool {
+    config.effect_stack.iter().any(|l| {
+        l.enabled
+            && matches!(
+                l.params,
+                chromoth_core::EffectParams::SlitScan { .. }
+                    | chromoth_core::EffectParams::Datamosh { .. }
+                    | chromoth_core::EffectParams::BlobTrack {
+                        detect_mode: chromoth_core::HudDetectMode::Motion,
+                        ..
+                    }
+            )
+    })
+}
+
 #[tauri::command]
 async fn render_preview(
     request: RenderPreviewRequest,
@@ -1251,14 +1270,7 @@ async fn render_preview(
         let src = guard
             .frame_for_index(frame_idx)
             .ok_or_else(|| "No source image loaded".to_string())?;
-        let needs_vid = request.config.effect_stack.iter().any(|l| {
-            l.enabled
-                && matches!(
-                    l.params,
-                    chromoth_core::EffectParams::SlitScan { .. }
-                        | chromoth_core::EffectParams::Datamosh { .. }
-                )
-        });
+        let needs_vid = config_needs_video_history(&request.config);
         let vf: Option<Arc<Vec<ImageFrame>>> = if guard.is_video && needs_vid {
             Some(Arc::clone(&guard.frames))
         } else {
@@ -1934,12 +1946,7 @@ struct LoadedCubeLut {
 #[tauri::command]
 fn read_lut_cube_file(path: String) -> Result<LoadedCubeLut, String> {
     let pb = PathBuf::from(&path);
-    let meta = std::fs::metadata(&pb).map_err(|e| format!("Failed to stat LUT file: {e}"))?;
-    if meta.len() > 16 * 1024 * 1024 {
-        return Err("LUT .cube file exceeds 16 MiB safety limit".into());
-    }
-    let text = std::fs::read_to_string(&pb).map_err(|e| format!("Failed to read LUT file: {e}"))?;
-    let parsed = chromoth_core::Lut3D::parse_cube(&text)?;
+    let (parsed, text) = chromoth_core::Lut3D::read_cube_file(&pb)?;
     let name = pb
         .file_stem()
         .and_then(|s| s.to_str())
@@ -2128,5 +2135,61 @@ mod tests {
             with_ctx.frame.rgba, without_ctx.frame.rgba,
             "session render path must feed video history into SlitScan instead of falling back to single-frame shear"
         );
+    }
+
+    #[test]
+    fn preview_video_history_predicate_includes_motion_hud_only_when_enabled() {
+        let mut cfg = PipelineConfig::default();
+        assert!(!config_needs_video_history(&cfg));
+
+        cfg.effect_stack.push(EffectLayer {
+            id: "hud_motion".into(),
+            enabled: false,
+            mix: 1.0,
+            params: EffectParams::BlobTrack {
+                threshold: 0.25,
+                min_area: 0.004,
+                max_blobs: 6,
+                show_boxes: true,
+                show_labels: true,
+                connect_lines: false,
+                color: [255, 40, 40],
+                opacity: 1.0,
+                detect_mode: chromoth_core::HudDetectMode::Motion,
+                hud_profile: chromoth_core::HudProfile::Tactical,
+                box_style: chromoth_core::HudBoxStyle::FullBox,
+                fill_mode: chromoth_core::HudFillMode::None,
+                use_raw_source: true,
+                target_color: [255, 0, 0],
+                custom_labels: String::new(),
+                geo_lat: 0.0,
+                geo_lon: 0.0,
+                accent_color: None,
+            },
+        });
+        assert!(!config_needs_video_history(&cfg), "Disabled Motion HUD should not request video history");
+        cfg.effect_stack[0].enabled = true;
+        assert!(config_needs_video_history(&cfg), "Enabled Motion HUD must request video history in Studio preview");
+
+        // Non-Motion HUD detectors do not require video history
+        if let EffectParams::BlobTrack { ref mut detect_mode, .. } = cfg.effect_stack[0].params {
+            *detect_mode = chromoth_core::HudDetectMode::Luminance;
+        }
+        assert!(!config_needs_video_history(&cfg), "Enabled Luminance HUD should not request video history");
+
+        // Temporal video FX (SlitScan / Datamosh) continue to request video history when enabled
+        cfg.effect_stack.push(EffectLayer {
+            id: "slit".into(),
+            enabled: true,
+            mix: 1.0,
+            params: EffectParams::SlitScan {
+                mode: SlitScanMode::LinearX,
+                time_depth: 0.6,
+                frequency: 1.0,
+                speed: 0.0,
+                mix: 1.0,
+            },
+        });
+        assert!(config_needs_video_history(&cfg), "Enabled SlitScan must request video history");
     }
 }

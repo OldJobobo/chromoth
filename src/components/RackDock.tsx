@@ -5066,7 +5066,9 @@ function FxRackModuleBody({
                 style={{ cursor: "default" }}
                 title={
                   activeModel?.installed
-                    ? `Local ONNX model active: ${activeModel.path}`
+                    ? `Verified local ONNX model active: ${activeModel.path}`
+                    : activeModel?.status === "invalid"
+                    ? `Model file failed SHA-256 verification (${activeModel.path}); click REPAIR to re-download`
                     : "Using fast pure-Rust fallback; install optional ONNX model for neural accuracy"
                 }
               >
@@ -5074,6 +5076,8 @@ function FxRackModuleBody({
                   ? activeModelId === "yunet"
                     ? "AI: YUNET 5PT"
                     : "AI: NANODET 80"
+                  : activeModel?.status === "invalid"
+                  ? "INVALID MODEL"
                   : "FALLBACK CV"}
               </span>
               {!activeModel?.installed && onInstallCvModel && (
@@ -5085,9 +5089,11 @@ function FxRackModuleBody({
                 >
                   {installingCvModel === activeModelId
                     ? "DOWNLOADING…"
+                    : activeModel?.status === "invalid"
+                    ? "REPAIR MODEL"
                     : activeModelId === "yunet"
                     ? "GET YUNET (228KB)"
-                    : "GET NANODET (3.7MB)"}
+                    : "GET NANODET (3.6MB)"}
                 </button>
               )}
             </div>
@@ -5182,13 +5188,30 @@ function FxRackModuleBody({
                 {fm.label}
               </button>
             ))}
-            <button
-              className={`rk-seg-btn ${useRawSource ? "is-acid" : ""}`}
-              title="RAW SRC detects on pre-dither original pixels; FX SRC tracks post-dither blobs"
-              onClick={() => onChange({ ...params, useRawSource: !useRawSource })}
-            >
-              {useRawSource ? "RAW SRC" : "FX SRC"}
-            </button>
+            {(() => {
+              const lockedRaw =
+                detectMode === "faces" ||
+                detectMode === "objects" ||
+                detectMode === "motion";
+              return (
+                <button
+                  className={`rk-seg-btn ${lockedRaw || useRawSource ? "is-acid" : ""}`}
+                  disabled={lockedRaw}
+                  title={
+                    lockedRaw
+                      ? "Faces, Objects, and Motion always analyze pre-dither raw frames"
+                      : "RAW SRC detects on pre-dither original pixels; FX SRC tracks post-dither blobs"
+                  }
+                  onClick={() => {
+                    if (!lockedRaw) {
+                      onChange({ ...params, useRawSource: !useRawSource });
+                    }
+                  }}
+                >
+                  {lockedRaw ? "RAW (LOCK)" : useRawSource ? "RAW SRC" : "FX SRC"}
+                </button>
+              );
+            })()}
           </div>
 
           <div className="rk-seg-row" style={{ alignItems: "center", gap: 4 }}>

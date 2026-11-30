@@ -279,19 +279,8 @@ pub fn render_ascii_text(
 ) -> Result<String, DitherError> {
     let mut effective = evaluate_config_at_frame(config, frame_index);
     crate::modulators::apply_modulators_to_config(&mut effective, frame_index, None);
-    let generated = if effective.generator.enabled {
-        Some(crate::generators::render_generator_frame(
-            source.width,
-            source.height,
-            &effective.generator,
-            frame_index,
-            effective.timeline.total_frames,
-        ))
-    } else {
-        None
-    };
-    let working = generated.as_ref().unwrap_or(source);
-    let adjusted = apply_pre_adjust(working, &effective.pre_adjust);
+    let working = crate::pipeline::prepare_working_source_cow(source, &effective, frame_index);
+    let adjusted = apply_pre_adjust(working.as_ref(), &effective.pre_adjust);
     let cell = effective.ascii.cell_size.clamp(6, 32);
     let spatial_scale = compute_spatial_scale(
         source.width,

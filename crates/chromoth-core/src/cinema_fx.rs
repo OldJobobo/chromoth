@@ -8,16 +8,22 @@
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 use std::hash::{Hash, Hasher};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
 
 use crate::palette::luminance;
+use crate::pipeline::read_regular_file_bounded;
 use crate::print_fx::{fbm_2d, hash_2i, sample_rgba_bilinear, smoothstep, value_noise_2d};
 use crate::types::{
     AnamorphicFlareTint, CameraConfig, DisplayOpticsMode, FilmGateFormat, FilmStockLook,
     HeatFractureMode, ImageFrame, NoirAtmosphereMode,
 };
+
+/// Hard safety limit for `.cube` 3D LUT text payloads (4 MiB comfortably holds 65^3 LUTs
+/// while fitting well inside the 16 MiB `.chromoth` project manifest budget after JSON escaping).
+pub const MAX_LUT_CUBE_BYTES: usize = 4 * 1024 * 1024;
 
 #[inline]
 fn to_u8(v: f32) -> u8 {
@@ -27,6 +33,18 @@ fn to_u8(v: f32) -> u8 {
 #[inline]
 fn gauss(x: f32) -> f32 {
     (-x * x).exp()
+}
+
+/// Filmic highlight-preserving soft screen blend: adds radiant optical energy without
+/// flat-clipping broad bright details to solid white.
+#[inline]
+fn soft_screen(base: f32, add: f32) -> f32 {
+    if add <= 0.0 {
+        return base.clamp(0.0, 1.0);
+    }
+    let b = base.clamp(0.0, 1.0);
+    let shoulder = add / (1.0 + add * 1.15);
+    (b + (1.0 - b) * shoulder).clamp(0.0, 1.0)
 }
 
 /// Parsed 3D `.cube` Lookup Table with trilinear RGB interpolation.
@@ -40,9 +58,26 @@ pub struct Lut3D {
 }
 
 impl Lut3D {
-    /// Parses a standard Adobe / DaVinci `.cube` 3D LUT text file.
+    /// Reads and validates a `.cube` 3D LUT from a regular file on disk with a nonblocking open
+    /// and strict streaming byte cap.
+    pub fn read_cube_file(path: &Path) -> Result<(Self, String), String> {
+        let bytes = read_regular_file_bounded(path, MAX_LUT_CUBE_BYTES as u64)?;
+        let text = String::from_utf8(bytes)
+            .map_err(|e| format!("LUT .cube file is not valid UTF-8: {e}"))?;
+        let parsed = Self::parse_cube(&text)?;
+        Ok((parsed, text))
+    }
+
+    /// Parses a standard Adobe / DaVinci `.cube` 3D LUT text file with strict bounds validation.
     pub fn parse_cube(text: &str) -> Result<Self, String> {
+        if text.len() > MAX_LUT_CUBE_BYTES {
+            return Err(format!(
+                "LUT .cube text exceeds {} MiB safety limit",
+                MAX_LUT_CUBE_BYTES / (1024 * 1024)
+            ));
+        }
         let mut size: Option<usize> = None;
+        let mut expected_cap: usize = 65 * 65 * 65;
         let mut domain_min = [0.0f32; 3];
         let mut domain_max = [1.0f32; 3];
         let mut data: Vec<[f32; 3]> = Vec::new();
@@ -57,10 +92,16 @@ impl Lut3D {
                 Some(tok) => tok,
                 None => continue,
             };
-            if first.eq_ignore_ascii_case("TITLE") || first.eq_ignore_ascii_case("LUT_1D_SIZE") {
+            if first.eq_ignore_ascii_case("TITLE") {
                 continue;
             }
+            if first.eq_ignore_ascii_case("LUT_1D_SIZE") {
+                return Err("1D .cube LUTs are not supported (expected LUT_3D_SIZE)".to_string());
+            }
             if first.eq_ignore_ascii_case("LUT_3D_SIZE") {
+                if size.is_some() {
+                    return Err("Duplicate LUT_3D_SIZE header in .cube file".to_string());
+                }
                 let n = parts
                     .next()
                     .ok_or_else(|| "Missing LUT_3D_SIZE value".to_string())?
@@ -69,36 +110,91 @@ impl Lut3D {
                 if !(2..=65).contains(&n) {
                     return Err(format!("Unsupported LUT_3D_SIZE {n} (expected 2..=65)"));
                 }
+                let expected = n * n * n;
+                if data.len() > expected {
+                    return Err(format!(
+                        ".cube entry count exceeds LUT_3D_SIZE^3 ({expected})"
+                    ));
+                }
                 size = Some(n);
-                data.reserve(n * n * n);
+                expected_cap = expected;
+                data.reserve(expected.saturating_sub(data.len()));
                 continue;
             }
             if first.eq_ignore_ascii_case("DOMAIN_MIN") {
-                let r = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
-                let g = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
-                let b = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
-                if r.is_finite() && g.is_finite() && b.is_finite() {
-                    domain_min = [r, g, b];
+                let r = parts
+                    .next()
+                    .ok_or_else(|| "Incomplete DOMAIN_MIN".to_string())?
+                    .parse::<f32>()
+                    .map_err(|e| format!("Invalid DOMAIN_MIN R: {e}"))?;
+                let g = parts
+                    .next()
+                    .ok_or_else(|| "Incomplete DOMAIN_MIN".to_string())?
+                    .parse::<f32>()
+                    .map_err(|e| format!("Invalid DOMAIN_MIN G: {e}"))?;
+                let b = parts
+                    .next()
+                    .ok_or_else(|| "Incomplete DOMAIN_MIN".to_string())?
+                    .parse::<f32>()
+                    .map_err(|e| format!("Invalid DOMAIN_MIN B: {e}"))?;
+                if !(r.is_finite() && g.is_finite() && b.is_finite()) {
+                    return Err("Non-finite DOMAIN_MIN in .cube file".to_string());
                 }
+                domain_min = [r, g, b];
                 continue;
             }
             if first.eq_ignore_ascii_case("DOMAIN_MAX") {
-                let r = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(1.0);
-                let g = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(1.0);
-                let b = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(1.0);
-                if r.is_finite() && g.is_finite() && b.is_finite() {
-                    domain_max = [r, g, b];
+                let r = parts
+                    .next()
+                    .ok_or_else(|| "Incomplete DOMAIN_MAX".to_string())?
+                    .parse::<f32>()
+                    .map_err(|e| format!("Invalid DOMAIN_MAX R: {e}"))?;
+                let g = parts
+                    .next()
+                    .ok_or_else(|| "Incomplete DOMAIN_MAX".to_string())?
+                    .parse::<f32>()
+                    .map_err(|e| format!("Invalid DOMAIN_MAX G: {e}"))?;
+                let b = parts
+                    .next()
+                    .ok_or_else(|| "Incomplete DOMAIN_MAX".to_string())?
+                    .parse::<f32>()
+                    .map_err(|e| format!("Invalid DOMAIN_MAX B: {e}"))?;
+                if !(r.is_finite() && g.is_finite() && b.is_finite()) {
+                    return Err("Non-finite DOMAIN_MAX in .cube file".to_string());
                 }
+                domain_max = [r, g, b];
                 continue;
             }
-            if let (Ok(r), Some(Ok(g)), Some(Ok(b))) = (
-                first.parse::<f32>(),
-                parts.next().map(|s| s.parse::<f32>()),
-                parts.next().map(|s| s.parse::<f32>()),
-            ) {
-                if r.is_finite() && g.is_finite() && b.is_finite() {
-                    data.push([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]);
-                }
+            let r = first
+                .parse::<f32>()
+                .map_err(|_| format!("Unexpected token '{first}' in .cube file"))?;
+            let g = parts
+                .next()
+                .ok_or_else(|| "Incomplete RGB triplet in .cube file".to_string())?
+                .parse::<f32>()
+                .map_err(|e| format!("Invalid RGB green value in .cube file: {e}"))?;
+            let b = parts
+                .next()
+                .ok_or_else(|| "Incomplete RGB triplet in .cube file".to_string())?
+                .parse::<f32>()
+                .map_err(|e| format!("Invalid RGB blue value in .cube file: {e}"))?;
+            if !(r.is_finite() && g.is_finite() && b.is_finite()) {
+                return Err("Non-finite RGB value in .cube file".to_string());
+            }
+            if data.len() >= expected_cap {
+                return Err(format!(
+                    ".cube entry count exceeds LUT_3D_SIZE^3 ({expected_cap})"
+                ));
+            }
+            data.push([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]);
+        }
+
+        for ch in 0..3 {
+            if domain_max[ch] <= domain_min[ch] + 1e-6 {
+                return Err(format!(
+                    "Invalid .cube domain on channel {ch}: DOMAIN_MIN ({}) must be < DOMAIN_MAX ({})",
+                    domain_min[ch], domain_max[ch]
+                ));
             }
         }
 
@@ -192,22 +288,24 @@ fn cached_cube_lut(cube_text: &str) -> Option<Arc<Lut3D>> {
     parsed
 }
 
-/// Fast separable 2-pass RGB float box blur (`rx`, `ry` independent for anisotropic anamorphic streaks!).
+/// Fast O(W*H) separable 2-pass RGB float box blur (`rx`, `ry` independent for anisotropic streaks
+/// & vertical light pillars, using O(W) row-major vertical rolling sums so 4K pillars stay fast).
 fn blur_rgb_anisotropic(src: &[[f32; 3]], w: usize, h: usize, rx: usize, ry: usize) -> Vec<[f32; 3]> {
     if (rx == 0 && ry == 0) || w == 0 || h == 0 {
         return src.to_vec();
     }
-    let rx = rx.min(180);
-    let ry = ry.min(96);
+    let rx = rx.min(w.saturating_mul(2).max(1)).min(512);
+    let ry = ry.min(h.saturating_mul(2).max(1)).min(512);
     let mut cur = src.to_vec();
     let mut tmp = vec![[0.0f32; 3]; w * h];
+    let mut col_acc = vec![[0.0f32; 3]; w];
 
     for _ in 0..2 {
-        // Horizontal sliding window
+        // Horizontal O(W*H) sliding window
         if rx > 0 {
+            let win = (2 * rx + 1) as f32;
             tmp.par_chunks_exact_mut(w).enumerate().for_each(|(y, row)| {
                 let srow = &cur[y * w..(y + 1) * w];
-                let win = (2 * rx + 1) as f32;
                 let mut acc = [0.0f32; 3];
                 for dx in -(rx as isize)..=(rx as isize) {
                     let sx = dx.clamp(0, (w - 1) as isize) as usize;
@@ -229,23 +327,38 @@ fn blur_rgb_anisotropic(src: &[[f32; 3]], w: usize, h: usize, rx: usize, ry: usi
             tmp.copy_from_slice(&cur);
         }
 
-        // Vertical pass
+        // Vertical O(W*H) row-major rolling sum (cache-friendly, constant cost per pixel regardless of ry)
         if ry > 0 {
-            cur.par_chunks_exact_mut(w).enumerate().for_each(|(y, row)| {
-                let y0 = y.saturating_sub(ry);
-                let y1 = (y + ry).min(h - 1);
-                let inv = 1.0 / (y1 - y0 + 1) as f32;
-                for (x, dst) in row.iter_mut().enumerate() {
-                    let mut acc = [0.0f32; 3];
-                    for sy in y0..=y1 {
-                        let p = tmp[sy * w + x];
-                        acc[0] += p[0];
-                        acc[1] += p[1];
-                        acc[2] += p[2];
-                    }
-                    *dst = [acc[0] * inv, acc[1] * inv, acc[2] * inv];
+            let win = (2 * ry + 1) as f32;
+            let inv = 1.0 / win;
+            for acc in &mut col_acc {
+                *acc = [0.0, 0.0, 0.0];
+            }
+            for dy in -(ry as isize)..=(ry as isize) {
+                let sy = dy.clamp(0, (h - 1) as isize) as usize;
+                let srow = &tmp[sy * w..(sy + 1) * w];
+                for x in 0..w {
+                    col_acc[x][0] += srow[x][0];
+                    col_acc[x][1] += srow[x][1];
+                    col_acc[x][2] += srow[x][2];
                 }
-            });
+            }
+            for x in 0..w {
+                cur[x] = [col_acc[x][0] * inv, col_acc[x][1] * inv, col_acc[x][2] * inv];
+            }
+            for y in 1..h {
+                let add_y = (y + ry).min(h - 1);
+                let sub_y = y.saturating_sub(ry + 1);
+                let add_row = &tmp[add_y * w..(add_y + 1) * w];
+                let sub_row = &tmp[sub_y * w..(sub_y + 1) * w];
+                let dst_row = &mut cur[y * w..(y + 1) * w];
+                for x in 0..w {
+                    col_acc[x][0] += add_row[x][0] - sub_row[x][0];
+                    col_acc[x][1] += add_row[x][1] - sub_row[x][1];
+                    col_acc[x][2] += add_row[x][2] - sub_row[x][2];
+                    dst_row[x] = [col_acc[x][0] * inv, col_acc[x][1] * inv, col_acc[x][2] * inv];
+                }
+            }
         } else {
             cur.copy_from_slice(&tmp);
         }
@@ -273,11 +386,15 @@ pub fn apply_camera_motion(
     let speed = cam.speed.clamp(0.0, 4.0);
     let phase = u_lin * TAU * speed;
 
-    // Seamless oscillation vs linear ramp across loop
+    // Seamless oscillation vs proportional linear sweep across loop (0 freezes, 0..1 scales proportionally)
     let sweep = if cam.seamless_loop {
         0.5 - 0.5 * phase.cos()
+    } else if speed <= 1e-6 {
+        0.0
+    } else if speed <= 1.0 {
+        u_lin * speed
     } else {
-        (u_lin * speed.max(1.0)).rem_euclid(1.0)
+        (u_lin * speed).rem_euclid(1.0)
     };
 
     // Organic multi-harmonic handheld camera breathing (strictly periodic over 0..TAU)
@@ -465,17 +582,22 @@ pub fn apply_film_stock(
 
     let src = frame.rgba.clone();
 
-    // Precompute physical red-orange halation highlight scatter buffer if enabled
+    // Precompute physical red-orange halation highlight scatter buffer if enabled (alpha-weighted)
     let halation_buf = if hal > 1e-4 {
         let mut hi = vec![[0.0f32; 3]; w * h];
         hi.par_chunks_exact_mut(w).enumerate().for_each(|(y, row)| {
             for (x, dst) in row.iter_mut().enumerate() {
                 let i = (y * w + x) * 4;
+                let a = src[i + 3] as f32 / 255.0;
+                if a <= 1e-4 {
+                    *dst = [0.0, 0.0, 0.0];
+                    continue;
+                }
                 let r = src[i] as f32 / 255.0;
                 let g = src[i + 1] as f32 / 255.0;
                 let b = src[i + 2] as f32 / 255.0;
                 let l = luminance(r, g, b);
-                let excess = smoothstep(0.58, 0.94, l);
+                let excess = smoothstep(0.60, 0.96, l) * a;
                 *dst = [r * excess, g * excess, b * excess];
             }
         });
@@ -556,10 +678,10 @@ pub fn apply_film_stock(
                     let hl = luminance(hpx[0], hpx[1], hpx[2]);
                     if hl > 1e-4 {
                         // Film-base scatter favors red (deepest penetration) > orange > faint blue
-                        let boost = hal * 1.15;
-                        rgb[0] = (rgb[0] + hl * boost * 0.92 * (1.0 - rgb[0] * 0.45)).clamp(0.0, 1.0);
-                        rgb[1] = (rgb[1] + hl * boost * 0.25 * (1.0 - rgb[1] * 0.55)).clamp(0.0, 1.0);
-                        rgb[2] = (rgb[2] + hl * boost * 0.06 * (1.0 - rgb[2] * 0.65)).clamp(0.0, 1.0);
+                        let boost = hal * 0.92;
+                        rgb[0] = soft_screen(rgb[0], hl * boost * 0.88);
+                        rgb[1] = soft_screen(rgb[1], hl * boost * 0.24);
+                        rgb[2] = soft_screen(rgb[2], hl * boost * 0.05);
                     }
                 }
 
@@ -581,76 +703,110 @@ pub fn apply_film_stock(
 
                 // 5. Cinema aspect gate / rounded aperture mask / 16mm & 35mm film sprockets
                 if gate != FilmGateFormat::None {
-                    let aspect = wf / hf.max(1.0);
-                    match gate {
-                        FilmGateFormat::Scope239
-                        | FilmGateFormat::Flat185
-                        | FilmGateFormat::Academy43 => {
-                            let target_ar = match gate {
-                                FilmGateFormat::Scope239 => 2.39,
-                                FilmGateFormat::Flat185 => 1.85,
-                                FilmGateFormat::Academy43 => 1.37,
-                                _ => aspect,
-                            };
-                            let (hx, hy) = if aspect > target_ar {
-                                (0.5 * (target_ar / aspect), 0.5)
-                            } else {
-                                (0.5, 0.5 * (aspect / target_ar))
-                            };
-                            let px = (u - 0.5).abs();
-                            let py = (v - 0.5).abs();
-                            let corner_r = 0.014;
-                            let qx = (px - (hx - corner_r)).max(0.0);
-                            let qy = (py - (hy - corner_r)).max(0.0);
-                            let d = (qx * qx + qy * qy).sqrt() - corner_r;
-                            let gate_mask = 1.0 - smoothstep(-0.002, 0.003, d);
-                            rgb[0] *= gate_mask;
-                            rgb[1] *= gate_mask;
-                            rgb[2] *= gate_mask;
-                        }
-                        FilmGateFormat::Super16Sprockets | FilmGateFormat::Film35Sprockets => {
-                            let dual = gate == FilmGateFormat::Film35Sprockets;
-                            let margin_l = 0.088;
-                            let margin_r = if dual { 0.088 } else { 0.024 };
-                            let in_left = u < margin_l;
-                            let in_right = dual && u > (1.0 - margin_r);
-                            if in_left || in_right {
-                                // Dark celluloid film base + bright backlit sprocket perforations
-                                let base_cell = [0.055, 0.045, 0.038];
-                                let su = if in_left { u / margin_l } else { (1.0 - u) / margin_r };
-                                let perfs = if dual { 6.0 } else { 4.0 };
-                                let sv = (v * perfs + 0.5).rem_euclid(1.0) - 0.5;
-                                let px = (su - 0.48).abs() - 0.21;
-                                let py = sv.abs() - 0.22;
-                                let qx = px.max(0.0);
-                                let qy = py.max(0.0);
-                                let d_hole = (qx * qx + qy * qy).sqrt() + px.max(py).min(0.0) - 0.06;
-                                let is_hole = 1.0 - smoothstep(-0.015, 0.015, d_hole);
-                                // Warm amber edge keycode stripe near image frame
-                                let keycode = smoothstep(0.84, 0.90, su) * (1.0 - smoothstep(0.92, 0.97, su)) * 0.28;
-                                rgb[0] = base_cell[0] + is_hole * 0.86 + keycode * 0.95;
-                                rgb[1] = base_cell[1] + is_hole * 0.84 + keycode * 0.58;
-                                rgb[2] = base_cell[2] + is_hole * 0.78 + keycode * 0.16;
-                            } else {
-                                // Subtle rounded film gate aperture bevel
-                                let gx = (u - margin_l) / (1.0 - margin_l - margin_r);
-                                let dx = (gx - 0.5).abs() - 0.485;
-                                let dy = (v - 0.5).abs() - 0.485;
-                                let d_corner = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() - 0.015;
-                                let gate_mask = 1.0 - smoothstep(-0.002, 0.004, d_corner);
-                                rgb[0] *= gate_mask;
-                                rgb[1] *= gate_mask;
-                                rgb[2] *= gate_mask;
-                            }
-                        }
-                        FilmGateFormat::None => {}
-                    }
+                    apply_film_gate_rgb(&mut rgb, u, v, wf / hf.max(1.0), gate);
                 }
 
                 row[i] = to_u8(rgb[0]);
                 row[i + 1] = to_u8(rgb[1]);
                 row[i + 2] = to_u8(rgb[2]);
                 row[i + 3] = to_u8(base[3]);
+            }
+        });
+}
+
+#[inline]
+fn apply_film_gate_rgb(rgb: &mut [f32; 3], u: f32, v: f32, aspect: f32, gate: FilmGateFormat) {
+    match gate {
+        FilmGateFormat::Scope239 | FilmGateFormat::Flat185 | FilmGateFormat::Academy43 => {
+            let target_ar = match gate {
+                FilmGateFormat::Scope239 => 2.39,
+                FilmGateFormat::Flat185 => 1.85,
+                FilmGateFormat::Academy43 => 1.37,
+                _ => aspect,
+            };
+            let (hx, hy) = if aspect > target_ar {
+                (0.5 * (target_ar / aspect), 0.5)
+            } else {
+                (0.5, 0.5 * (aspect / target_ar))
+            };
+            let px = (u - 0.5).abs();
+            let py = (v - 0.5).abs();
+            let corner_r = 0.014;
+            let qx = (px - (hx - corner_r)).max(0.0);
+            let qy = (py - (hy - corner_r)).max(0.0);
+            let d = (qx * qx + qy * qy).sqrt() - corner_r;
+            let gate_mask = 1.0 - smoothstep(-0.002, 0.003, d);
+            rgb[0] *= gate_mask;
+            rgb[1] *= gate_mask;
+            rgb[2] *= gate_mask;
+        }
+        FilmGateFormat::Super16Sprockets | FilmGateFormat::Film35Sprockets => {
+            let dual = gate == FilmGateFormat::Film35Sprockets;
+            let margin_l = 0.088;
+            let margin_r = if dual { 0.088 } else { 0.024 };
+            let in_left = u < margin_l;
+            let in_right = dual && u > (1.0 - margin_r);
+            if in_left || in_right {
+                let base_cell = [0.055, 0.045, 0.038];
+                let su = if in_left { u / margin_l } else { (1.0 - u) / margin_r };
+                let perfs = if dual { 6.0 } else { 4.0 };
+                let sv = (v * perfs + 0.5).rem_euclid(1.0) - 0.5;
+                let px = (su - 0.48).abs() - 0.21;
+                let py = sv.abs() - 0.22;
+                let qx = px.max(0.0);
+                let qy = py.max(0.0);
+                let d_hole = (qx * qx + qy * qy).sqrt() + px.max(py).min(0.0) - 0.06;
+                let is_hole = 1.0 - smoothstep(-0.015, 0.015, d_hole);
+                let keycode = smoothstep(0.84, 0.90, su) * (1.0 - smoothstep(0.92, 0.97, su)) * 0.28;
+                rgb[0] = base_cell[0] + is_hole * 0.86 + keycode * 0.95;
+                rgb[1] = base_cell[1] + is_hole * 0.84 + keycode * 0.58;
+                rgb[2] = base_cell[2] + is_hole * 0.78 + keycode * 0.16;
+            } else {
+                let gx = (u - margin_l) / (1.0 - margin_l - margin_r);
+                let dx = (gx - 0.5).abs() - 0.485;
+                let dy = (v - 0.5).abs() - 0.485;
+                let d_corner = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() - 0.015;
+                let gate_mask = 1.0 - smoothstep(-0.002, 0.004, d_corner);
+                rgb[0] *= gate_mask;
+                rgb[1] *= gate_mask;
+                rgb[2] *= gate_mask;
+            }
+        }
+        FilmGateFormat::None => {}
+    }
+}
+
+/// Applies the physical cinema aspect gate / sprocket matte directly to `frame` (used after layer wet/dry blending).
+pub fn apply_film_gate(frame: &mut ImageFrame, gate: FilmGateFormat) {
+    if gate == FilmGateFormat::None {
+        return;
+    }
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    let wf = w.max(1) as f32;
+    let hf = h.max(1) as f32;
+    let aspect = wf / hf;
+    frame
+        .rgba
+        .par_chunks_exact_mut(w * 4)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let v = y as f32 / hf;
+            for x in 0..w {
+                let i = x * 4;
+                if row[i + 3] == 0 {
+                    continue;
+                }
+                let u = x as f32 / wf;
+                let mut rgb = [
+                    row[i] as f32 / 255.0,
+                    row[i + 1] as f32 / 255.0,
+                    row[i + 2] as f32 / 255.0,
+                ];
+                apply_film_gate_rgb(&mut rgb, u, v, aspect, gate);
+                row[i] = to_u8(rgb[0]);
+                row[i + 1] = to_u8(rgb[1]);
+                row[i + 2] = to_u8(rgb[2]);
             }
         });
 }
@@ -688,34 +844,67 @@ pub fn apply_anamorphic_lens(
     let src = frame.rgba.clone();
 
     let mut base_rgb = vec![[0.0f32; 3]; w * h];
-    base_rgb.par_chunks_exact_mut(w).enumerate().for_each(|(y, row)| {
-        for (x, dst) in row.iter_mut().enumerate() {
-            let i = (y * w + x) * 4;
-            *dst = [
-                src[i] as f32 / 255.0,
-                src[i + 1] as f32 / 255.0,
-                src[i + 2] as f32 / 255.0,
-            ];
-        }
-    });
+    let mut base_alpha = vec![0.0f32; w * h];
+    base_rgb
+        .par_chunks_exact_mut(w)
+        .zip(base_alpha.par_chunks_exact_mut(w))
+        .enumerate()
+        .for_each(|(y, (row, arow))| {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let a = src[i + 3] as f32 / 255.0;
+                arow[x] = a;
+                row[x] = [
+                    (src[i] as f32 / 255.0) * a,
+                    (src[i + 1] as f32 / 255.0) * a,
+                    (src[i + 2] as f32 / 255.0) * a,
+                ];
+            }
+        });
 
     // 1. Tilt-shift oval anamorphic bokeh blur buffer (elongated vertically for anamorphic oval bokeh)
+    // Blur alpha coverage alongside premultiplied RGB so translucent uniform colors never darken!
     let ts_blur = if ts > 1e-4 {
         let rx = (3.5 * ts * s).round().clamp(1.0, 24.0) as usize;
         let ry = (7.5 * ts * s).round().clamp(2.0, 44.0) as usize;
-        Some(blur_rgb_anisotropic(&base_rgb, w, h, rx, ry))
+        let rgb_b = blur_rgb_anisotropic(&base_rgb, w, h, rx, ry);
+        let alpha_rgb: Vec<[f32; 3]> = base_alpha.iter().map(|&a| [a, 0.0, 0.0]).collect();
+        let alpha_b = blur_rgb_anisotropic(&alpha_rgb, w, h, rx, ry);
+        let norm_rgb: Vec<[f32; 3]> = rgb_b
+            .into_iter()
+            .zip(alpha_b)
+            .map(|(c, a)| {
+                let cov = a[0];
+                if cov > 1e-4 {
+                    [
+                        (c[0] / cov).clamp(0.0, 1.0),
+                        (c[1] / cov).clamp(0.0, 1.0),
+                        (c[2] / cov).clamp(0.0, 1.0),
+                    ]
+                } else {
+                    [0.0, 0.0, 0.0]
+                }
+            })
+            .collect();
+        Some(norm_rgb)
     } else {
         None
     };
 
-    // 2. Black Pro-Mist frosted highlight bloom diffusion (optics/05)
+    // 2. Black Pro-Mist frosted highlight bloom diffusion (optics/05, alpha-weighted)
     let mist_buf = if mist > 1e-4 {
         let mut hi = vec![[0.0f32; 3]; w * h];
         hi.par_chunks_exact_mut(w).enumerate().for_each(|(y, row)| {
             for (x, dst) in row.iter_mut().enumerate() {
-                let c = base_rgb[y * w + x];
+                let idx = y * w + x;
+                let a = base_alpha[idx];
+                if a <= 1e-4 {
+                    *dst = [0.0, 0.0, 0.0];
+                    continue;
+                }
+                let c = base_rgb[idx];
                 let l = luminance(c[0], c[1], c[2]);
-                let k = smoothstep(0.38, 0.92, l);
+                let k = smoothstep(0.48, 0.94, l) * a;
                 *dst = [c[0] * k, c[1] * k, c[2] * k];
             }
         });
@@ -725,27 +914,41 @@ pub fn apply_anamorphic_lens(
         None
     };
 
-    // 3. Horizontal Anamorphic Streak Flare (dual-band core + wide horizontal streak of thresholded highlights)
+    // 3. Horizontal Anamorphic Streak Flare (local highlight excess + dual-band core/wide streak, alpha-weighted)
     let flare_buf = if flare > 1e-4 {
         let thresh = flare_threshold.clamp(0.15, 0.98);
+        // Coarse local luminance floor so localized bright speculars streak strongly without
+        // turning broad light areas into flat clipped white blocks
+        let local_r = (18.0 * s).round().clamp(4.0, 56.0) as usize;
+        let local_floor = blur_rgb_anisotropic(&base_rgb, w, h, local_r, local_r);
         let mut hi = vec![[0.0f32; 3]; w * h];
         hi.par_chunks_exact_mut(w).enumerate().for_each(|(y, row)| {
             for (x, dst) in row.iter_mut().enumerate() {
-                let c = base_rgb[y * w + x];
+                let idx = y * w + x;
+                let a = base_alpha[idx];
+                if a <= 1e-4 {
+                    *dst = [0.0, 0.0, 0.0];
+                    continue;
+                }
+                let c = base_rgb[idx];
                 let l = luminance(c[0], c[1], c[2]);
-                let k = smoothstep(thresh - 0.08, (thresh + 0.14).min(1.0), l);
+                let lf = local_floor[idx];
+                let l_local = luminance(lf[0], lf[1], lf[2]);
+                let abs_gate = smoothstep(thresh - 0.06, (thresh + 0.16).min(1.0), l);
+                let prominence = (0.35 + 1.45 * (l - l_local * 0.78).max(0.0)).min(1.0);
+                let k = abs_gate * prominence * a;
                 *dst = [c[0] * k, c[1] * k, c[2] * k];
             }
         });
-        let rx_core = (16.0 * s).round().clamp(4.0, 64.0) as usize;
-        let rx_wide = (64.0 * s).round().clamp(10.0, 180.0) as usize;
+        let rx_core = (18.0 * s).round().clamp(4.0, 64.0) as usize;
+        let rx_wide = (68.0 * s).round().clamp(10.0, 220.0) as usize;
         let ry = (1.5 * s).round().clamp(1.0, 6.0) as usize;
         let core = blur_rgb_anisotropic(&hi, w, h, rx_core, ry);
         let wide = blur_rgb_anisotropic(&hi, w, h, rx_wide, ry);
         let combined: Vec<[f32; 3]> = core
             .into_iter()
             .zip(wide)
-            .map(|(a, b)| [a[0] * 0.65 + b[0] * 1.15, a[1] * 0.65 + b[1] * 1.15, a[2] * 0.65 + b[2] * 1.15])
+            .map(|(a, b)| [a[0] * 0.55 + b[0] * 0.95, a[1] * 0.55 + b[1] * 0.95, a[2] * 0.55 + b[2] * 0.95])
             .collect();
         Some(combined)
     } else {
@@ -753,12 +956,18 @@ pub fn apply_anamorphic_lens(
     };
 
     let f_tint = match flare_tint {
-        AnamorphicFlareTint::CobaltBlue => [0.24f32, 0.58, 1.00],
-        AnamorphicFlareTint::WarmAmber => [1.00f32, 0.62, 0.20],
+        AnamorphicFlareTint::CobaltBlue => [0.22f32, 0.56, 1.00],
+        AnamorphicFlareTint::WarmAmber => [1.00f32, 0.60, 0.18],
         AnamorphicFlareTint::Natural => [1.00f32, 1.00, 1.00],
     };
 
     let fy_center = focus_y.clamp(0.0, 1.0);
+    // Exact frame corner support in short-side-normalized coordinates so the 9-blade iris clears
+    // 16:9, 21:9, and portrait corners smoothly with zero end-of-travel pop.
+    let corner_rx = wf / min_d;
+    let corner_ry = hf / min_d;
+    let max_corner_r = (corner_rx * corner_rx + corner_ry * corner_ry).sqrt();
+    let iris_max_open = max_corner_r + 0.03;
 
     frame
         .rgba
@@ -774,12 +983,17 @@ pub fn apply_anamorphic_lens(
             };
             for x in 0..w {
                 let i = x * 4;
-                let a = src[(y * w + x) * 4 + 3];
-                if a == 0 {
+                let a_u8 = src[(y * w + x) * 4 + 3];
+                if a_u8 == 0 {
                     continue;
                 }
                 let idx = y * w + x;
-                let mut rgb = base_rgb[idx];
+                let inv_a = 1.0 / (a_u8 as f32 / 255.0).max(1e-4);
+                let mut rgb = [
+                    (base_rgb[idx][0] * inv_a).clamp(0.0, 1.0),
+                    (base_rgb[idx][1] * inv_a).clamp(0.0, 1.0),
+                    (base_rgb[idx][2] * inv_a).clamp(0.0, 1.0),
+                ];
 
                 // Apply tilt-shift selective focus blur
                 if let Some(ref tb) = ts_blur {
@@ -789,37 +1003,37 @@ pub fn apply_anamorphic_lens(
                     rgb[2] += (bpx[2] - rgb[2]) * blur_mask;
                 }
 
-                // Apply Black Pro-Mist soft highlight bloom (screen blend preserves shadow contrast)
+                // Apply Black Pro-Mist soft highlight bloom with filmic roll-off shoulder
                 if let Some(ref mb) = mist_buf {
                     let mpx = mb[idx];
-                    let k = mist * 0.62;
-                    rgb[0] = (rgb[0] + mpx[0] * k * (1.0 - rgb[0] * 0.55)).clamp(0.0, 1.0);
-                    rgb[1] = (rgb[1] + mpx[1] * k * (1.0 - rgb[1] * 0.55)).clamp(0.0, 1.0);
-                    rgb[2] = (rgb[2] + mpx[2] * k * (1.0 - rgb[2] * 0.55)).clamp(0.0, 1.0);
+                    let k = mist * 0.46;
+                    rgb[0] = soft_screen(rgb[0], mpx[0] * k);
+                    rgb[1] = soft_screen(rgb[1], mpx[1] * k);
+                    rgb[2] = soft_screen(rgb[2], mpx[2] * k);
                 }
 
-                // Apply horizontal anamorphic streak flare
+                // Apply horizontal anamorphic streak flare with filmic highlight preservation
                 if let Some(ref fb) = flare_buf {
                     let fpx = fb[idx];
                     let fl = luminance(fpx[0], fpx[1], fpx[2]);
-                    let gain = flare * 1.35;
+                    let gain = flare * 1.10;
                     let (sr, sg, sb) = if flare_tint == AnamorphicFlareTint::Natural {
                         (fpx[0] * gain, fpx[1] * gain, fpx[2] * gain)
                     } else {
                         (fl * f_tint[0] * gain, fl * f_tint[1] * gain, fl * f_tint[2] * gain)
                     };
-                    rgb[0] = (rgb[0] + sr * (1.0 - rgb[0] * 0.35)).clamp(0.0, 1.0);
-                    rgb[1] = (rgb[1] + sg * (1.0 - rgb[1] * 0.35)).clamp(0.0, 1.0);
-                    rgb[2] = (rgb[2] + sb * (1.0 - rgb[2] * 0.35)).clamp(0.0, 1.0);
+                    rgb[0] = soft_screen(rgb[0], sr);
+                    rgb[1] = soft_screen(rgb[1], sg);
+                    rgb[2] = soft_screen(rgb[2], sb);
                 }
 
                 // 9-blade overlapping mechanical variable iris aperture (optics/11_overlapping_blades_of_a_variable_iris.glsl)
-                if iris < 0.995 {
+                if iris < 0.999 {
                     let px = (2.0 * x as f32 - wf) / min_d;
                     let r = (px * px + py * py).sqrt();
                     let ang = py.atan2(px);
                     let sector = TAU / 9.0;
-                    let open_r = iris * 1.48; // 1.48 clears diagonal corners of 16:9 frames
+                    let open_r = iris * iris_max_open;
                     let pivot = 0.27 + 0.74 * iris;
                     let local_a = (ang - pivot).rem_euclid(sector) - 0.5 * sector;
                     let poly_d = r * local_a.cos() - open_r;
@@ -835,7 +1049,6 @@ pub fn apply_anamorphic_lens(
                         let metal_r = (0.032 + 0.095 * sheen) * (0.72 + 0.28 * lip);
                         let metal_g = (0.042 + 0.105 * sheen) * (0.72 + 0.28 * lip);
                         let metal_b = (0.052 + 0.112 * sheen) * (0.72 + 0.28 * lip);
-                        // Subtle inner bevel highlight along aperture rim
                         let rim_glint = (-poly_d.abs() * 95.0).exp() * 0.16;
                         rgb[0] = rgb[0] * (1.0 - blade_mask) + (metal_r + rim_glint) * blade_mask;
                         rgb[1] = rgb[1] * (1.0 - blade_mask) + (metal_g + rim_glint) * blade_mask;
@@ -846,7 +1059,7 @@ pub fn apply_anamorphic_lens(
                 row[i] = to_u8(rgb[0]);
                 row[i + 1] = to_u8(rgb[1]);
                 row[i + 2] = to_u8(rgb[2]);
-                row[i + 3] = a;
+                row[i + 3] = a_u8;
             }
         });
 }
@@ -885,29 +1098,35 @@ pub fn apply_noir_atmosphere(
     let phase = ((frame_index % total_frames.max(1)) as f32 / total) * TAU * speed.clamp(0.0, 4.0);
     let (sin_a, cos_a) = angle.to_radians().sin_cos();
 
-    // Precompute vertical light pillar scatter map for LightPillars mode (volumes/31)
+    // Precompute vertical light pillar scatter map for LightPillars mode (volumes/31, alpha-weighted, canonical radius)
     let pillar_buf = if mode == NoirAtmosphereMode::LightPillars {
         let mut hi = vec![[0.0f32; 3]; w * h];
         hi.par_chunks_exact_mut(w).enumerate().for_each(|(y, row)| {
             for (x, dst) in row.iter_mut().enumerate() {
                 let i = (y * w + x) * 4;
+                let a = src[i + 3] as f32 / 255.0;
+                if a <= 1e-4 {
+                    *dst = [0.0, 0.0, 0.0];
+                    continue;
+                }
                 let r = src[i] as f32 / 255.0;
                 let g = src[i + 1] as f32 / 255.0;
                 let b = src[i + 2] as f32 / 255.0;
                 let l = luminance(r, g, b);
-                let k = smoothstep(0.45, 0.88, l);
+                let k = smoothstep(0.45, 0.88, l) * a;
                 *dst = [r * k, g * k, b * k];
             }
         });
-        let rx = (2.0 * s).round().clamp(1.0, 8.0) as usize;
-        let ry_core = (14.0 * sc * s).round().clamp(4.0, 48.0) as usize;
-        let ry_tall = (52.0 * sc * s).round().clamp(8.0, 96.0) as usize;
+        let rx = (2.0 * s).round().clamp(1.0, 16.0) as usize;
+        // Canonical aesthetic limits scaled by spatial_scale so 4K pillars keep full vertical reach
+        let ry_core = ((16.0 * sc).clamp(4.0, 64.0) * s).round().max(2.0) as usize;
+        let ry_tall = ((64.0 * sc).clamp(8.0, 160.0) * s).round().max(4.0) as usize;
         let core = blur_rgb_anisotropic(&hi, w, h, rx, ry_core);
         let tall = blur_rgb_anisotropic(&hi, w, h, rx, ry_tall);
         let combined: Vec<[f32; 3]> = core
             .into_iter()
             .zip(tall)
-            .map(|(a, b)| [a[0] * 0.75 + b[0] * 1.25, a[1] * 0.75 + b[1] * 1.25, a[2] * 0.75 + b[2] * 1.25])
+            .map(|(a, b)| [a[0] * 0.72 + b[0] * 1.35, a[1] * 0.72 + b[1] * 1.35, a[2] * 0.72 + b[2] * 1.35])
             .collect();
         Some(combined)
     } else {
@@ -1021,33 +1240,33 @@ pub fn apply_noir_atmosphere(
                         let mut drop_vx = 0.0f32;
                         let mut drop_vy = 0.0f32;
 
-                        let col_pitch = 0.44;
+                        let col_pitch = 0.48;
                         let base_col = (rx / col_pitch + 0.5).floor() as i32;
                         for ci in -1..=1i32 {
                             let irow = base_col + ci;
                             let h0 = hash_2i(irow, 41, seed);
                             let h1 = hash_2i(irow, 47, seed);
                             let h2 = hash_2i(irow, 53, seed);
-                            let center = irow as f32 * col_pitch + 0.18 * (h1 - 0.5);
+                            let center = irow as f32 * col_pitch + 0.14 * (h1 - 0.5);
                             // Seamless sliding droplet progress along vertical trail
-                            let drop_y = -1.25 + ((h2 + (phase / TAU)) % 1.0) * 2.50;
+                            let drop_y = -1.15 + ((h2 + (phase / TAU)) % 1.0) * 2.30;
                             let line_x = center
-                                + 0.048 * (3.3 * ry + h0 * TAU).sin()
-                                + 0.022 * (7.7 * ry + h1 * TAU).sin();
-                            let width = 0.022 + 0.024 * h0;
-                            let d_track = (rx - line_x).abs() - width;
+                                + 0.044 * (3.3 * ry + h0 * TAU).sin()
+                                + 0.018 * (7.7 * ry + h1 * TAU).sin();
+                            let width = 0.030 + 0.032 * h0;
+                            let d_track = (rx - line_x).abs() - width * 0.85;
                             // Clear wake ABOVE the falling drop (ry < drop_y in screen coords where y grows down)
-                            let behind_drop = 1.0 - smoothstep(drop_y - 0.06, drop_y + 0.02, ry);
-                            let wake_fade = smoothstep(drop_y - 1.35, drop_y - 0.20, ry);
+                            let behind_drop = 1.0 - smoothstep(drop_y - 0.05, drop_y + 0.02, ry);
+                            let wake_fade = smoothstep(drop_y - 1.45, drop_y - 0.18, ry);
                             clear = clear.max(
-                                behind_drop * (0.45 + 0.55 * wake_fade) * (1.0 - smoothstep(-0.008, 0.008, d_track)),
+                                behind_drop * (0.55 + 0.45 * wake_fade) * (1.0 - smoothstep(-0.010, 0.010, d_track)),
                             );
 
                             let drop_cx = center
-                                + 0.048 * (3.3 * drop_y + h0 * TAU).sin()
-                                + 0.022 * (7.7 * drop_y + h1 * TAU).sin();
-                            let dvx = (rx - drop_cx) / (width * 1.38);
-                            let dvy = (ry - drop_y) / (width * 1.95);
+                                + 0.044 * (3.3 * drop_y + h0 * TAU).sin()
+                                + 0.018 * (7.7 * drop_y + h1 * TAU).sin();
+                            let dvx = (rx - drop_cx) / (width * 1.55);
+                            let dvy = (ry - drop_y) / (width * 2.25);
                             let dr = (dvx * dvx + dvy * dvy).sqrt();
                             if dr < closest_r {
                                 closest_r = dr;
@@ -1057,77 +1276,88 @@ pub fn apply_noir_atmosphere(
                         }
 
                         // Small pinned rain beads in dusty interstices
-                        let cell_x = (rx * 9.5).floor() as i32;
-                        let cell_y = (ry * 9.5).floor() as i32;
-                        let fx = (rx * 9.5).rem_euclid(1.0) - 0.5
-                            - 0.52 * (hash_2i(cell_x, cell_y, seed.wrapping_add(19)) - 0.5);
-                        let fy = (ry * 9.5).rem_euclid(1.0) - 0.5
-                            - 0.52 * (hash_2i(cell_x + 7, cell_y + 13, seed.wrapping_add(23)) - 0.5);
-                        let bead_r = 0.06 + 0.16 * hash_2i(cell_x + 3, cell_y + 11, seed.wrapping_add(31)).powi(2);
+                        let cell_x = (rx * 8.5).floor() as i32;
+                        let cell_y = (ry * 8.5).floor() as i32;
+                        let fx = (rx * 8.5).rem_euclid(1.0) - 0.5
+                            - 0.48 * (hash_2i(cell_x, cell_y, seed.wrapping_add(19)) - 0.5);
+                        let fy = (ry * 8.5).rem_euclid(1.0) - 0.5
+                            - 0.48 * (hash_2i(cell_x + 7, cell_y + 13, seed.wrapping_add(23)) - 0.5);
+                        let bead_r = 0.08 + 0.18 * hash_2i(cell_x + 3, cell_y + 11, seed.wrapping_add(31)).powi(2);
                         let bead_d = (fx * fx + fy * fy).sqrt() / bead_r;
-                        let is_bead = (1.0 - smoothstep(0.75, 1.08, bead_d))
-                            * smoothstep(0.55, 0.80, hash_2i(cell_x + 17, cell_y + 5, seed.wrapping_add(37)))
+                        let is_bead = (1.0 - smoothstep(0.76, 1.06, bead_d))
+                            * smoothstep(0.58, 0.82, hash_2i(cell_x + 17, cell_y + 5, seed.wrapping_add(37)))
                             * (1.0 - clear);
 
-                        // Misty condensation veil wiped clean along drainage tracks
-                        let mist_veil = inten * (0.28 + 0.24 * haze + 0.12 * coarse) * (1.0 - clear * 0.92);
-                        let mist_col = [0.62 + 0.12 * warm, 0.66 + 0.04 * warm, 0.70 - 0.08 * warm];
+                        // Subtle moody condensation veil wiped crisp & dark-rimmed along drainage tracks
+                        let mist_veil = inten * (0.16 + 0.18 * haze + 0.10 * coarse) * (1.0 - clear * 0.96);
+                        let mist_col = [0.34 + 0.12 * warm, 0.42 + 0.05 * warm, 0.52 - 0.08 * warm];
                         r = r * (1.0 - mist_veil) + mist_col[0] * mist_veil;
                         g = g * (1.0 - mist_veil) + mist_col[1] * mist_veil;
                         b = b * (1.0 - mist_veil) + mist_col[2] * mist_veil;
 
-                        // Pinned micro-beads refract slightly & catch glint
+                        // Pinned micro-beads refract cleanly & catch bright upper-left highlight
                         if is_bead > 1e-3 {
-                            let refr = sample_rgba_bilinear(&src, w, h, xf - fx * 28.0 * s, yf - fy * 28.0 * s);
-                            let glint = gauss(((fx + 0.03).powi(2) + (fy + 0.03).powi(2)).sqrt() / 0.05) * 0.45;
-                            let bw = is_bead * inten * 0.85;
-                            r = r * (1.0 - bw) + (refr[0] + glint).clamp(0.0, 1.0) * bw;
-                            g = g * (1.0 - bw) + (refr[1] + glint).clamp(0.0, 1.0) * bw;
-                            b = b * (1.0 - bw) + (refr[2] + glint).clamp(0.0, 1.0) * bw;
+                            let refr = sample_rgba_bilinear(&src, w, h, xf - fx * 38.0 * s, yf - fy * 38.0 * s);
+                            let glint = gauss(((fx + 0.04).powi(2) + (fy + 0.04).powi(2)).sqrt() / 0.045) * 0.62;
+                            let rim_shadow = 1.0 - gauss((bead_d - 0.92) / 0.14) * 0.42;
+                            let bw = is_bead * inten * 0.90;
+                            r = r * (1.0 - bw) + (refr[0] * rim_shadow + glint).clamp(0.0, 1.0) * bw;
+                            g = g * (1.0 - bw) + (refr[1] * rim_shadow + glint).clamp(0.0, 1.0) * bw;
+                            b = b * (1.0 - bw) + (refr[2] * rim_shadow + glint).clamp(0.0, 1.0) * bw;
                         }
 
-                        // Large sliding refractive lens drop
-                        if closest_r < 1.05 {
-                            let in_drop = 1.0 - smoothstep(0.88, 1.03, closest_r);
+                        // Large sliding refractive lens drop (stronger optical refraction + dark contact rim + crescent glint)
+                        if closest_r < 1.12 {
+                            let in_drop = 1.0 - smoothstep(0.86, 1.04, closest_r);
+                            let outer_shadow = gauss((closest_r - 1.02) / 0.08) * 0.48 * inten;
                             let refr = sample_rgba_bilinear(
                                 &src,
                                 w,
                                 h,
-                                xf - drop_vx * 26.0 * sc * s,
-                                yf - drop_vy * 32.0 * sc * s,
+                                xf - drop_vx * 42.0 * sc * s,
+                                yf - drop_vy * 54.0 * sc * s,
                             );
                             let spec = gauss(
-                                (((drop_vx + 0.30) * 0.75).powi(2) + ((drop_vy + 0.35) * 1.25).powi(2)).sqrt()
-                                    / 0.22,
-                            ) * 0.72;
-                            let rim = gauss((closest_r - 0.86) / 0.10) * 0.25;
-                            let dw = in_drop * (0.45 + 0.55 * inten);
-                            r = r * (1.0 - dw) + (refr[0] * 0.92 + spec + rim).clamp(0.0, 1.0) * dw;
-                            g = g * (1.0 - dw) + (refr[1] * 0.95 + spec + rim).clamp(0.0, 1.0) * dw;
-                            b = b * (1.0 - dw) + (refr[2] * 0.98 + spec + rim).clamp(0.0, 1.0) * dw;
+                                (((drop_vx + 0.34) * 0.72).powi(2) + ((drop_vy + 0.38) * 1.15).powi(2)).sqrt()
+                                    / 0.20,
+                            ) * 0.85;
+                            let lower_caustic = gauss(
+                                (((drop_vx - 0.18) * 0.85).powi(2) + ((drop_vy - 0.42) * 1.25).powi(2)).sqrt()
+                                    / 0.24,
+                            ) * 0.32;
+                            let rim = gauss((closest_r - 0.88) / 0.09) * 0.36;
+                            let dw = in_drop * (0.60 + 0.40 * inten);
+                            r = (r * (1.0 - outer_shadow)) * (1.0 - dw)
+                                + (refr[0] * 0.96 + spec + lower_caustic + rim).clamp(0.0, 1.0) * dw;
+                            g = (g * (1.0 - outer_shadow)) * (1.0 - dw)
+                                + (refr[1] * 0.98 + spec + lower_caustic + rim).clamp(0.0, 1.0) * dw;
+                            b = (b * (1.0 - outer_shadow)) * (1.0 - dw)
+                                + (refr[2] * 1.02 + spec + lower_caustic + rim).clamp(0.0, 1.0) * dw;
                         }
                     }
                     NoirAtmosphereMode::LightLeak => {
-                        // Organic animated analog 35mm light leaks & end-of-roll burn glow
+                        // Localized organic 35mm edge/corner light leaks that frame the subject without washing out center
                         let qx = (u - 0.5) * cos_a - (v - 0.5) * sin_a + 0.5;
                         let qy = (u - 0.5) * sin_a + (v - 0.5) * cos_a + 0.5;
-                        let n1 = fbm_2d(qx * (2.6 / sc) + 0.4 * phase.cos(), qy * (1.8 / sc) + 0.4 * phase.sin(), seed);
-                        let n2 = fbm_2d(qx * (4.2 / sc) - 0.3 * phase.sin(), qy * (3.2 / sc) + 0.3 * phase.cos(), seed.wrapping_add(29));
-                        let edge_l = (-(qx * (1.9 / sc)).powi(2)).exp() * (0.45 + 0.85 * n1);
-                        let edge_r = (-((1.0 - qx) * (2.2 / sc)).powi(2)).exp() * (0.40 + 0.90 * n2);
+                        let n1 = fbm_2d(qx * (3.2 / sc) + 0.4 * phase.cos(), qy * (2.2 / sc) + 0.4 * phase.sin(), seed);
+                        let n2 = fbm_2d(qx * (4.6 / sc) - 0.3 * phase.sin(), qy * (3.4 / sc) + 0.3 * phase.cos(), seed.wrapping_add(29));
+                        let edge_l = (-(qx.max(0.0) * (4.2 / sc)).powi(2)).exp()
+                            * (0.35 + 0.95 * n1)
+                            * (0.55 + 0.45 * (1.0 - qy.clamp(0.0, 1.0)));
+                        let edge_r = (-((1.0 - qx).max(0.0) * (4.8 / sc)).powi(2)).exp()
+                            * (0.30 + 0.95 * n2)
+                            * (0.45 + 0.55 * qy.clamp(0.0, 1.0));
                         let pulse = 0.68 + 0.32 * phase.sin();
 
-                        let leak1 = edge_l * inten * pulse;
-                        let leak2 = edge_r * inten * (0.68 + 0.32 * phase.cos());
-                        // Classic orange-red-magenta film-gate leak palette shifted by warmth
-                        let lr = leak1 * (1.05 + 0.10 * warm) + leak2 * (0.95 - 0.10 * warm);
-                        let lg = leak1 * (0.36 + 0.28 * warm) + leak2 * (0.18 + 0.14 * warm);
-                        let lb = leak1 * (0.08 + 0.12 * (1.0 - warm)) + leak2 * (0.52 * (1.0 - warm) + 0.12);
+                        let leak1 = edge_l * inten * pulse * 0.85;
+                        let leak2 = edge_r * inten * (0.68 + 0.32 * phase.cos()) * 0.78;
+                        let lr = leak1 * (1.02 + 0.08 * warm) + leak2 * (0.92 - 0.10 * warm);
+                        let lg = leak1 * (0.32 + 0.24 * warm) + leak2 * (0.16 + 0.14 * warm);
+                        let lb = leak1 * (0.06 + 0.12 * (1.0 - warm)) + leak2 * (0.48 * (1.0 - warm) + 0.10);
 
-                        // Screen blend adds organic film exposure burn without harsh clipping
-                        r = 1.0 - (1.0 - r) * (1.0 - lr.clamp(0.0, 0.92));
-                        g = 1.0 - (1.0 - g) * (1.0 - lg.clamp(0.0, 0.92));
-                        b = 1.0 - (1.0 - b) * (1.0 - lb.clamp(0.0, 0.92));
+                        r = soft_screen(r, lr);
+                        g = soft_screen(g, lg);
+                        b = soft_screen(b, lb);
                     }
                 }
 
@@ -1286,53 +1516,84 @@ pub fn apply_heat_fracture(
                         row[i + 2] = to_u8(refr[2] * shadow + spec * 1.00);
                     }
                     HeatFractureMode::KintsugiGold => {
-                        // Domain-warped organic stoneware fracture seams filled with 24k brushed gold lacquer (ceramics/03)
+                        // Domain-warped organic stoneware fracture seams filled with crisp inlaid 24k gold lacquer (ceramics/03)
                         let qx = px / sc;
                         let qy = py / sc;
-                        let w1x = ((qy * 3.8 + 0.65).sin() + 0.45 * (qx * 5.2 - 0.9).cos()) * 0.062;
-                        let w1y = ((qx * 4.1 - 0.45).cos() + 0.45 * (qy * 4.9 + 1.1).sin()) * 0.062;
-                        let w2x = (value_noise_2d(qx * 6.2 + 3.1, qy * 6.2 + 7.4, seed) - 0.5) * 0.068;
-                        let w2y = (value_noise_2d(qx * 6.2 + 17.8, qy * 6.2 + 2.3, seed.wrapping_add(7)) - 0.5) * 0.068;
+                        let w1x = ((qy * 3.8 + 0.65).sin() + 0.45 * (qx * 5.2 - 0.9).cos()) * 0.052;
+                        let w1y = ((qx * 4.1 - 0.45).cos() + 0.45 * (qy * 4.9 + 1.1).sin()) * 0.052;
+                        let w2x = (value_noise_2d(qx * 6.8 + 3.1, qy * 6.8 + 7.4, seed) - 0.5) * 0.054;
+                        let w2y = (value_noise_2d(qx * 6.8 + 17.8, qy * 6.8 + 2.3, seed.wrapping_add(7)) - 0.5) * 0.054;
                         let wx = qx + w1x + w2x;
                         let wy = qy + w1y + w2y;
 
-                        // Distance to nearest Voronoi bisector between shards
-                        let mut d1 = 1e9f32;
-                        let mut d2 = 1e9f32;
+                        // Pass 1: closest Voronoi shard site
+                        let mut best_d2 = 1e9f32;
                         let mut best_id = 0usize;
                         for (idx, &(sx, sy)) in k_seeds.iter().enumerate() {
-                            let d = ((wx - sx).powi(2) + (wy - sy).powi(2)).sqrt();
-                            if d < d1 {
-                                d2 = d1;
-                                d1 = d;
+                            let d2 = (wx - sx).powi(2) + (wy - sy).powi(2);
+                            if d2 < best_d2 {
+                                best_d2 = d2;
                                 best_id = idx;
-                            } else if d < d2 {
-                                d2 = d;
                             }
                         }
-                        let seam_d = (d2 - d1) * 0.5;
-                        let seam_w = 0.008 + 0.022 * amt;
+                        let (s1x, s1y) = k_seeds[best_id];
+                        let r1x = s1x - wx;
+                        let r1y = s1y - wy;
 
-                        // Subtle per-shard height/position shift
-                        let sx_off = (hash_2i(best_id as i32, 31, seed) - 0.5) * amt * 5.0 * s;
-                        let sy_off = (hash_2i(best_id as i32, 47, seed) - 0.5) * amt * 5.0 * s;
+                        // Pass 2: true Euclidean distance to the nearest Voronoi bisector (uniform width to frame edges!)
+                        let mut bisector_d = 1e9f32;
+                        let mut edge_nx = 0.0f32;
+                        let mut edge_ny = 1.0f32;
+                        for (idx, &(sx, sy)) in k_seeds.iter().enumerate() {
+                            if idx == best_id {
+                                continue;
+                            }
+                            let r2x = sx - wx;
+                            let r2y = sy - wy;
+                            let diff_x = r2x - r1x;
+                            let diff_y = r2y - r1y;
+                            let len = (diff_x * diff_x + diff_y * diff_y).sqrt().max(1e-5);
+                            let nx = diff_x / len;
+                            let ny = diff_y / len;
+                            let mid_x = 0.5 * (r1x + r2x);
+                            let mid_y = 0.5 * (r1y + r2y);
+                            let d_bis = (mid_x * nx + mid_y * ny).abs();
+                            if d_bis < bisector_d {
+                                bisector_d = d_bis;
+                                edge_nx = nx;
+                                edge_ny = ny;
+                            }
+                        }
+
+                        // Subtle organic crack width pinch/swell along the fracture line
+                        let width_mod = 0.72 + 0.56 * value_noise_2d(qx * 14.0, qy * 14.0, seed.wrapping_add(61));
+                        let seam_w = (0.0042 + 0.0092 * amt) * width_mod;
+
+                        // Subtle per-shard height/position micro-shift
+                        let sx_off = (hash_2i(best_id as i32, 31, seed) - 0.5) * amt * 4.0 * s;
+                        let sy_off = (hash_2i(best_id as i32, 47, seed) - 0.5) * amt * 4.0 * s;
                         let base = sample_rgba_bilinear(&src, w, h, xf + sx_off, yf + sy_off);
 
-                        // Dark urushi lacquer lip bordering the raised molten 24k gold seam
-                        let lip = (-((seam_d - seam_w).abs()) / (seam_w * 0.45)).exp();
-                        let gold_mask = 1.0 - smoothstep(seam_w * 0.45, seam_w * 1.15, seam_d);
+                        // Crisp dark urushi lacquer contact shadow bordering the recessed fracture edges
+                        let lip = (-((bisector_d - seam_w * 1.15).abs()) / (seam_w * 0.38).max(1e-4)).exp();
+                        let gold_mask = 1.0 - smoothstep(seam_w * 0.78, seam_w * 1.06, bisector_d);
 
-                        let mut r = base[0] * (1.0 - 0.48 * lip * amt);
-                        let mut g = base[1] * (1.0 - 0.48 * lip * amt);
-                        let mut b = base[2] * (1.0 - 0.48 * lip * amt);
+                        let mut r = base[0] * (1.0 - 0.72 * lip * amt);
+                        let mut g = base[1] * (1.0 - 0.72 * lip * amt);
+                        let mut b = base[2] * (1.0 - 0.72 * lip * amt);
 
                         if gold_mask > 1e-3 {
-                            let sheen_n = fbm_2d(qx * 24.0, qy * 24.0, seed.wrapping_add(89));
-                            let ridge = (1.0 - (seam_d / seam_w.max(1e-4)).clamp(0.0, 1.0)).powi(2);
-                            let spec = 0.65 + 0.55 * ridge + 0.30 * (sheen_n - 0.45);
-                            let gold_r = (0.94 * spec).clamp(0.0, 1.0);
-                            let gold_g = (0.74 * spec).clamp(0.0, 1.0);
-                            let gold_b = (0.24 * spec + 0.10 * ridge).clamp(0.0, 1.0);
+                            // Directional one-sided specular glint across the domed gold lacquer fillet
+                            let light_dot = (edge_nx * -0.62 + edge_ny * -0.78).clamp(-1.0, 1.0);
+                            let u_fillet = (bisector_d / seam_w.max(1e-4)).clamp(0.0, 1.0);
+                            let dome_n = (1.0 - u_fillet * u_fillet).max(0.0).sqrt();
+                            let side_spec = ((light_dot * 0.55 + 0.45).max(0.0) * dome_n).powf(2.4);
+                            let brush = fbm_2d(qx * 36.0, qy * 36.0, seed.wrapping_add(89));
+                            let base_gold = 0.52 + 0.34 * dome_n + 0.22 * (brush - 0.45);
+                            let glint = side_spec * 0.68;
+                            let gold_r = (0.86 * base_gold + 1.00 * glint).clamp(0.0, 1.0);
+                            let gold_g = (0.64 * base_gold + 0.86 * glint).clamp(0.0, 1.0);
+                            let gold_b = (0.16 * base_gold + 0.42 * glint).clamp(0.0, 1.0);
                             r = r * (1.0 - gold_mask) + gold_r * gold_mask;
                             g = g * (1.0 - gold_mask) + gold_g * gold_mask;
                             b = b * (1.0 - gold_mask) + gold_b * gold_mask;
@@ -1368,7 +1629,8 @@ pub fn apply_display_optics(
     let hf = h.max(1) as f32;
     let min_d = wf.min(hf);
     let s = spatial_scale.max(0.05);
-    let p_px = (pitch.clamp(4.0, 32.0) * s).max(2.0);
+    let pitch_canon = pitch.clamp(4.0, 32.0);
+    let p_px = (pitch_canon * s).max(2.0);
     let src = frame.rgba.clone();
     let (sin_a, cos_a) = angle.to_radians().sin_cos();
 
@@ -1458,33 +1720,43 @@ pub fn apply_display_optics(
                     }
                     DisplayOpticsMode::OledPentile => {
                         // Diamond RGBG PenTile OLED subpixel emitters on pure black matrix (electronics/01)
+                        // Average underlying color over each emitter cell to avoid dither point-sampling aliasing
                         let cx_i = (xf / p_px).floor() as i32;
                         let cy_i = (yf / p_px).floor() as i32;
                         let u = (xf / p_px).rem_euclid(1.0) - 0.5;
                         let v = (yf / p_px).rem_euclid(1.0) - 0.5;
-                        let sampled = sample_rgba_bilinear(
-                            &src,
-                            w,
-                            h,
-                            (cx_i as f32 + 0.5) * p_px,
-                            (cy_i as f32 + 0.5) * p_px,
-                        );
+                        let base_cx = (cx_i as f32 + 0.5) * p_px;
+                        let base_cy = (cy_i as f32 + 0.5) * p_px;
+                        let tap = p_px * 0.28;
+                        let mut avg = [0.0f32; 3];
+                        for oy in [-tap, 0.0, tap] {
+                            for ox in [-tap, 0.0, tap] {
+                                let smp = sample_rgba_bilinear(&src, w, h, base_cx + ox, base_cy + oy);
+                                avg[0] += smp[0];
+                                avg[1] += smp[1];
+                                avg[2] += smp[2];
+                            }
+                        }
+                        avg[0] /= 9.0;
+                        avg[1] /= 9.0;
+                        avg[2] /= 9.0;
+
                         let parity = (cx_i + cy_i).rem_euclid(2) == 0;
                         let d_diamond = |ox: f32, oy: f32, rad: f32| -> f32 {
                             let dd = (u - ox).abs() + (v - oy).abs();
-                            1.0 - smoothstep(rad * 0.65, rad, dd)
+                            1.0 - smoothstep(rad * 0.68, rad, dd)
                         };
-                        let g_top = d_diamond(0.0, -0.25, 0.24);
-                        let g_bot = d_diamond(0.0, 0.25, 0.24);
-                        let rb_left = d_diamond(-0.26, 0.0, 0.28);
-                        let rb_right = d_diamond(0.26, 0.0, 0.28);
+                        let g_top = d_diamond(0.0, -0.25, 0.25);
+                        let g_bot = d_diamond(0.0, 0.25, 0.25);
+                        let rb_left = d_diamond(-0.25, 0.0, 0.29);
+                        let rb_right = d_diamond(0.25, 0.0, 0.29);
                         let r_m = if parity { rb_left } else { rb_right };
                         let b_m = if parity { rb_right } else { rb_left };
                         let g_m = g_top.max(g_bot);
                         (
-                            (sampled[0] * (0.06 + r_m * 1.85)).clamp(0.0, 1.0),
-                            (sampled[1] * (0.06 + g_m * 1.55)).clamp(0.0, 1.0),
-                            (sampled[2] * (0.06 + b_m * 1.85)).clamp(0.0, 1.0),
+                            (avg[0] * (0.04 + r_m * 2.35)).clamp(0.0, 1.0),
+                            (avg[1] * (0.04 + g_m * 1.90)).clamp(0.0, 1.0),
+                            (avg[2] * (0.04 + b_m * 2.35)).clamp(0.0, 1.0),
                         )
                     }
                     DisplayOpticsMode::EInkStipple => {
@@ -1518,11 +1790,12 @@ pub fn apply_display_optics(
                     }
                     DisplayOpticsMode::DichroicGlass => {
                         // Physically based 4th-order thin-film dielectric stopband: R(lam) = sin^4(PI * opd / lam) (ceramics/08)
+                        // Uses canonical pitch_canon (not raster p_px) so optical thickness & hue stay identical from preview to 4K!
                         let qx = px * cos_a - py * sin_a;
                         let qy = px * sin_a + py * cos_a;
                         let lum = luminance(r0, g0, b0);
                         let wave = 0.28 * (qx * 3.4 + 0.4).sin() + 0.20 * (qy * 4.1 - 0.5).cos();
-                        let opd = 460.0 + (0.45 * qx + 0.30 * qy + wave + lum * 0.85) * (240.0 + p_px * 12.0);
+                        let opd = 460.0 + (0.45 * qx + 0.30 * qy + wave + lum * 0.85) * (240.0 + pitch_canon * 12.0);
                         let stopband = |lam: f32| -> f32 {
                             let sn = (PI * opd / lam).sin();
                             let s2 = sn * sn;
