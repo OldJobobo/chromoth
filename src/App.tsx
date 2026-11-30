@@ -294,6 +294,88 @@ function createDefaultEffectParams(kind: EffectKind): EffectParams {
         hueDrift: 0.28,
         blend: "screen",
       };
+    case "letterpress":
+      return {
+        kind: "letterpress",
+        impression: 0.65,
+        meniscus: 0.58,
+        paperTooth: 0.48,
+        dryHalo: 0.42,
+        lightAngle: 315,
+      };
+    case "pigment_pool":
+      return {
+        kind: "pigment_pool",
+        edgeGather: 0.62,
+        bloomAmount: 0.42,
+        granulation: 0.48,
+        scale: 1.0,
+        seed: 42,
+      };
+    case "graphite_dry_brush":
+      return {
+        kind: "graphite_dry_brush",
+        mode: "graphite",
+        toothScale: 1.0,
+        pressure: 0.68,
+        angle: 32,
+        bristleSkip: 0.52,
+      };
+    case "paper_fold_edge":
+      return {
+        kind: "paper_fold_edge",
+        foldLayout: "half",
+        creaseDepth: 0.62,
+        deckleEdge: 0.5,
+        fiberSpread: 0.55,
+        lightAngle: 320,
+      };
+    case "scuff_scratches":
+      return {
+        kind: "scuff_scratches",
+        density: 0.55,
+        depth: 0.58,
+        angle: 18,
+        curvature: 0.42,
+        burrSheen: 0.62,
+        seed: 42,
+      };
+    case "print_wear":
+      return {
+        kind: "print_wear",
+        mode: "water_stain",
+        amount: 0.52,
+        scale: 1.0,
+        warmth: 0.65,
+        seed: 42,
+      };
+    case "lenticular":
+      return {
+        kind: "lenticular",
+        mode: "lenticular",
+        pitch: 18,
+        refraction: 0.58,
+        angle: 0,
+        sheen: 0.52,
+      };
+    case "diffraction":
+      return {
+        kind: "diffraction",
+        mode: "grating",
+        pitch: 1.15,
+        intensity: 0.68,
+        angle: 22,
+        phase: 0,
+        speed: 1.0,
+      };
+    case "calcite_split":
+      return {
+        kind: "calcite_split",
+        separation: 14,
+        angle: 28,
+        balance: 0.48,
+        dispersion: 0.55,
+      };
   }
 }
 

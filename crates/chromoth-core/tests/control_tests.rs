@@ -55,6 +55,7 @@ fn schema_exposes_full_agent_capabilities() {
     assert_eq!(schema["algorithms"].as_array().unwrap().len(), 67);
     assert_eq!(schema["asciiCharsets"].as_array().unwrap().len(), 48);
     assert_eq!(schema["temporalPatterns"].as_array().unwrap().len(), 9);
-    assert_eq!(schema["effectKinds"].as_array().unwrap().len(), 24);
+    assert_eq!(schema["effectKinds"].as_array().unwrap().len(), 33);
+    assert_eq!(schema["generatorKinds"].as_array().unwrap().len(), 6);
     assert_eq!(schema["builtinPalettes"].as_array().unwrap().len(), 24);
 }

@@ -14,6 +14,7 @@ pub mod palette_io;
 pub mod pipeline;
 pub mod plotter;
 pub mod preset;
+pub mod print_fx;
 pub mod project;
 pub mod risograph;
 pub mod sample;
@@ -21,6 +22,7 @@ pub mod shape_shifter;
 pub mod temporal;
 pub mod types;
 pub mod vector_export;
+pub mod wear_optics_fx;
 
 pub use adjust::{compute_spatial_scale, CANONICAL_REF_DIM};
 pub use algorithms::{algorithm_registry, AlgorithmDescriptor};

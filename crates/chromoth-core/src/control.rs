@@ -9,9 +9,10 @@ use crate::palette::builtin_palettes;
 use crate::preset::builtin_presets;
 use crate::risograph::riso_ink_catalog;
 use crate::types::{
-    CompositorBlend, DisplacementMode, DitherError, EffectLayer, EffectParams, HudBoxStyle,
-    HudDetectMode, HudFillMode, HudProfile, PipelineConfig, PixelSortAxis, PixelSortKey,
-    SlitScanMode, ThermalPalette, TintBlendMode,
+    CompositorBlend, DiffractionMode, DisplacementMode, DitherError, EffectLayer, EffectParams,
+    GraphiteBrushMode, HudBoxStyle, HudDetectMode, HudFillMode, HudProfile, LenticularMode,
+    PaperFoldLayout, PipelineConfig, PixelSortAxis, PixelSortKey, PrintWearMode, SlitScanMode,
+    ThermalPalette, TintBlendMode,
 };
 
 /// Default local user-scoped Unix socket path for Chromoth Live Desktop Control.
@@ -446,9 +447,89 @@ pub fn build_effect_layer(
             hue_drift: 0.28,
             blend: CompositorBlend::Screen,
         },
+        "letterpress" | "deboss" => EffectParams::Letterpress {
+            impression: 0.65,
+            meniscus: 0.58,
+            paper_tooth: 0.48,
+            dry_halo: 0.42,
+            light_angle: 315.0,
+        },
+        "pigment_pool" | "watercolor" | "pigment" => EffectParams::PigmentPool {
+            edge_gather: 0.62,
+            bloom_amount: 0.42,
+            granulation: 0.48,
+            scale: 1.0,
+            seed: 42,
+        },
+        "graphite_dry_brush" | "graphite" | "dry_brush" => EffectParams::GraphiteDryBrush {
+            mode: if kind == "dry_brush" {
+                GraphiteBrushMode::DryBrush
+            } else {
+                GraphiteBrushMode::Graphite
+            },
+            tooth_scale: 1.0,
+            pressure: 0.68,
+            angle: 32.0,
+            bristle_skip: 0.52,
+        },
+        "paper_fold_edge" | "paper_fold" | "deckle" | "fold" => EffectParams::PaperFoldEdge {
+            fold_layout: PaperFoldLayout::Half,
+            crease_depth: 0.62,
+            deckle_edge: 0.50,
+            fiber_spread: 0.55,
+            light_angle: 320.0,
+        },
+        "scuff_scratches" | "scratches" | "scuff" => EffectParams::ScuffScratches {
+            density: 0.55,
+            depth: 0.58,
+            angle: 18.0,
+            curvature: 0.42,
+            burr_sheen: 0.62,
+            seed: 42,
+        },
+        "print_wear" | "wear" | "char" | "water_stain" | "fingerprint" => EffectParams::PrintWear {
+            mode: match kind {
+                "char" => PrintWearMode::CharFront,
+                "fingerprint" => PrintWearMode::Fingerprint,
+                _ => PrintWearMode::WaterStain,
+            },
+            amount: 0.52,
+            scale: 1.0,
+            warmth: 0.65,
+            seed: 42,
+        },
+        "lenticular" | "fresnel" => EffectParams::Lenticular {
+            mode: if kind == "fresnel" {
+                LenticularMode::Fresnel
+            } else {
+                LenticularMode::Lenticular
+            },
+            pitch: 18.0,
+            refraction: 0.58,
+            angle: 0.0,
+            sheen: 0.52,
+        },
+        "diffraction" | "grating" | "polarizer" => EffectParams::Diffraction {
+            mode: if kind == "polarizer" {
+                DiffractionMode::PolarizerStress
+            } else {
+                DiffractionMode::Grating
+            },
+            pitch: 1.15,
+            intensity: 0.68,
+            angle: 22.0,
+            phase: 0.0,
+            speed: 1.0,
+        },
+        "calcite_split" | "calcite" | "birefringence" => EffectParams::CalciteSplit {
+            separation: 14.0,
+            angle: 28.0,
+            balance: 0.48,
+            dispersion: 0.55,
+        },
         other => {
             return Err(DitherError::DecodeError(format!(
-                "Unknown effect kind '{other}'. Expected one of: epsilon_glow, chromatic_aberration, jpeg_glitch, blur, sharpen, tint, lick, stress_relief, ink_bleed, copyscan, ntsc_vhs, blob_track, displacement, thermal, low_poly, pixel_sort, slit_scan, datamosh, feedback_loop, pixel_disintegrate, corona_pulse, scanline_melt, echo_trail, ascii_overlay"
+                "Unknown effect kind '{other}'. Expected one of: epsilon_glow, chromatic_aberration, jpeg_glitch, blur, sharpen, tint, lick, stress_relief, ink_bleed, copyscan, ntsc_vhs, blob_track, displacement, thermal, low_poly, pixel_sort, slit_scan, datamosh, feedback_loop, pixel_disintegrate, corona_pulse, scanline_melt, echo_trail, ascii_overlay, letterpress, pigment_pool, graphite_dry_brush, paper_fold_edge, scuff_scratches, print_wear, lenticular, diffraction, calcite_split"
             )));
         }
     };
@@ -477,14 +558,15 @@ pub fn build_effect_layer(
 
 /// Complete machine-readable capability schema for AI agents driving Chromoth.
 pub fn engine_schema_json() -> Value {
-    serde_json::json!({
+    let mut schema = serde_json::json!({
         "app": "Chromoth",
         "version": env!("CARGO_PKG_VERSION"),
         "renderModes": ["dither", "ascii", "shape_shifter", "risograph", "plotter"],
         "plotterAlgorithms": ["line_raster", "flow_field", "voronoi_stipple", "squiggle_spiral"],
         "shapeDistributions": ["grid", "hex", "jittered", "wave", "twist", "radial", "polar", "perlin_flow"],
-        "generatorKinds": ["kinetic_type", "mesh_gradient", "simplex_noise", "optical_moire"],
+        "generatorKinds": ["kinetic_type", "mesh_gradient", "simplex_noise", "optical_moire", "combed_marbling", "contour_strata"],
         "kineticTypeLayouts": ["wave", "ribbon", "repeat_grid", "swiss_poster"],
+        "strataLayouts": ["damascus", "agate_cavity"],
         "displacementModes": ["fluted_glass", "liquid", "ripple", "kaleidoscope"],
         "hudDetectModes": ["luminance", "dark_blobs", "edges", "color", "motion", "text_lines", "faces", "objects"],
         "hudProfiles": ["cv_blob", "face_id", "location_id", "tactical", "ocr_scan"],
@@ -501,10 +583,18 @@ pub fn engine_schema_json() -> Value {
         "compositorBlends": ["normal", "multiply", "screen", "overlay", "difference", "exclusion"],
         "compositorMasks": ["none", "highlights", "shadows", "edges"],
         "risoPaperStocks": ["warm_cream", "newsprint", "pure_white", "kraft", "obsidian", "custom"],
+        "risoPaperTextures": ["classic", "cellulose"],
         "risoScreenModes": ["stochastic_grain", "halftone_dot", "halftone_line"],
         "risoSeparationModes": ["auto_spot", "luminance_bands", "channel_rgb"],
         "risoInks": riso_ink_catalog(),
-        "temporalPatterns": [
+    });
+    if let Some(obj) = schema.as_object_mut() {
+        obj.insert("graphiteBrushModes".into(), serde_json::json!(["graphite", "dry_brush"]));
+        obj.insert("paperFoldLayouts".into(), serde_json::json!(["none", "half", "quarter", "trifold"]));
+        obj.insert("printWearModes".into(), serde_json::json!(["water_stain", "water_rings", "char_front", "fingerprint"]));
+        obj.insert("lenticularModes".into(), serde_json::json!(["lenticular", "fresnel"]));
+        obj.insert("diffractionModes".into(), serde_json::json!(["grating", "polarizer_stress"]));
+        obj.insert("temporalPatterns".into(), serde_json::json!([
             "blue_noise_shift",
             "bayer_phase_offset",
             "crt_scanline_roll",
@@ -514,8 +604,8 @@ pub fn engine_schema_json() -> Value {
             "wave_interference",
             "checker_strobe",
             "seeded_jitter"
-        ],
-        "effectKinds": [
+        ]));
+        obj.insert("effectKinds".into(), serde_json::json!([
             "epsilon_glow",
             "chromatic_aberration",
             "jpeg_glitch",
@@ -539,21 +629,31 @@ pub fn engine_schema_json() -> Value {
             "corona_pulse",
             "scanline_melt",
             "echo_trail",
-            "ascii_overlay"
-        ],
-        "builtinShapes": [
+            "ascii_overlay",
+            "letterpress",
+            "pigment_pool",
+            "graphite_dry_brush",
+            "paper_fold_edge",
+            "scuff_scratches",
+            "print_wear",
+            "lenticular",
+            "diffraction",
+            "calcite_split"
+        ]));
+        obj.insert("builtinShapes".into(), serde_json::json!([
             "dot", "ring", "square", "hollow_square", "diamond",
             "triangle_up", "triangle_down", "cross", "plus",
             "star4", "star5", "hexagon", "slash", "backslash",
             "heart", "skull"
-        ],
-        "extractionMethods": ["retro_contrast", "oklab_k_means", "median_cut"],
-        "algorithms": algorithm_registry(),
-        "asciiCharsets": ascii_charsets(),
-        "builtinPalettes": builtin_palettes(),
-        "builtinPresets": builtin_presets(),
-        "defaultConfig": PipelineConfig::default(),
-    })
+        ]));
+        obj.insert("extractionMethods".into(), serde_json::json!(["retro_contrast", "oklab_k_means", "median_cut"]));
+        obj.insert("algorithms".into(), serde_json::json!(algorithm_registry()));
+        obj.insert("asciiCharsets".into(), serde_json::json!(ascii_charsets()));
+        obj.insert("builtinPalettes".into(), serde_json::json!(builtin_palettes()));
+        obj.insert("builtinPresets".into(), serde_json::json!(builtin_presets()));
+        obj.insert("defaultConfig".into(), serde_json::json!(PipelineConfig::default()));
+    }
+    schema
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

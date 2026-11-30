@@ -141,13 +141,24 @@ export type GeneratorKind =
   | "kinetic_type"
   | "mesh_gradient"
   | "simplex_noise"
-  | "optical_moire";
+  | "optical_moire"
+  | "combed_marbling"
+  | "contour_strata";
 
 export type KineticTypeLayout =
   | "wave"
   | "ribbon"
   | "repeat_grid"
   | "swiss_poster";
+
+export type StrataLayout = "damascus" | "agate_cavity";
+
+export type GraphiteBrushMode = "graphite" | "dry_brush";
+export type PaperFoldLayout = "none" | "half" | "quarter" | "trifold";
+export type PrintWearMode = "water_stain" | "water_rings" | "char_front" | "fingerprint";
+export type LenticularMode = "lenticular" | "fresnel";
+export type DiffractionMode = "grating" | "polarizer_stress";
+export type RisoPaperTexture = "classic" | "cellulose";
 
 export type PixelSortAxis = "horizontal" | "vertical" | "diagonal" | "radial";
 export type PixelSortKey = "luminance" | "hue" | "saturation" | "red";
@@ -472,6 +483,79 @@ export type EffectParams =
       rotation: number;
       hueDrift: number;
       blend: CompositorBlend;
+    }
+  | {
+      kind: "letterpress";
+      impression: number;
+      meniscus: number;
+      paperTooth: number;
+      dryHalo: number;
+      lightAngle: number;
+    }
+  | {
+      kind: "pigment_pool";
+      edgeGather: number;
+      bloomAmount: number;
+      granulation: number;
+      scale: number;
+      seed: number;
+    }
+  | {
+      kind: "graphite_dry_brush";
+      mode: GraphiteBrushMode;
+      toothScale: number;
+      pressure: number;
+      angle: number;
+      bristleSkip: number;
+    }
+  | {
+      kind: "paper_fold_edge";
+      foldLayout: PaperFoldLayout;
+      creaseDepth: number;
+      deckleEdge: number;
+      fiberSpread: number;
+      lightAngle: number;
+    }
+  | {
+      kind: "scuff_scratches";
+      density: number;
+      depth: number;
+      angle: number;
+      curvature: number;
+      burrSheen: number;
+      seed: number;
+    }
+  | {
+      kind: "print_wear";
+      mode: PrintWearMode;
+      amount: number;
+      scale: number;
+      warmth: number;
+      seed: number;
+    }
+  | {
+      kind: "lenticular";
+      mode: LenticularMode;
+      pitch: number;
+      refraction: number;
+      angle: number;
+      sheen: number;
+    }
+  | {
+      kind: "diffraction";
+      mode: DiffractionMode;
+      pitch: number;
+      intensity: number;
+      angle: number;
+      phase: number;
+      speed: number;
+    }
+  | {
+      kind: "calcite_split";
+      separation: number;
+      angle: number;
+      balance: number;
+      dispersion: number;
     };
 
 export type EffectKind = EffectParams["kind"];
@@ -598,6 +682,7 @@ export interface RisoConfig {
   paperStock: RisoPaperStock;
   customPaper: RgbTriple | null;
   paperGrain: number;
+  paperTexture?: RisoPaperTexture;
   cellSize: number;
   overprint: number;
   separation: RisoSeparationMode;
@@ -746,6 +831,7 @@ export interface GeneratorConfig {
   enabled: boolean;
   kind: GeneratorKind;
   layout: KineticTypeLayout;
+  strataLayout?: StrataLayout;
   text: string;
   subtext: string;
   scale: number;

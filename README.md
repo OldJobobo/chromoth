@@ -2,7 +2,7 @@
 
 **Print, Raster & Signal Studio** — a standalone Linux creative dithering, Risograph press, pen plotter, ASCII, analog signal, procedural generator, and looping video studio built with **Rust**, **Tauri v2**, **React + TypeScript**, and **FFmpeg**.
 
-> **Release `v0.2.0`:** Built and tested for Linux (Arch / Omarchy primary). Native reproducible Arch package (`PKGBUILD`) and local user installer (`./install.sh`) included.
+> **Release `v0.3.0`:** Built and tested for Linux (Arch / Omarchy primary). Native reproducible Arch package (`PKGBUILD`) and local user installer (`./install.sh`) included.
 
 Designed around a tactile hardware-rack workflow with a pure `#000000` canvas, real-time Rust/Rayon rendering, full vector & video export, and an agent-ready CLI + local Unix socket control plane.
 

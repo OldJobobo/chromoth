@@ -74,8 +74,17 @@ const FX_MENU: { kind: EffectKind; label: string; group: string }[] = [
   { kind: "thermal", label: "Thermal / FLIR", group: "COLOR" },
   { kind: "low_poly", label: "Low Poly (Crystal)", group: "VECTOR" },
   { kind: "ntsc_vhs", label: "NTSC / VHS Signal", group: "ANALOG" },
+  { kind: "letterpress", label: "Letterpress (Deboss)", group: "PRINT" },
+  { kind: "pigment_pool", label: "Pigment Pool (Watercolor)", group: "PRINT" },
+  { kind: "graphite_dry_brush", label: "Graphite / Dry Brush", group: "PRINT" },
+  { kind: "paper_fold_edge", label: "Paper Fold & Deckle", group: "PRINT" },
   { kind: "ink_bleed", label: "Ink Bleed (Trash Press)", group: "PRINT" },
   { kind: "copyscan", label: "Copyscan (Photocopy)", group: "PRINT" },
+  { kind: "scuff_scratches", label: "Scuff Scratches", group: "WEAR" },
+  { kind: "print_wear", label: "Print Wear (Stain/Char/FP)", group: "WEAR" },
+  { kind: "lenticular", label: "Lenticular / Fresnel", group: "OPTICS" },
+  { kind: "diffraction", label: "Diffraction / Polarizer", group: "OPTICS" },
+  { kind: "calcite_split", label: "Calcite Double-Image", group: "OPTICS" },
   { kind: "pixel_disintegrate", label: "Pixel Disintegrate", group: "ANIM" },
   { kind: "corona_pulse", label: "Corona Pulse", group: "ANIM" },
   { kind: "scanline_melt", label: "Scanline Melt", group: "ANIM" },
@@ -141,6 +150,24 @@ function shortEffectLabel(kind: EffectKind): string {
       return "ECHO";
     case "ascii_overlay":
       return "ASCII FX";
+    case "letterpress":
+      return "PRESS";
+    case "pigment_pool":
+      return "PIGMENT";
+    case "graphite_dry_brush":
+      return "GRAPHITE";
+    case "paper_fold_edge":
+      return "FOLD/EDGE";
+    case "scuff_scratches":
+      return "SCUFF";
+    case "print_wear":
+      return "WEAR";
+    case "lenticular":
+      return "LENS";
+    case "diffraction":
+      return "DIFFRACT";
+    case "calcite_split":
+      return "CALCITE";
   }
 }
 

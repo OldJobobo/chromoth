@@ -344,7 +344,8 @@ pub fn snap_config_to_seamless_loop(cfg: &mut PipelineConfig) -> usize {
             | EffectParams::EchoTrail { speed, .. }
             | EffectParams::AsciiOverlay { speed, .. }
             | EffectParams::Displacement { speed, .. }
-            | EffectParams::SlitScan { speed, .. } => {
+            | EffectParams::SlitScan { speed, .. }
+            | EffectParams::Diffraction { speed, .. } => {
                 if snap_nonzero_int(speed, 4.0) {
                     changes += 1;
                 }

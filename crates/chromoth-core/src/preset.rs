@@ -3,12 +3,13 @@ use serde::{Deserialize, Serialize};
 use crate::palette_io::slugify_id;
 use crate::types::{
     AlgorithmConfig, AlgorithmId, AsciiConfig, ColorConfig, CompositorBlend, CompositorConfig,
-    CompositorMask, DisplacementMode, DitherError, EffectLayer, EffectModParam, EffectParams,
-    GeneratorConfig, GeneratorKind, HudBoxStyle, HudDetectMode, HudFillMode, HudProfile,
-    KineticTypeLayout, LfoSync, LfoWaveform, Modulator, ModulatorSource, ModulatorTarget,
-    PipelineConfig, PixelSortAxis, PixelSortKey, PlotterAlgorithm, PlotterConfig, PreAdjustConfig,
-    QuantizeMode, RampBehavior, RenderMode, RisoConfig, ShapeDistribution, ShapeShifterConfig,
-    TemporalConfig, ThermalPalette, TimelineConfig,
+    CompositorMask, DiffractionMode, DisplacementMode, DitherError, EffectLayer, EffectModParam,
+    EffectParams, GeneratorConfig, GeneratorKind, GraphiteBrushMode, HudBoxStyle, HudDetectMode,
+    HudFillMode, HudProfile, KineticTypeLayout, LenticularMode, LfoSync, LfoWaveform, Modulator,
+    ModulatorSource, ModulatorTarget, PaperFoldLayout, PipelineConfig, PixelSortAxis,
+    PixelSortKey, PlotterAlgorithm, PlotterConfig, PreAdjustConfig, PrintWearMode, QuantizeMode,
+    RampBehavior, RenderMode, RisoConfig, RisoPaperStock, RisoPaperTexture, ShapeDistribution,
+    ShapeShifterConfig, StrataLayout, TemporalConfig, ThermalPalette, TimelineConfig,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -936,6 +937,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                     enabled: true,
                     kind: GeneratorKind::KineticType,
                     layout: KineticTypeLayout::SwissPoster,
+                    strata_layout: StrataLayout::Damascus,
                     text: "CHROMOTH".into(),
                     subtext: "SIGNAL LAB 04".into(),
                     scale: 1.0,
@@ -1108,6 +1110,368 @@ pub fn builtin_presets() -> Vec<Preset> {
                         rotation: 3.0,
                         hue_drift: 0.35,
                         blend: CompositorBlend::Screen,
+                    },
+                }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_letterpress_zine".into(),
+            name: "Letterpress Zine".into(),
+            category: "Print & Analog".into(),
+            description: "Cellulose Risograph print finished with physical letterpress deboss, edge meniscus squeeze, and folded deckle border.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Risograph,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.16,
+                    ..PreAdjustConfig::default()
+                },
+                riso: RisoConfig {
+                    paper_stock: RisoPaperStock::WarmCream,
+                    paper_grain: 0.62,
+                    paper_texture: RisoPaperTexture::Cellulose,
+                    ..RisoConfig::default()
+                },
+                effect_stack: vec![
+                    EffectLayer {
+                        id: "fx_letterpress".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::Letterpress {
+                            impression: 0.72,
+                            meniscus: 0.64,
+                            paper_tooth: 0.56,
+                            dry_halo: 0.48,
+                            light_angle: 315.0,
+                        },
+                    },
+                    EffectLayer {
+                        id: "fx_fold_deckle".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::PaperFoldEdge {
+                            fold_layout: PaperFoldLayout::Half,
+                            crease_depth: 0.55,
+                            deckle_edge: 0.48,
+                            fiber_spread: 0.62,
+                            light_angle: 320.0,
+                        },
+                    },
+                ],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_ebru_marbled_press".into(),
+            name: "Ebru Marbled Press".into(),
+            category: "Generator".into(),
+            description: "Animated combed book-endpaper marbling printed through 3-drum cellulose Risograph with watercolor drying edges.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Risograph,
+                generator: GeneratorConfig {
+                    enabled: true,
+                    kind: GeneratorKind::CombedMarbling,
+                    scale: 1.15,
+                    speed: 1.0,
+                    distortion: 0.62,
+                    angle: 18.0,
+                    color_a: [242, 224, 182],
+                    color_b: [224, 82, 64],
+                    bg_color: [22, 42, 68],
+                    seed: 108,
+                    ..GeneratorConfig::default()
+                },
+                riso: RisoConfig {
+                    paper_stock: RisoPaperStock::WarmCream,
+                    paper_grain: 0.54,
+                    paper_texture: RisoPaperTexture::Cellulose,
+                    sync_palette: false,
+                    ..RisoConfig::default()
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_ebru_pigment".into(),
+                    enabled: true,
+                    mix: 0.85,
+                    params: EffectParams::PigmentPool {
+                        edge_gather: 0.56,
+                        bloom_amount: 0.34,
+                        granulation: 0.44,
+                        scale: 1.0,
+                        seed: 77,
+                    },
+                }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_watercolor_riso".into(),
+            name: "Watercolor Riso Wash".into(),
+            category: "Print & Analog".into(),
+            description: "Cellulose Risograph spot inks dissolved into capillary drying edges, cauliflower blooms, and cold-press granulation.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Risograph,
+                riso: RisoConfig {
+                    paper_stock: RisoPaperStock::WarmCream,
+                    paper_grain: 0.58,
+                    paper_texture: RisoPaperTexture::Cellulose,
+                    ..RisoConfig::default()
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_watercolor_pool".into(),
+                    enabled: true,
+                    mix: 1.0,
+                    params: EffectParams::PigmentPool {
+                        edge_gather: 0.72,
+                        bloom_amount: 0.58,
+                        granulation: 0.62,
+                        scale: 1.1,
+                        seed: 42,
+                    },
+                }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_graphite_study".into(),
+            name: "Graphite Tooth Study".into(),
+            category: "Print & Analog".into(),
+            description: "Fine cross-hatched graphite catching on cold-press cotton tooth over monochrome Atkinson dither.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                pre_adjust: PreAdjustConfig {
+                    contrast: 0.14,
+                    ..PreAdjustConfig::default()
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Atkinson,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "bw_newsprint".into(),
+                    depth: 4,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![
+                    EffectLayer {
+                        id: "fx_graphite_tooth".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::GraphiteDryBrush {
+                            mode: GraphiteBrushMode::Graphite,
+                            tooth_scale: 1.05,
+                            pressure: 0.66,
+                            angle: 34.0,
+                            bristle_skip: 0.58,
+                        },
+                    },
+                    EffectLayer {
+                        id: "fx_sketch_deckle".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::PaperFoldEdge {
+                            fold_layout: PaperFoldLayout::None,
+                            crease_depth: 0.0,
+                            deckle_edge: 0.42,
+                            fiber_spread: 0.68,
+                            light_angle: 315.0,
+                        },
+                    },
+                ],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_damascus_plotter".into(),
+            name: "Damascus Contour Plotter".into(),
+            category: "Plotter".into(),
+            description: "Pattern-welded Damascus steel strata generator traced by Flow Field pen plotter lines.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Plotter,
+                generator: GeneratorConfig {
+                    enabled: true,
+                    kind: GeneratorKind::ContourStrata,
+                    strata_layout: StrataLayout::Damascus,
+                    scale: 1.1,
+                    speed: 1.0,
+                    distortion: 0.58,
+                    angle: 14.0,
+                    color_a: [236, 236, 230],
+                    color_b: [130, 134, 140],
+                    bg_color: [18, 18, 22],
+                    seed: 19,
+                    ..GeneratorConfig::default()
+                },
+                plotter: PlotterConfig {
+                    algorithm: PlotterAlgorithm::FlowField,
+                    spacing: 6.5,
+                    min_stroke: 0.6,
+                    max_stroke: 2.8,
+                    curvature: 0.62,
+                    iterations: 6,
+                    ..PlotterConfig::default()
+                },
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_charred_archive".into(),
+            name: "Charred Archive".into(),
+            category: "Print & Analog".into(),
+            description: "Photocopied archive sheet with abrasive surface scuffs and a glowing Voronoi pyrolysis charring front.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::FloydSteinberg,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "bw_newsprint".into(),
+                    depth: 3,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![
+                    EffectLayer {
+                        id: "fx_archive_scuff".into(),
+                        enabled: true,
+                        mix: 0.82,
+                        params: EffectParams::ScuffScratches {
+                            density: 0.52,
+                            depth: 0.54,
+                            angle: 22.0,
+                            curvature: 0.45,
+                            burr_sheen: 0.55,
+                            seed: 88,
+                        },
+                    },
+                    EffectLayer {
+                        id: "fx_char_front".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::PrintWear {
+                            mode: PrintWearMode::CharFront,
+                            amount: 0.46,
+                            scale: 1.05,
+                            warmth: 0.85,
+                            seed: 42,
+                        },
+                    },
+                ],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_lenticular_signal".into(),
+            name: "Lenticular Signal".into(),
+            category: "FX Lab".into(),
+            description: "Refractive ribbed PMMA lenticular sheet with chromatic dispersion over Bayer ordered dither.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Bayer8x8,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 10,
+                    mode: QuantizeMode::NearestOklab,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_lenticular".into(),
+                    enabled: true,
+                    mix: 1.0,
+                    params: EffectParams::Lenticular {
+                        mode: LenticularMode::Lenticular,
+                        pitch: 18.0,
+                        refraction: 0.68,
+                        angle: 0.0,
+                        sheen: 0.62,
+                    },
+                }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_diffraction_chrome".into(),
+            name: "Diffraction Chrome".into(),
+            category: "FX Lab".into(),
+            description: "Animated ruled spectral diffraction grating casting physical rainbow orders across crisp dither highlights.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::FloydSteinberg,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "monochrome_1bit".into(),
+                    depth: 4,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_diffraction".into(),
+                    enabled: true,
+                    mix: 1.0,
+                    params: EffectParams::Diffraction {
+                        mode: DiffractionMode::Grating,
+                        pitch: 1.25,
+                        intensity: 0.78,
+                        angle: 18.0,
+                        phase: 0.0,
+                        speed: 1.0,
+                    },
+                }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_calcite_prism".into(),
+            name: "Calcite Prism Double".into(),
+            category: "FX Lab".into(),
+            description: "Birefringent Iceland-spar calcite double-imaging with extraordinary ray walk-off and crystal cleavage glints.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Dither,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Stucki,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 8,
+                    mode: QuantizeMode::NearestOklab,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_calcite".into(),
+                    enabled: true,
+                    mix: 1.0,
+                    params: EffectParams::CalciteSplit {
+                        separation: 16.0,
+                        angle: 26.0,
+                        balance: 0.48,
+                        dispersion: 0.65,
                     },
                 }],
                 ..PipelineConfig::default()

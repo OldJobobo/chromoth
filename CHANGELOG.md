@@ -2,6 +2,34 @@
 
 All notable changes to **Chromoth** are documented in this file.
 
+## [0.3.0] - 2026-11-29
+
+**Physical Print, Marbling, Surface Wear, Optics & CV HUD v2** release.
+
+### Added
+- **CV HUD v2 (`BlobTrack` Multi-Detector & Telemetry Profiles):** 8 detection backends (`luminance`, `dark_blobs`, `edges`, `color`, `motion`, `text_lines`, plus local `tract-onnx` `faces` via YuNet 5-point landmarks and `objects` via NanoDet-Plus 80-class COCO), 5 customizable HUD profiles (`cv_blob`, `face_id`, `location_id`, `tactical`, `ocr_scan`), 6 reticle styles, 4 interior fills (`none`, `tint`, `scanlines`, `pixelate`), custom labels, GPS coordinates, and Studio + CLI (`chromoth models`) model manager.
+- **Physical Print & Paper Engine (Phase A):**
+  - **Cellulose Paper Stock (`PULP`):** Optional 3-sheet matted cellulose fiber relief with raised-fiber ink-miss breakthrough in Risograph mode (`paperTexture: "classic" | "cellulose"`, defaulting to `"classic"` for 100% `v0.2.0` project compatibility).
+  - **`Letterpress` Post-FX:** Physical deboss shadow/highlight relief, edge ink-squeeze meniscus, cellulose paper tooth breakthrough, and dry-pressed highlight halo.
+  - **`PigmentPool` Post-FX:** Watercolor capillary drying-edge pooling, wet-into-wet cauliflower backrun blooms, and cold-press paper valley granulation.
+  - **`GraphiteDryBrush` Post-FX:** Cross-hatched graphite catching on paper tooth peaks or directional dry-brush bristle skips.
+  - **`PaperFoldEdge` Post-FX:** Half, quarter, and trifold poster creases with directional light shading, ink-crack stress wear, and torn cotton-rag deckle borders with protruding fibrils.
+- **2 New Standalone Animated Generators (Phase B):**
+  - **`CombedMarbling` (`MARBLE`):** Seamless looping Ebru / book-endpaper combed marbling with alternating rake shear and metallic lamina veins.
+  - **`ContourStrata` (`STRATA`):** Seamless looping pattern-welded **Damascus Steel** (analytic box-filtered anti-aliased multi-bar twist & raindrop/ladder forging) and **Agate Cavity** inward-growing fortification mineral bands.
+- **Physical Surface Wear Post-FX (Phase C):**
+  - **`ScuffScratches`:** Multi-pass curved directional abrasive gouges with dark trenches and bright specular plough burrs.
+  - **`PrintWear`:** 4 tactile archival wear modes — capillary `water_stain`, mineral `water_rings`, animatable Voronoi pyrolysis `char_front` (with incandescent embers), and sebaceous `fingerprint` ridges with authentic loop dislocations & sweat pores.
+- **Optical & Diffraction Post-FX (Phase D):**
+  - **`Lenticular`:** Refractive extruded PMMA `lenticular` sheet and concentric sawtooth `fresnel` condenser grooves.
+  - **`Diffraction`:** Physically grounded spectral ruled `grating` rainbow dispersion (`m=1, 2` orders) and crossed-polarizer photoelastic `polarizer_stress` birefringent fringes (with seamless timeline looping).
+  - **`CalciteSplit`:** Iceland-spar calcite birefringent double-imaging (O-ray + E-ray walk-off, chromatic prism spread, and internal cleavage glints).
+- **9 New Built-In Presets:** *Letterpress Zine*, *Ebru Marbled Press*, *Watercolor Riso Wash*, *Graphite Tooth Study*, *Damascus Contour Plotter*, *Charred Archive*, *Lenticular Signal*, *Diffraction Chrome*, and *Calcite Prism Double* (34 built-in presets total), plus full Studio UI, LFO/Audio modulator, Live Control, and CLI schema parity.
+- **Attribution:** Added explicit MIT attribution to Gökay Aydoğan (`gokayfem/glsl-studies`) in `THIRD_PARTY_NOTICES.md`.
+
+### Fixed
+- **5×7 Bitmap Font Glyph Intercept (`chromoth-core/src/ascii.rs`):** Fixed a bug where `@`, `M`, `W`, `B`, `$`, `%`, `8` were intercepted by dense ASCII halftone blocks before 5×7 glyph rasterization; added complete printable ASCII coverage for crisp CV HUD v2 telemetry labels.
+
 ## [0.2.0] - 2026-11-29
 
 First stable Linux release of **Chromoth — Print, Raster & Signal Studio**.

@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "chromoth-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chromoth-core",
  "clap",
@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "chromoth-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "rayon",
@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "chromoth-studio"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",

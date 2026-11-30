@@ -123,7 +123,8 @@ export function snapConfigToSeamlessLoop(prev: PipelineConfig): {
       case "echo_trail":
       case "ascii_overlay":
       case "displacement":
-      case "slit_scan": {
+      case "slit_scan":
+      case "diffraction": {
         const s = snapNonZeroInt(p.speed, 4);
         if (s.changed) {
           p.speed = s.value;

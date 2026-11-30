@@ -500,5 +500,116 @@ fn modulate_effect_params(params: &mut EffectParams, slot: EffectModParam, delta
             EffectModParam::Angle => *rotation = (*rotation + delta * 12.0).clamp(-15.0, 15.0),
             _ => *decay = (*decay + delta * 0.5).clamp(0.0, 0.96),
         },
+        EffectParams::Letterpress {
+            impression,
+            meniscus,
+            paper_tooth,
+            light_angle,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *meniscus = (*meniscus + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Scale => *paper_tooth = (*paper_tooth + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Angle => *light_angle = (*light_angle + delta * 180.0).rem_euclid(360.0),
+            _ => *impression = (*impression + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::PigmentPool {
+            edge_gather,
+            bloom_amount,
+            scale,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => {
+                *bloom_amount = (*bloom_amount + delta * 0.6).clamp(0.0, 1.0)
+            }
+            EffectModParam::Scale => *scale = (*scale + delta * 1.2).clamp(0.3, 3.0),
+            _ => *edge_gather = (*edge_gather + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::GraphiteDryBrush {
+            tooth_scale,
+            pressure,
+            angle,
+            bristle_skip,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => {
+                *bristle_skip = (*bristle_skip + delta * 0.6).clamp(0.0, 1.0)
+            }
+            EffectModParam::Scale => *tooth_scale = (*tooth_scale + delta * 1.2).clamp(0.3, 3.0),
+            EffectModParam::Angle => *angle = (*angle + delta * 90.0).rem_euclid(180.0),
+            _ => *pressure = (*pressure + delta * 0.6).clamp(0.1, 1.0),
+        },
+        EffectParams::PaperFoldEdge {
+            crease_depth,
+            deckle_edge,
+            fiber_spread,
+            light_angle,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => {
+                *deckle_edge = (*deckle_edge + delta * 0.6).clamp(0.0, 1.0)
+            }
+            EffectModParam::Scale => *fiber_spread = (*fiber_spread + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Angle => *light_angle = (*light_angle + delta * 180.0).rem_euclid(360.0),
+            _ => *crease_depth = (*crease_depth + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::ScuffScratches {
+            density,
+            depth,
+            angle,
+            burr_sheen,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *depth = (*depth + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Scale => *burr_sheen = (*burr_sheen + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Angle => *angle = (*angle + delta * 90.0).rem_euclid(180.0),
+            _ => *density = (*density + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::PrintWear {
+            amount,
+            scale,
+            warmth,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *warmth = (*warmth + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Scale => *scale = (*scale + delta * 1.2).clamp(0.3, 3.0),
+            _ => *amount = (*amount + delta * 0.75).clamp(0.0, 1.0),
+        },
+        EffectParams::Lenticular {
+            pitch,
+            refraction,
+            angle,
+            sheen,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *sheen = (*sheen + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Scale => *pitch = (*pitch + delta * 24.0).clamp(6.0, 64.0),
+            EffectModParam::Angle => *angle = (*angle + delta * 90.0).rem_euclid(180.0),
+            _ => *refraction = (*refraction + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::Diffraction {
+            pitch,
+            intensity,
+            angle,
+            phase,
+            speed,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *phase = (*phase + delta * 0.8).rem_euclid(1.0),
+            EffectModParam::Scale => *pitch = (*pitch + delta * 1.2).clamp(0.3, 3.0),
+            EffectModParam::Angle => *angle = (*angle + delta * 90.0).rem_euclid(180.0),
+            EffectModParam::Speed => *speed = (*speed + delta * 1.5).clamp(0.0, 4.0),
+            _ => *intensity = (*intensity + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::CalciteSplit {
+            separation,
+            angle,
+            balance,
+            dispersion,
+        } => match slot {
+            EffectModParam::Secondary => *dispersion = (*dispersion + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Scale => *balance = (*balance + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Angle => *angle = (*angle + delta * 180.0).rem_euclid(360.0),
+            _ => *separation = (*separation + delta * 22.0).clamp(0.0, 48.0),
+        },
     }
 }

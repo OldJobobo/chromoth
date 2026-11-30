@@ -402,6 +402,50 @@ pub enum SlitScanMode {
     Luminance,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphiteBrushMode {
+    #[default]
+    Graphite,
+    DryBrush,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaperFoldLayout {
+    None,
+    #[default]
+    Half,
+    Quarter,
+    Trifold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrintWearMode {
+    #[default]
+    WaterStain,
+    WaterRings,
+    CharFront,
+    Fingerprint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LenticularMode {
+    #[default]
+    Lenticular,
+    Fresnel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffractionMode {
+    #[default]
+    Grating,
+    PolarizerStress,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EffectParams {
@@ -775,6 +819,135 @@ pub enum EffectParams {
         hue_drift: f32,
         #[serde(default)]
         blend: CompositorBlend,
+    },
+    /// Physical letterpress impression: deboss shadow/highlight relief, edge ink-squeeze meniscus,
+    /// pressed cellulose fiber tooth, and bright dry-halo surround around heavy ink.
+    #[serde(rename_all = "camelCase")]
+    Letterpress {
+        /// Deboss bite depth & normal relief shading (0.0..=1.0).
+        impression: f32,
+        /// Dark meniscus ink-squeeze buildup along ink boundaries (0.0..=1.0).
+        meniscus: f32,
+        /// Cellulose paper tooth relief & raised-fiber ink-miss breakthrough (0.0..=1.0).
+        paper_tooth: f32,
+        /// Subtle dry-pressed highlight halo bordering debossed edges (0.0..=1.0).
+        dry_halo: f32,
+        /// Raking directional light azimuth in degrees (0.0..=360.0).
+        light_angle: f32,
+    },
+    /// Watercolor pigment drying-edge pooling, backrun blooms, and valley granulation on cotton paper.
+    #[serde(rename_all = "camelCase")]
+    PigmentPool {
+        /// Capillary drying-edge pigment rim gathering (0.0..=1.0).
+        edge_gather: f32,
+        /// Organic wet-into-wet cauliflower backrun bloom intensity (0.0..=1.0).
+        bloom_amount: f32,
+        /// Fine pigment settling into cold-press paper valleys (0.0..=1.0).
+        granulation: f32,
+        /// Feature scale of paper tooth and drying rims (0.3..=3.0).
+        scale: f32,
+        /// Deterministic seed for wash and bloom lobes.
+        seed: u32,
+    },
+    /// Tactile graphite pencil catching on paper tooth peaks or directional dry-brush bristle skips.
+    #[serde(rename_all = "camelCase")]
+    GraphiteDryBrush {
+        #[serde(default)]
+        mode: GraphiteBrushMode,
+        /// Paper tooth / bristle spatial frequency scale (0.3..=3.0).
+        tooth_scale: f32,
+        /// Pencil pressure or brush load filling paper valleys (0.1..=1.0).
+        pressure: f32,
+        /// Stroke / hatch direction angle in degrees (0.0..=180.0).
+        angle: f32,
+        /// Bristle separation / skip contrast (0.0..=1.0).
+        bristle_skip: f32,
+    },
+    /// Physical zine / poster fold creases with directional light shading and torn cotton deckle border.
+    #[serde(rename_all = "camelCase")]
+    PaperFoldEdge {
+        #[serde(default)]
+        fold_layout: PaperFoldLayout,
+        /// Fold crease relief depth, shadow/highlight & ink-cracking wear (0.0..=1.0).
+        crease_depth: f32,
+        /// Torn deckle paper border intrusion (0.0..=1.0).
+        deckle_edge: f32,
+        /// Feathered cotton cellulose fibril spread along torn margin (0.0..=1.0).
+        fiber_spread: f32,
+        /// Raking light direction in degrees (0.0..=360.0).
+        light_angle: f32,
+    },
+    /// Directional abrasive scuff tracks with dark gouged trenches and bright specular plough burrs.
+    #[serde(rename_all = "camelCase")]
+    ScuffScratches {
+        /// Scratch swipe & track density (0.0..=1.0).
+        density: f32,
+        /// Gouge trench contrast & depth (0.0..=1.0).
+        depth: f32,
+        /// Primary scuff swipe direction in degrees (0.0..=180.0).
+        angle: f32,
+        /// Swipe arc curvature & cross-cut scatter (0.0..=1.0).
+        curvature: f32,
+        /// Specular highlight along raised plough lips (0.0..=1.0).
+        burr_sheen: f32,
+        /// Deterministic scratch layout seed.
+        seed: u32,
+    },
+    /// Physical print/object wear overlays: capillary water stains, hard-water rings, charring front, or greasy fingerprints.
+    #[serde(rename_all = "camelCase")]
+    PrintWear {
+        #[serde(default)]
+        mode: PrintWearMode,
+        /// Wear coverage / burn front progression (0.0..=1.0).
+        amount: f32,
+        /// Stain / cell / fingerprint scale (0.3..=3.0).
+        scale: f32,
+        /// Ochre warmth / ember glow / oil sheen intensity (0.0..=1.0).
+        warmth: f32,
+        /// Deterministic wear placement seed.
+        seed: u32,
+    },
+    /// Refractive ribbed lenticular view-selector sheet or concentric Fresnel groove lens.
+    #[serde(rename_all = "camelCase")]
+    Lenticular {
+        #[serde(default)]
+        mode: LenticularMode,
+        /// Lens flute / groove pitch in canonical pixels (6.0..=64.0).
+        pitch: f32,
+        /// Cylindrical or radial optical refraction displacement (0.0..=1.0).
+        refraction: f32,
+        /// Lenticular rib orientation in degrees (0.0..=180.0).
+        angle: f32,
+        /// Clear extruded PMMA specular ridge highlight & seam sheen (0.0..=1.0).
+        sheen: f32,
+    },
+    /// Spectral ruled diffraction grating rainbow sheen or crossed-polarizer photoelastic stress fringes.
+    #[serde(rename_all = "camelCase")]
+    Diffraction {
+        #[serde(default)]
+        mode: DiffractionMode,
+        /// Grating ruling density / stress fringe frequency (0.3..=3.0).
+        pitch: f32,
+        /// Spectral dispersion or birefringent fringe blend intensity (0.0..=1.0).
+        intensity: f32,
+        /// Grating ruling or polarizer orientation in degrees (0.0..=180.0).
+        angle: f32,
+        /// Static spectral / retardation phase offset (0.0..=1.0).
+        phase: f32,
+        /// Seamless timeline loop animation speed (0.0..=4.0).
+        speed: f32,
+    },
+    /// Calcite crystal double-imaging: ordinary + extraordinary birefringent walk-off rays with cleavage glints.
+    #[serde(rename_all = "camelCase")]
+    CalciteSplit {
+        /// Extraordinary ray walk-off separation in canonical pixels (0.0..=48.0).
+        separation: f32,
+        /// Optical axis orientation in degrees (0.0..=360.0).
+        angle: f32,
+        /// Relative weight of extraordinary vs ordinary image (0.0..=1.0).
+        balance: f32,
+        /// Sub-channel chromatic prism dispersion & crystal cleavage glint (0.0..=1.0).
+        dispersion: f32,
     },
 }
 
@@ -1340,6 +1513,14 @@ pub enum RisoScreenMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum RisoPaperTexture {
+    #[default]
+    Classic,
+    Cellulose,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RisoSeparationMode {
     #[default]
     AutoSpot,
@@ -1380,6 +1561,9 @@ pub struct RisoConfig {
     pub custom_paper: Option<[u8; 3]>,
     /// Physical uncoated paper fiber texture intensity (0.0..=1.0).
     pub paper_grain: f32,
+    /// Paper fiber synthesis model (`classic` default preserves v0.2.0 renders; `cellulose` uses 3-sheet matted pulp fibers).
+    #[serde(default)]
+    pub paper_texture: RisoPaperTexture,
     /// Halftone screen cell / grain coarseness (2.0..=24.0).
     pub cell_size: f32,
     /// Multiply overprint translucency (0.0 = opaque knockout, 1.0 = full soy-ink multiply).
@@ -1405,6 +1589,7 @@ impl Default for RisoConfig {
             paper_stock: RisoPaperStock::WarmCream,
             custom_paper: None,
             paper_grain: 0.35,
+            paper_texture: RisoPaperTexture::Classic,
             cell_size: 5.0,
             overprint: 0.88,
             separation: RisoSeparationMode::AutoSpot,
@@ -1597,6 +1782,16 @@ pub enum GeneratorKind {
     MeshGradient,
     SimplexNoise,
     OpticalMoire,
+    CombedMarbling,
+    ContourStrata,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrataLayout {
+    #[default]
+    Damascus,
+    AgateCavity,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1619,6 +1814,9 @@ pub struct GeneratorConfig {
     pub kind: GeneratorKind,
     #[serde(default)]
     pub layout: KineticTypeLayout,
+    /// Layout mode when `kind == GeneratorKind::ContourStrata` (`damascus` vs `agate_cavity`).
+    #[serde(default)]
+    pub strata_layout: StrataLayout,
     /// Primary headline text for Kinetic Type mode.
     pub text: String,
     /// Optional secondary line / poster caption.
@@ -1647,6 +1845,7 @@ impl Default for GeneratorConfig {
             enabled: false,
             kind: GeneratorKind::KineticType,
             layout: KineticTypeLayout::Wave,
+            strata_layout: StrataLayout::Damascus,
             text: "CHROMOTH".into(),
             subtext: "SIGNAL LAB 04".into(),
             scale: 1.0,

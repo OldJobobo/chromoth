@@ -1,6 +1,8 @@
 use rayon::prelude::*;
 
-use crate::types::{GeneratorConfig, GeneratorKind, ImageFrame, KineticTypeLayout};
+use crate::types::{
+    GeneratorConfig, GeneratorKind, ImageFrame, KineticTypeLayout, StrataLayout,
+};
 
 /// Synthesizes a full-resolution procedural or kinetic typography canvas frame
 /// seamlessly looping over `total_frames` with zero external font dependencies.
@@ -21,6 +23,8 @@ pub fn render_generator_frame(
         GeneratorKind::MeshGradient => render_mesh_gradient(w, h, cfg, t),
         GeneratorKind::SimplexNoise => render_simplex_noise(w, h, cfg, t),
         GeneratorKind::OpticalMoire => render_optical_moire(w, h, cfg, t),
+        GeneratorKind::CombedMarbling => render_combed_marbling(w, h, cfg, t),
+        GeneratorKind::ContourStrata => render_contour_strata(w, h, cfg, t),
     };
 
     ImageFrame {
@@ -751,6 +755,398 @@ fn render_optical_moire(w: usize, h: usize, cfg: &GeneratorConfig, t: f32) -> Ve
                 row[di] = to_u8(rgb[0]);
                 row[di + 1] = to_u8(rgb[1]);
                 row[di + 2] = to_u8(rgb[2]);
+                row[di + 3] = 255;
+            }
+        });
+
+    out
+}
+
+#[inline]
+fn smoothstep_gen(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// 5. Ebru / Book-Endpaper Combed Marbling (adapted from `11_combed_marbling_bands.glsl`, MIT).
+/// Uses alternating periodic rake-comb shear (`exp(-5 * |fract(t + 0.5) - 0.5|)`) with
+/// bath flow distortion and delicate metallic lamina veins. Loops seamlessly over `0..TAU`.
+fn render_combed_marbling(w: usize, h: usize, cfg: &GeneratorConfig, t: f32) -> Vec<u8> {
+    let mut out = vec![0u8; w * h * 4];
+    let bg = rgb_f(cfg.bg_color);
+    let ca = rgb_f(cfg.color_a);
+    let cb = rgb_f(cfg.color_b);
+    let mid = [
+        (bg[0] * 0.45 + cb[0] * 0.35 + ca[0] * 0.20).clamp(0.0, 1.0),
+        (bg[1] * 0.45 + cb[1] * 0.35 + ca[1] * 0.20).clamp(0.0, 1.0),
+        (bg[2] * 0.45 + cb[2] * 0.35 + ca[2] * 0.20).clamp(0.0, 1.0),
+    ];
+    let vein_col = [
+        (ca[0] * 0.72 + 0.28).clamp(0.0, 1.0),
+        (ca[1] * 0.68 + 0.26).clamp(0.0, 1.0),
+        (ca[2] * 0.56 + 0.18).clamp(0.0, 1.0),
+    ];
+
+    let scale = cfg.scale.clamp(0.25, 3.0);
+    let dist = cfg.distortion.clamp(0.0, 1.0);
+    let phase = t * cfg.speed.clamp(0.0, 4.0);
+    let (sin_a, cos_a) = cfg.angle.to_radians().sin_cos();
+    let seed = cfg.seed;
+
+    let loop_dx = phase.cos() * 0.18;
+    let loop_dy = phase.sin() * 0.18;
+    let rake_amp = 0.14 + 0.34 * dist;
+    let comb_freq = 3.2 * scale;
+
+    let wf = w as f32;
+    let hf = h as f32;
+    let min_d = wf.min(hf).max(1.0);
+
+    out.par_chunks_exact_mut(w * 4)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let py = (y as f32 - 0.5 * hf) / min_d;
+            for x in 0..w {
+                let px = (x as f32 - 0.5 * wf) / min_d;
+                let mut qx = px * cos_a - py * sin_a;
+                let mut qy = px * sin_a + py * cos_a;
+
+                // Gentle fluid bath eddy before combing
+                let swirl_x = fbm(qx * 2.1 + loop_dx, qy * 2.1 + loop_dy, seed) - 0.5;
+                let swirl_y =
+                    fbm(qx * 2.1 - loop_dy + 4.3, qy * 2.1 + loop_dx + 2.7, seed.wrapping_add(19))
+                        - 0.5;
+                qx += swirl_x * (0.16 + 0.24 * dist);
+                qy += swirl_y * (0.16 + 0.24 * dist);
+
+                // Pass 1: Alternating fine Ebru comb along X driven by Y tines
+                let tine1 = qy * comb_freq + 0.12 * phase.sin();
+                let parity1 = if (tine1.floor() as i32) & 1 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let tooth1 = ((tine1 + 0.5).rem_euclid(1.0) - 0.5).abs();
+                let rake1 = (-5.2 * tooth1).exp();
+                qx += parity1 * rake_amp * rake1 * (0.82 + 0.28 * (qy * 5.0 + phase).sin());
+
+                // Pass 2: Cross-rake stylus sweep along Y creating scalloped Nonpareil plumes
+                let tine2 = qx * (comb_freq * 0.65) - 0.14 * phase.cos();
+                let parity2 = if (tine2.floor() as i32) & 1 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let tooth2 = ((tine2 + 0.5).rem_euclid(1.0) - 0.5).abs();
+                let rake2 = (-4.8 * tooth2).exp();
+                qy += parity2 * (rake_amp * 0.72) * rake2;
+
+                // Pass 3: Subtle secondary fine comb drag
+                let tine3 = (qx * 0.5 + qy * 0.866) * (comb_freq * 1.15);
+                let tooth3 = ((tine3 + 0.5).rem_euclid(1.0) - 0.5).abs();
+                let rake3 = (-6.0 * tooth3).exp();
+                qx -= rake3 * (0.08 + 0.12 * dist);
+
+                let fine_flow = fbm(qx * 3.8 + 1.9, qy * 3.8 - 2.3, seed.wrapping_add(47));
+                let band_coord = (qy * 4.4 * scale.sqrt()
+                    + 0.42 * (qx * 3.6 + phase).sin()
+                    + 0.55 * (fine_flow - 0.5))
+                    .rem_euclid(1.0);
+
+                let mut col = if band_coord < 0.28 {
+                    let k = smoothstep_gen(0.0, 0.28, band_coord);
+                    lerp3(bg, mid, k)
+                } else if band_coord < 0.56 {
+                    let k = smoothstep_gen(0.28, 0.56, band_coord);
+                    lerp3(mid, cb, k)
+                } else if band_coord < 0.82 {
+                    let k = smoothstep_gen(0.56, 0.82, band_coord);
+                    lerp3(cb, ca, k)
+                } else {
+                    let k = smoothstep_gen(0.82, 1.0, band_coord);
+                    lerp3(ca, bg, k)
+                };
+
+                let boundary_d = ((band_coord - 0.56).abs())
+                    .min((band_coord - 0.82).abs())
+                    .min(band_coord.min(1.0 - band_coord));
+                let lamina = (-boundary_d * 34.0).exp() * (0.35 + 0.65 * rake1.max(rake2));
+                col = lerp3(col, vein_col, (lamina * 0.52).clamp(0.0, 0.68));
+
+                let sheen = 0.94 + 0.10 * (fine_flow - 0.5);
+                let di = x * 4;
+                row[di] = to_u8(col[0] * sheen);
+                row[di + 1] = to_u8(col[1] * sheen);
+                row[di + 2] = to_u8(col[2] * sheen);
+                row[di + 3] = 255;
+            }
+        });
+
+    out
+}
+
+/// Closed-form integral of a periodic pulse train `[a, b]` on `[x - W/2, x + W/2]`
+/// (from `19_damascus.glsl`, MIT — analytic anti-aliasing with zero moiré).
+#[inline]
+fn damascus_prim(x: f32, a: f32, b: f32) -> f32 {
+    x.floor() * (b - a) + (x.rem_euclid(1.0) - a).clamp(0.0, b - a)
+}
+
+#[inline]
+fn damascus_box(x: f32, a: f32, b: f32, w: f32) -> f32 {
+    let ww = w.max(1e-4);
+    (damascus_prim(x + 0.5 * ww, a, b) - damascus_prim(x - 0.5 * ww, a, b)) / ww
+}
+
+/// 6. Contour Strata Generator: Pattern-Welded Damascus Steel (`19_damascus.glsl`)
+/// or Inward-Growing Agate Mineral Cavity (`01_agate_slice_with_bands_growing_inward_from_a_cavity.glsl`).
+fn render_contour_strata(w: usize, h: usize, cfg: &GeneratorConfig, t: f32) -> Vec<u8> {
+    match cfg.strata_layout {
+        StrataLayout::Damascus => render_damascus_strata(w, h, cfg, t),
+        StrataLayout::AgateCavity => render_agate_cavity_strata(w, h, cfg, t),
+    }
+}
+
+fn render_damascus_strata(w: usize, h: usize, cfg: &GeneratorConfig, t: f32) -> Vec<u8> {
+    let mut out = vec![0u8; w * h * 4];
+    let dark_steel = rgb_f(cfg.bg_color);
+    let bright_nickel = rgb_f(cfg.color_a);
+    let decarb_col = rgb_f(cfg.color_b);
+
+    let scale = cfg.scale.clamp(0.25, 3.0);
+    let dist = cfg.distortion.clamp(0.0, 1.0);
+    let phase = t * cfg.speed.clamp(0.0, 4.0);
+    let (sin_a, cos_a) = cfg.angle.to_radians().sin_cos();
+    let seed = cfg.seed;
+
+    let bars = 3.0f32;
+    let bar_w = 0.55f32;
+    let layer_thick = 0.045 / scale;
+    let twist_turns = 0.55 + 1.85 * dist;
+    let raindrop_push = 0.42 * dist;
+    let ladder_push = 0.32 * dist;
+    let nickel_duty = 0.46f32;
+    let y_cut = 0.08 + 0.14 * phase.sin();
+    let twist_shift = 0.22 * phase.cos();
+
+    let wf = w as f32;
+    let hf = h as f32;
+    let min_d = wf.min(hf).max(1.0);
+    let footprint = 2.0 / min_d;
+
+    let eval_layer = |bx: f32, bz: f32| -> (f32, f32) {
+        let ld = 0.35f32;
+        let fx = bx + 0.14 * ld * (2.0 * value_noise(bx / ld + 1.7, 2.3, seed) - 1.0);
+        let fz = bz
+            + 0.12
+                * bar_w
+                * (2.0 * value_noise(bx / ld * 0.7 + 7.7, bz / bar_w * 1.1, seed.wrapping_add(13))
+                    - 1.0);
+
+        let b_pos = fz / bar_w + 0.5 * bars;
+        let k = b_pos.floor().clamp(0.0, bars - 1.0);
+        let j = (b_pos + 0.5).floor();
+        let seam_d = if j >= 1.0 && j <= bars - 1.0 {
+            (b_pos - j).abs() * bar_w
+        } else {
+            10.0
+        };
+        let zc = (k - 0.5 * (bars - 1.0)) * bar_w;
+
+        let mut push = 0.0f32;
+        if ladder_push > 1e-4 {
+            let c = 0.5 + 0.5 * (std::f32::consts::TAU * fx / 0.32).cos();
+            push += ladder_push * c * c * c;
+        }
+        if raindrop_push > 1e-4 {
+            let sp = 0.28f32;
+            let cx = sp;
+            let cy = sp * 1.732_050_8;
+            let ax = fx.rem_euclid(cx) - 0.5 * cx;
+            let ay = fz.rem_euclid(cy) - 0.5 * cy;
+            let bx2 = (fx + 0.5 * cx).rem_euclid(cx) - 0.5 * cx;
+            let by2 = (fz + 0.5 * cy).rem_euclid(cy) - 0.5 * cy;
+            let d = (ax * ax + ay * ay)
+                .sqrt()
+                .min((bx2 * bx2 + by2 * by2).sqrt());
+            let r = 1.0 - smoothstep_gen(0.0, 0.42 * sp, d);
+            push += raindrop_push * r * r;
+        }
+        let y_eff = y_cut * (1.0 - push.min(0.88));
+        let flatten = 0.68f32;
+        let cx = y_eff / flatten;
+        let cz = (fz - zc) * flatten;
+
+        let sg = if (k as i32) & 1 == 1 { -1.0 } else { 1.0 };
+        let bar_phase = hash_2d(k as i32, 7, seed) * std::f32::consts::TAU;
+        let uneven = 0.75
+            * (2.0 * value_noise(fx * twist_turns * 0.8 + k * 5.3, 3.3, seed.wrapping_add(29))
+                - 1.0);
+        let theta = sg
+            * (std::f32::consts::TAU * (fx * twist_turns + twist_shift) + bar_phase + uneven);
+        let (st, ct) = (-theta).sin_cos();
+        let rx = cx * ct - cz * st;
+        let ry = cx * st + cz * ct;
+
+        let plx = fx * 4.5 + k * 11.3;
+        let ply = ry * 6.5 + k * 5.7;
+        let wv = (2.0 * value_noise(plx, ply, seed.wrapping_add(53)) - 1.0)
+            + 0.45
+                * (2.0
+                    * value_noise(plx * 2.3 + 5.1, ply * 2.3 - 3.7, seed.wrapping_add(71))
+                    - 1.0);
+        let l = (rx + 1.45 * layer_thick * wv) / layer_thick + 0.5 * nickel_duty;
+        (l, seam_d)
+    };
+
+    out.par_chunks_exact_mut(w * 4)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let py = (2.0 * y as f32 - hf) / min_d;
+            for x in 0..w {
+                let px = (2.0 * x as f32 - wf) / min_d;
+                let bx = px * cos_a - py * sin_a;
+                let bz = px * sin_a + py * cos_a;
+
+                let (l0, seam_d) = eval_layer(bx, bz);
+                let eps = 0.0045f32;
+                let (lx, _) = eval_layer(bx + eps, bz);
+                let (lz, _) = eval_layer(bx, bz + eps);
+                let grad = (((lx - l0) / eps).powi(2) + ((lz - l0) / eps).powi(2)).sqrt();
+
+                let filter_w = ((footprint * grad).powi(2) + 0.06 * 0.06).sqrt();
+                let alloy = damascus_box(l0, 0.0, nickel_duty, filter_w);
+                let lw = 0.08f32;
+                let decarb = (damascus_box(l0, nickel_duty, nickel_duty + lw, filter_w)
+                    + damascus_box(l0, 1.0 - lw, 1.0, filter_w))
+                .clamp(0.0, 1.0);
+                let weld = 1.0 - smoothstep_gen(0.004, 0.014, seam_d);
+
+                let base = lerp3(dark_steel, decarb_col, decarb * 0.72);
+                let mut col = lerp3(base, bright_nickel, alloy);
+                col = lerp3(col, dark_steel, weld * 0.45);
+
+                let sheen = 0.92 + 0.12 * ((bx * 0.6 - bz * 0.8).cos() * 0.5 + 0.5);
+                let di = x * 4;
+                row[di] = to_u8(col[0] * sheen);
+                row[di + 1] = to_u8(col[1] * sheen);
+                row[di + 2] = to_u8(col[2] * sheen);
+                row[di + 3] = 255;
+            }
+        });
+
+    out
+}
+
+fn render_agate_cavity_strata(w: usize, h: usize, cfg: &GeneratorConfig, t: f32) -> Vec<u8> {
+    let mut out = vec![0u8; w * h * 4];
+    let bg = rgb_f(cfg.bg_color);
+    let ca = rgb_f(cfg.color_a);
+    let cb = rgb_f(cfg.color_b);
+    let silica = lerp3(bg, cb, 0.45);
+    let bright_band = [
+        (ca[0] * 0.85 + 0.15).clamp(0.0, 1.0),
+        (ca[1] * 0.85 + 0.15).clamp(0.0, 1.0),
+        (ca[2] * 0.82 + 0.14).clamp(0.0, 1.0),
+    ];
+
+    let scale = cfg.scale.clamp(0.25, 3.0);
+    let dist = cfg.distortion.clamp(0.0, 1.0);
+    let phase = t * cfg.speed.clamp(0.0, 4.0);
+    let (sin_a, cos_a) = cfg.angle.to_radians().sin_cos();
+    let seed = cfg.seed;
+
+    let growth = 0.085 * (1.0 - phase.cos());
+    let band_freq = 44.0 * scale;
+
+    let wf = w as f32;
+    let hf = h as f32;
+    let min_d = wf.min(hf).max(1.0);
+
+    out.par_chunks_exact_mut(w * 4)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let py = (2.0 * y as f32 - hf) / min_d;
+            for x in 0..w {
+                let px = (2.0 * x as f32 - wf) / min_d;
+                let rx = px * cos_a - py * sin_a;
+                let ry = px * sin_a + py * cos_a;
+                let sx = rx / 1.14;
+                let sy = ry / 0.82;
+
+                let a = sy.atan2(sx);
+                let stone_n = fbm(sx * 7.0, sy * 7.0, seed);
+                let grit = fbm(sx * 36.0, sy * 36.0, seed.wrapping_add(23));
+
+                let r_s = (sx * sx + sy * sy).sqrt();
+                let rind_r = 0.96
+                    + (0.08 + 0.07 * dist) * (3.0 * a - 0.52).cos()
+                    + 0.054 * (5.0 * a).cos()
+                    + 0.046 * (2.0 * a).sin();
+                let outer = r_s - rind_r + 0.047 * (stone_n - 0.5);
+
+                let ex = sx + 0.14;
+                let ey = (sy - 0.10) * 1.18;
+                let b_ang = ey.atan2(ex);
+                let cav_r = 0.21
+                    + 0.075 * (3.0 * b_ang - 0.2).cos()
+                    + 0.036 * (5.0 * b_ang).sin()
+                    + 0.020 * (7.0 * b_ang).cos();
+                let inner = (ex * ex + ey * ey).sqrt() - cav_r + growth + 0.015 * (grit - 0.5);
+
+                let mut optical = inner / (inner - outer).max(0.12);
+                let k1 = ((sx + 0.64).powi(2) + (sy - 0.56).powi(2)).sqrt() - 0.19;
+                let k2 = (((sx - 0.54) * 1.05).powi(2) + ((sy - 0.54) * 0.91).powi(2)).sqrt() - 0.18;
+                let k3 = ((sx - 0.36).powi(2) + (sy + 0.72).powi(2)).sqrt() - 0.14;
+                let knobs = k1.min(k2).min(k3);
+                let depth = (-outer).min(knobs);
+                let knob_mix = smoothstep_gen(0.08, 0.65, optical) * (0.45 + 0.55 * dist);
+                optical = optical * (1.0 - knob_mix) + (1.0 - 1.15 * depth) * knob_mix;
+
+                let f = optical + 0.018 * (19.0 * optical + 2.0 * a).sin() + 0.014 * stone_n;
+                let iron = smoothstep_gen(
+                    0.30,
+                    0.74,
+                    value_noise(12.5 * f + 0.3, 2.1, seed.wrapping_add(41)),
+                );
+                let mut col = lerp3(silica, cb, iron);
+                let fine_layer = value_noise(f * 34.0, 19.0, seed.wrapping_add(67));
+                col = lerp3(col, ca, 0.44 * fine_layer);
+
+                let band_phase = f * band_freq + 1.8 * (61.0 * f).sin();
+                let band = (0.5 + 0.5 * band_phase.cos()).powi(5) * (0.28 + 0.64 * iron);
+                col = lerp3(col, bright_band, (band * 0.78).clamp(0.0, 0.85));
+
+                if inner < 0.0 {
+                    let vug_d = (-inner * 6.5).clamp(0.0, 1.0);
+                    let quartz = lerp3(bright_band, bg, 0.35 + 0.45 * vug_d);
+                    let sparkle = (0.82 + 0.34 * grit).clamp(0.0, 1.2);
+                    col = [
+                        quartz[0] * sparkle,
+                        quartz[1] * sparkle,
+                        quartz[2] * sparkle,
+                    ];
+                } else if outer > 0.0 {
+                    let shadow = 1.0 - 0.48 * (-outer * 9.0).exp();
+                    let host = 0.88 + 0.18 * stone_n;
+                    col = [
+                        bg[0] * shadow * host,
+                        bg[1] * shadow * host,
+                        bg[2] * shadow * host,
+                    ];
+                } else {
+                    let sheen = (-((py + 0.37 * px - 0.28) * 3.2).powi(2)).exp() * 0.10;
+                    let rind_edge = smoothstep_gen(-0.04, 0.0, outer);
+                    col = lerp3(col, bg, rind_edge * 0.65);
+                    col[0] += sheen;
+                    col[1] += sheen;
+                    col[2] += sheen;
+                }
+
+                let di = x * 4;
+                row[di] = to_u8(col[0]);
+                row[di + 1] = to_u8(col[1]);
+                row[di + 2] = to_u8(col[2]);
                 row[di + 3] = 255;
             }
         });

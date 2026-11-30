@@ -2,8 +2,10 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::palette::{luminance, PaletteSampler};
+use crate::print_fx::{cellulose_tile, smoothstep};
 use crate::types::{
-    PipelineConfig, RisoConfig, RisoDrum, RisoPaperStock, RisoScreenMode, RisoSeparationMode,
+    PipelineConfig, RisoConfig, RisoDrum, RisoPaperStock, RisoPaperTexture, RisoScreenMode,
+    RisoSeparationMode,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -544,6 +546,22 @@ pub fn render_risograph_frame_scaled(
     let cell_size = riso.cell_size.clamp(2.0, 24.0);
     let frame_seed = compute_riso_frame_seed(cfg, frame_index);
     let drum_offsets = compute_riso_drum_offsets(cfg, &active_drums, frame_index, s);
+    let use_cellulose = riso.paper_texture == RisoPaperTexture::Cellulose;
+    let pulp_tile = if use_cellulose {
+        Some(cellulose_tile())
+    } else {
+        None
+    };
+    let sheet_ox = if cfg.temporal.enabled {
+        (frame_seed.wrapping_mul(73) % 512) as f32
+    } else {
+        0.0
+    };
+    let sheet_oy = if cfg.temporal.enabled {
+        (frame_seed.wrapping_mul(139) % 512) as f32
+    } else {
+        0.0
+    };
 
     let mut out = vec![0u8; w * h * 4];
 
@@ -567,31 +585,55 @@ pub fn render_risograph_frame_scaled(
 
                 // Stable uncoated paper fiber texture (never lifts pure black Obsidian void into gray static)
                 let paper_lum = luminance(paper[0], paper[1], paper[2]);
-                let fiber = if paper_grain > 1e-4 && paper_lum > 0.04 {
-                    let sheet_salt = if cfg.temporal.enabled {
-                        frame_seed.wrapping_mul(2246822519)
+                let (mut col, pulp_height_val) = if let Some(tile) = pulp_tile {
+                    if paper_grain > 1e-4 && paper_lum > 0.04 {
+                        let pulp = tile.sample(nx * 0.82 + sheet_ox, ny * 0.82 + sheet_oy);
+                        let ph = pulp[0];
+                        let po = pulp[1];
+                        let tooth = pulp[2];
+                        let relief = ((ph - 0.48) * 0.16 - po * 0.095 + (tooth - 0.5) * 0.065)
+                            * paper_grain
+                            * paper_lum;
+                        (
+                            [
+                                (paper[0] * (1.0 + relief)).clamp(0.0, 1.0),
+                                (paper[1] * (1.0 + relief * 0.97)).clamp(0.0, 1.0),
+                                (paper[2] * (1.0 + relief * 0.92)).clamp(0.0, 1.0),
+                            ],
+                            ph,
+                        )
                     } else {
-                        0
-                    };
-                    let n1 = hash_u32(
-                        (nx.floor() as u32)
-                            .wrapping_mul(374761393)
-                            .wrapping_add((ny.floor() as u32).wrapping_mul(668265263))
-                            .wrapping_add(sheet_salt),
-                    ) - 0.5;
-                    let weave = ((nx * 0.25 + (ny * 0.08).sin() * 1.5).sin()
-                        + (ny * 0.28 + (nx * 0.07).cos() * 1.5).cos())
-                        * 0.5;
-                    (n1 * 0.085 + weave * 0.025) * paper_grain * paper_lum
+                        (paper, 0.5)
+                    }
                 } else {
-                    0.0
+                    let fiber = if paper_grain > 1e-4 && paper_lum > 0.04 {
+                        let sheet_salt = if cfg.temporal.enabled {
+                            frame_seed.wrapping_mul(2246822519)
+                        } else {
+                            0
+                        };
+                        let n1 = hash_u32(
+                            (nx.floor() as u32)
+                                .wrapping_mul(374761393)
+                                .wrapping_add((ny.floor() as u32).wrapping_mul(668265263))
+                                .wrapping_add(sheet_salt),
+                        ) - 0.5;
+                        let weave = ((nx * 0.25 + (ny * 0.08).sin() * 1.5).sin()
+                            + (ny * 0.28 + (nx * 0.07).cos() * 1.5).cos())
+                            * 0.5;
+                        (n1 * 0.085 + weave * 0.025) * paper_grain * paper_lum
+                    } else {
+                        0.0
+                    };
+                    (
+                        [
+                            (paper[0] + fiber).clamp(0.0, 1.0),
+                            (paper[1] + fiber * 0.96).clamp(0.0, 1.0),
+                            (paper[2] + fiber * 0.90).clamp(0.0, 1.0),
+                        ],
+                        0.5,
+                    )
                 };
-
-                let mut col = [
-                    (paper[0] + fiber).clamp(0.0, 1.0),
-                    (paper[1] + fiber * 0.96).clamp(0.0, 1.0),
-                    (paper[2] + fiber * 0.90).clamp(0.0, 1.0),
-                ];
 
                 // Apply each drum sequentially with its own physical misregistration offset + drift
                 for (di, drum) in active_drums.iter().enumerate() {
@@ -606,7 +648,7 @@ pub fn render_risograph_frame_scaled(
                         dark_paper,
                     );
                     let cov = weights[di];
-                    let deposit = screen_ink_deposit(
+                    let mut deposit = screen_ink_deposit(
                         xf,
                         yf,
                         cov,
@@ -616,6 +658,12 @@ pub fn render_risograph_frame_scaled(
                         frame_seed,
                         s,
                     );
+
+                    // Cellulose raised-fiber ink-miss breakthrough (organic soy ink skipping tall fibers)
+                    if use_cellulose && paper_grain > 1e-4 && paper_lum > 0.04 && deposit > 1e-4 {
+                        let fiber_miss = smoothstep(0.70, 0.95, pulp_height_val) * paper_grain * 0.34;
+                        deposit *= 1.0 - fiber_miss;
+                    }
 
                     if deposit > 1e-4 {
                         let ink = [

@@ -126,6 +126,7 @@ fn procedural_and_kinetic_type_generators_synthesize_and_animate() {
             enabled: true,
             kind: GeneratorKind::KineticType,
             layout,
+            strata_layout: chromoth_core::StrataLayout::Damascus,
             text: "CHROMOTH".into(),
             subtext: "PHASE 4".into(),
             scale: 1.0,
@@ -171,7 +172,7 @@ fn phase4_presets_and_schema_are_valid() {
     for k in ["blob_track", "displacement", "thermal", "low_poly"] {
         assert!(kinds.iter().any(|v| v == k), "Missing effect kind {k}");
     }
-    assert_eq!(schema["generatorKinds"].as_array().unwrap().len(), 4);
+    assert_eq!(schema["generatorKinds"].as_array().unwrap().len(), 6);
     assert_eq!(schema["kineticTypeLayouts"].as_array().unwrap().len(), 4);
 
     let sample = generate_sample_image(128, 96);
