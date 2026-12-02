@@ -419,57 +419,104 @@ pub fn apply_print_wear(
                         }
                     }
                     PrintWearMode::CharFront => {
-                        // Organic advancing charring front across the print
+                        // Organic multi-octave ragged pyrolysis front with 3D bump-lit alligator charcoal,
+                        // curled paper drop-shadow, flaky grey ash dusting, and true blackbody embers.
                         let front_pos = -1.25 + amt * 2.55;
-                        let warp = 0.14 * (4.8 * py).sin()
-                            + 0.28 * (fbm_2d(px * (3.8 / sc), py * (3.8 / sc), seed) - 0.5);
-                        let f = (px + 0.28 * py + warp) - front_pos;
-                        // Behind f < 0 is charred charcoal; f > 0 is surviving print with pyrolysis scorch
-                        let scorch = 0.42 + 0.58 * smoothstep(-0.02, 0.28, f);
-                        r *= scorch;
-                        g *= scorch * (0.94 + 0.06 * scorch);
-                        b *= scorch * (0.86 + 0.14 * scorch);
+                        let warp_coarse = 0.24 * (fbm_2d(px * (2.8 / sc), py * (2.8 / sc), seed) - 0.5);
+                        let warp_med = 0.085 * (fbm_2d(px * (9.5 / sc), py * (9.5 / sc), seed.wrapping_add(5)) - 0.5);
+                        let warp_fine = 0.022 * (value_noise_2d(px * (28.0 / sc), py * (28.0 / sc), seed.wrapping_add(9)) - 0.5);
+                        let f = (px + 0.24 * py + warp_coarse + warp_med + warp_fine) - front_pos;
 
-                        if f < 0.09 {
-                            let char_mask = 1.0 - smoothstep(-0.014, 0.014, f);
-                            let fibers = fbm_2d(px * (4.0 / sc), py * (28.0 / sc), seed.wrapping_add(11));
-                            let ash = fbm_2d(px * (6.8 / sc), py * (6.8 / sc), seed.wrapping_add(29));
-                            let grit = fbm_2d(px * (46.0 / sc), py * (46.0 / sc), seed.wrapping_add(43));
+                        // Zone 1: Rich sepia-amber heat scorch & toasted paper halo ahead of burn lip (f > 0)
+                        let heat_halo = 1.0 - smoothstep(-0.01, 0.34, f);
+                        let scorch_noise = 0.72 + 0.28 * fbm_2d(px * (10.0 / sc), py * (10.0 / sc), seed.wrapping_add(13));
+                        let scorch_amt = (heat_halo * scorch_noise).clamp(0.0, 1.0);
+                        // Warm toasted sepia/umber browning (NOT flat murky grey)
+                        let toasted_r = r * (1.0 - 0.58 * scorch_amt) + 0.09 * scorch_amt * (1.0 - scorch_amt);
+                        let toasted_g = g * (1.0 - 0.72 * scorch_amt) + 0.03 * scorch_amt * (1.0 - scorch_amt);
+                        let toasted_b = b * (1.0 - 0.85 * scorch_amt);
+                        // Subtle drop-shadow cast onto surviving paper right beside the curling burnt edge
+                        let lip_shadow = 1.0 - 0.42 * (1.0 - smoothstep(0.002, 0.042, f.max(0.0))) * smoothstep(-0.008, 0.004, f);
+                        r = (toasted_r * lip_shadow).clamp(0.0, 1.0);
+                        g = (toasted_g * lip_shadow).clamp(0.0, 1.0);
+                        b = (toasted_b * lip_shadow).clamp(0.0, 1.0);
 
-                            let (gap, cseed) = char_cells(
-                                px * (6.5 / sc) + 0.45 * fibers,
-                                py * (11.0 / sc) + 0.45 * ash,
-                                seed.wrapping_add(61),
-                            );
-                            let crack = (-gap * 17.0).exp();
-                            let ash_t = smoothstep(0.32, 0.76, ash + 0.14 * (cseed - 0.5));
-                            let mut coal_r = 0.085 + 0.22 * ash_t;
-                            let mut coal_g = 0.080 + 0.20 * ash_t;
-                            let mut coal_b = 0.078 + 0.18 * ash_t;
-                            let crack_dark = 1.0 - 0.84 * crack;
-                            coal_r *= crack_dark * (0.85 + 0.25 * grit);
-                            coal_g *= crack_dark * (0.85 + 0.25 * grit);
-                            coal_b *= crack_dark * (0.85 + 0.25 * grit);
+                        if f < 0.045 {
+                            let char_mask = 1.0 - smoothstep(-0.007, 0.007, f);
+                            let src_luma = (0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 1.0);
 
-                            // Glowing incandescent embers along pyrolysis border & fissures
-                            let ember = (-(f + 0.09).abs() * 7.2).exp()
-                                * (0.24 + 0.76 * smoothstep(0.22, 0.72, ash))
-                                * warm;
-                            let crack_glow = crack.powf(0.88) * ember;
-                            let halo_glow = (-gap * 5.0).exp() * ember * 0.34;
-                            coal_r += 1.05 * crack_glow + 0.65 * halo_glow;
-                            coal_g += 0.26 * crack_glow + 0.11 * halo_glow;
-                            coal_b += 0.04 * crack_glow + 0.015 * halo_glow;
+                            // Helper evaluating tactile 3D alligator-charcoal surface height at (qx, qy)
+                            let eval_char_surface = |qx: f32, qy: f32| -> (f32, f32, f32, f32, f32) {
+                                let fib = fbm_2d(qx * (4.5 / sc), qy * (26.0 / sc), seed.wrapping_add(11));
+                                let ash_n = fbm_2d(qx * (7.2 / sc), qy * (7.2 / sc), seed.wrapping_add(29));
+                                let grit = fbm_2d(qx * (48.0 / sc), qy * (48.0 / sc), seed.wrapping_add(43));
+                                let (gap, cseed) = char_cells(
+                                    qx * (8.5 / sc) + 0.42 * fib,
+                                    qy * (13.5 / sc) + 0.42 * ash_n,
+                                    seed.wrapping_add(61),
+                                );
+                                // Raised curled alligator-charcoal scale profile + micro carbon grit
+                                let edge_lift = smoothstep(0.012, 0.22, gap);
+                                let height = 0.024 * edge_lift + 0.011 * grit + 0.005 * (cseed - 0.5) + 0.004 * fib;
+                                (height, gap, cseed, ash_n, grit)
+                            };
+
+                            let eps = (2.0 / min_d.max(1.0)).max(0.0012);
+                            let (h0, gap, cseed, ash, grit) = eval_char_surface(px, py);
+                            let (hx, _, _, _, _) = eval_char_surface(px + eps, py);
+                            let (hy, _, _, _, _) = eval_char_surface(px, py + eps);
+                            let gx = (hx - h0) / eps;
+                            let gy = (hy - h0) / eps;
+                            // True 3D directional grazing light across raised charcoal scales
+                            let n_inv = (gx * gx + gy * gy + 1.0).sqrt().recip();
+                            let nx = -gx * n_inv;
+                            let ny = -gy * n_inv;
+                            let nz = n_inv;
+                            let diffuse = (nx * -0.52 + ny * 0.62 + nz * 0.59).clamp(0.0, 1.0);
+                            // Crisp matte-carbon grazing specular sheen on raised scale ridges
+                            let spec_ridge = (nx * -0.35 + ny * 0.42 + nz * 0.84).max(0.0).powf(14.0);
+
+                            let crack = (-gap * 19.0).exp();
+                            let deep_fissure = 1.0 - 0.88 * crack;
+
+                            // Cooling pale-grey wood-ash dusting on raised crowns well behind active burn front
+                            let cool_zone = smoothstep(-0.05, -0.28, f);
+                            let ash_flake = smoothstep(0.46, 0.76, ash * 0.65 + grit * 0.35 + 0.14 * (cseed - 0.5))
+                                * smoothstep(0.05, 0.20, gap)
+                                * cool_zone;
+
+                            // Base velvet soot + ghosted burnt ink trace + 3D relief lighting + pale ash flecks
+                            let soot_base = 0.048 + 0.052 * src_luma * (1.0 - 0.65 * cool_zone);
+                            let relief = 0.44 + 0.96 * diffuse + 0.24 * spec_ridge;
+                            let mut coal_r = (soot_base * relief + 0.34 * ash_flake * (0.60 + 0.40 * diffuse)) * deep_fissure;
+                            let mut coal_g = (soot_base * 0.96 * relief + 0.32 * ash_flake * (0.60 + 0.40 * diffuse)) * deep_fissure;
+                            let mut coal_b = (soot_base * 0.93 * relief + 0.30 * ash_flake * (0.60 + 0.40 * diffuse)) * deep_fissure;
+
+                            // True Blackbody incandescent embers strictly inside hot fissures & leading pyrolysis lip
+                            let hot_pocket = smoothstep(0.28, 0.78, ash * 0.65 + grit * 0.35);
+                            let ember_band = (-(f + 0.055).abs() * 10.5).exp() * hot_pocket * warm;
+                            let fissure_temp = (crack.powf(0.85) * ember_band * 1.45).clamp(0.0, 1.35);
+                            // Blackbody ramp: cherry red -> molten orange -> white-yellow incandescent core
+                            let bb_r = (fissure_temp * 1.35).min(1.0);
+                            let bb_g = (fissure_temp - 0.22).max(0.0).powf(1.35) * 1.15;
+                            let bb_b = (fissure_temp - 0.62).max(0.0).powf(1.8) * 0.85;
+                            // Warm orange bounce light spilling onto the curled edges of adjacent 3D scales
+                            let bounce = (-gap * 5.8).exp() * ember_band * (0.28 + 0.42 * diffuse);
+
+                            coal_r = (coal_r + bb_r + 0.52 * bounce).clamp(0.0, 1.0);
+                            coal_g = (coal_g + bb_g + 0.13 * bounce).clamp(0.0, 1.0);
+                            coal_b = (coal_b + bb_b + 0.018 * bounce).clamp(0.0, 1.0);
 
                             r = r + (coal_r - r) * char_mask;
                             g = g + (coal_g - g) * char_mask;
                             b = b + (coal_b - b) * char_mask;
 
-                            // Razor-thin pyrolysis glow line at f == 0
-                            let rim_burn = (-f.abs() * 92.0).exp() * (0.25 + 0.75 * grit) * warm;
-                            r = (r + 0.64 * rim_burn).clamp(0.0, 1.0);
-                            g = (g + 0.18 * rim_burn).clamp(0.0, 1.0);
-                            b = (b + 0.04 * rim_burn).clamp(0.0, 1.0);
+                            // Crisp white-hot / orange leading pyrolysis edge sparks right along f == 0
+                            let rim_heat = (-f.abs() * 135.0).exp() * smoothstep(0.22, 0.84, grit * 0.6 + ash * 0.4) * warm;
+                            let rim_hot = (rim_heat * 1.25).clamp(0.0, 1.0);
+                            r = (r + 0.96 * rim_hot).clamp(0.0, 1.0);
+                            g = (g + 0.48 * rim_hot.powf(1.25)).clamp(0.0, 1.0);
+                            b = (b + 0.14 * rim_hot.powf(2.0)).clamp(0.0, 1.0);
                         }
                     }
                     PrintWearMode::Fingerprint => {

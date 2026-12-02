@@ -1133,12 +1133,54 @@ pub fn apply_noir_atmosphere(
         None
     };
 
+    // Precompute soft optically blurred condensation buffer for RainLens (premultiplied alpha normalized)
+    let rain_blur_buf = if mode == NoirAtmosphereMode::RainLens {
+        let mut premul = vec![[0.0f32; 3]; w * h];
+        let mut alpha_map = vec![[0.0f32; 3]; w * h];
+        premul.par_chunks_exact_mut(w).enumerate().for_each(|(y, row)| {
+            for (x, dst) in row.iter_mut().enumerate() {
+                let i = (y * w + x) * 4;
+                let a = src[i + 3] as f32 / 255.0;
+                *dst = [
+                    (src[i] as f32 / 255.0) * a,
+                    (src[i + 1] as f32 / 255.0) * a,
+                    (src[i + 2] as f32 / 255.0) * a,
+                ];
+            }
+        });
+        alpha_map.par_chunks_exact_mut(w).enumerate().for_each(|(y, row)| {
+            for (x, dst) in row.iter_mut().enumerate() {
+                let a = src[(y * w + x) * 4 + 3] as f32 / 255.0;
+                *dst = [a, a, a];
+            }
+        });
+        let rad = ((7.5 * (0.45 + 0.55 * inten) * s).round() as usize).clamp(2, 32);
+        let b_rgb = blur_rgb_anisotropic(&premul, w, h, rad, rad);
+        let b_cov = blur_rgb_anisotropic(&alpha_map, w, h, rad, rad);
+        let norm: Vec<[f32; 3]> = b_rgb
+            .into_iter()
+            .zip(b_cov)
+            .map(|(c, a)| {
+                let cov = a[0].max(1e-4);
+                [
+                    (c[0] / cov).clamp(0.0, 1.0),
+                    (c[1] / cov).clamp(0.0, 1.0),
+                    (c[2] / cov).clamp(0.0, 1.0),
+                ]
+            })
+            .collect();
+        Some(norm)
+    } else {
+        None
+    };
+
     // Light temperature tint (cool moonlight/steel vs warm tungsten/amber)
     let lamp_col = [
-        0.58 + 0.42 * warm,
-        0.74 + 0.08 * warm,
-        0.96 - 0.54 * warm,
+        0.62 + 0.38 * warm,
+        0.76 + 0.08 * warm,
+        0.96 - 0.48 * warm,
     ];
+    let aspect = wf / min_d.max(1.0);
 
     frame
         .rgba
@@ -1164,53 +1206,130 @@ pub fn apply_noir_atmosphere(
 
                 match mode {
                     NoirAtmosphereMode::VenetianBlinds => {
-                        // Angled slatted window projection + dusty noir room haze (volumes/06)
+                        // Angled slatted window gobo projection with optical penumbra & volumetric room dust
                         let qx = px * cos_a - py * sin_a;
                         let qy = px * sin_a + py * cos_a;
-                        let slat_period = 0.26 / sc;
-                        let sway = 0.035 * phase.sin();
+                        let slat_period = 0.25 / sc;
+                        let sway = 0.032 * phase.sin();
                         let slat = ((qy + sway) / slat_period).rem_euclid(1.0);
-                        let slat_lit = smoothstep(0.24, 0.34, slat) * (1.0 - smoothstep(0.76, 0.86, slat));
-                        // Window frame mullion & soft aperture
-                        let mullion = 1.0 - 0.65 * gauss((qx + 0.05) / 0.032);
-                        let win_env = (1.0 - smoothstep(0.72, 1.05, qx.abs()))
-                            * (1.0 - smoothstep(0.74, 1.05, qy.abs()));
-                        let beam_mask = slat_lit * mullion * (0.28 + 0.72 * win_env);
+                        // Distance-widened optical penumbra (crisper near top-left window, softer deeper in room)
+                        let penumbra = 0.045 + 0.095 * smoothstep(-0.9, 1.1, qx);
+                        let slat_lit = smoothstep(0.24 - penumbra, 0.24 + penumbra, slat)
+                            * (1.0 - smoothstep(0.76 - penumbra, 0.76 + penumbra, slat));
+                        // Soft window frame mullion & organic room aperture falloff
+                        let mullion = 1.0 - 0.58 * gauss((qx + 0.08) / (0.028 + 0.018 * penumbra));
+                        let win_env = (1.0 - smoothstep(0.78 * aspect, 1.18 * aspect, qx.abs()))
+                            * (1.0 - smoothstep(0.76, 1.14, qy.abs()));
+                        let beam_mask = slat_lit * mullion * (0.24 + 0.76 * win_env);
 
-                        let dust = fbm_2d(px * 2.8 + 0.15 * phase.cos(), py * 2.8 + 0.15 * phase.sin(), seed);
-                        let shadow_dark = 1.0 - inten * 0.74 * (1.0 - beam_mask);
-                        let haze_add = beam_mask * inten * (0.14 + 0.18 * dust);
-                        r = (r * shadow_dark + lamp_col[0] * haze_add).clamp(0.0, 1.0);
-                        g = (g * shadow_dark + lamp_col[1] * haze_add).clamp(0.0, 1.0);
-                        b = (b * shadow_dark + lamp_col[2] * haze_add).clamp(0.0, 1.0);
-                    }
-                    NoirAtmosphereMode::Searchlight => {
-                        // Dual sweeping volumetric searchlight cones cutting through billow haze (volumes/07)
-                        let billow = fbm_2d(
-                            px * (2.6 / sc) + 0.18 * phase.cos(),
-                            py * (2.6 / sc) + 0.18 * phase.sin(),
+                        let dust_lo = fbm_2d(
+                            px * 2.4 + 0.16 * phase.cos(),
+                            py * 2.4 + 0.16 * phase.sin(),
                             seed,
                         );
-                        let eval_cone = |ox: f32, oy: f32, aim_a: f32| -> f32 {
-                            let vx = px - ox;
-                            let vy = py - oy;
-                            let dist = (vx * vx + vy * vy).sqrt().max(0.01);
-                            let (sa, ca) = aim_a.sin_cos();
-                            let align = (vx * ca + vy * sa) / dist;
-                            let cone = 0.28 * smoothstep(0.90, 0.96, align)
-                                + 0.72 * smoothstep(0.965, 0.996, align);
-                            cone / (0.35 + dist * dist * 0.72)
-                        };
-                        let base_a = angle.to_radians();
-                        let c1 = eval_cone(-1.35, -0.85, base_a * 0.4 + 0.55 + 0.34 * phase.sin());
-                        let c2 = eval_cone(1.35, -0.85, PI - base_a * 0.4 - 0.55 + 0.30 * phase.cos());
-                        let beams = ((c1 + c2 * 0.85) * (0.55 + 0.85 * billow)).clamp(0.0, 1.4);
+                        let dust_hi = value_noise_2d(
+                            qx * 1.8 - 0.12 * phase.cos(),
+                            qy * 9.5 + 0.12 * phase.sin(),
+                            seed.wrapping_add(17),
+                        );
+                        // Rich cool-shadow crush outside slats, warm lit lift + screen-blended dust haze inside slats
+                        let shadow_dark = 1.0 - inten * 0.78 * (1.0 - beam_mask);
+                        let lit_lift = 1.0 + beam_mask * inten * 0.24;
+                        let haze = beam_mask * inten * (0.06 + 0.14 * dust_lo * (0.55 + 0.45 * dust_hi));
+                        let lr = (r * shadow_dark * lit_lift).clamp(0.0, 1.0);
+                        let lg = (g * shadow_dark * lit_lift).clamp(0.0, 1.0);
+                        let lb = (b * shadow_dark * lit_lift * (1.0 + 0.08 * (1.0 - beam_mask) * inten)).clamp(0.0, 1.0);
+                        // Screen-blended atmospheric dust preserves deep shadows cleanly
+                        r = (lr + (1.0 - lr) * lamp_col[0] * haze).clamp(0.0, 1.0);
+                        g = (lg + (1.0 - lg) * lamp_col[1] * haze).clamp(0.0, 1.0);
+                        b = (lb + (1.0 - lb) * lamp_col[2] * haze).clamp(0.0, 1.0);
+                    }
+                    NoirAtmosphereMode::Searchlight => {
+                        // Off-frame volumetric Xenon carbon-arc searchlights with radial god-ray shafts & dust scatter
+                        let smoke_lo = fbm_2d(
+                            px * (1.8 / sc) + 0.22 * phase.cos(),
+                            py * (1.8 / sc) + 0.14 * phase.sin(),
+                            seed,
+                        );
+                        let smoke_hi = fbm_2d(
+                            px * (4.4 / sc) - 0.18 * phase.sin() + 0.35 * smoke_lo,
+                            py * (4.4 / sc) + 0.18 * phase.cos(),
+                            seed.wrapping_add(29),
+                        );
+                        let fog_density = 0.42 + 0.68 * smoke_lo + 0.36 * smoke_hi;
 
-                        let dim = 1.0 - inten * 0.48 * (1.0 - beams.clamp(0.0, 1.0));
-                        let add = beams * inten * 0.46;
-                        r = (r * dim + lamp_col[0] * add).clamp(0.0, 1.0);
-                        g = (g * dim + lamp_col[1] * add).clamp(0.0, 1.0);
-                        b = (b * dim + lamp_col[2] * add).clamp(0.0, 1.0);
+                        // Fine delicate airborne dust specks catching light strictly inside the bright beam core
+                        let mx = px * 42.0 + 0.55 * phase.cos();
+                        let my = py * 42.0 - 0.38 * phase.sin();
+                        let mcx = mx.floor() as i32;
+                        let mcy = my.floor() as i32;
+                        let mfx = mx.rem_euclid(1.0) - 0.5
+                            - 0.45 * (hash_2i(mcx, mcy, seed.wrapping_add(71)) - 0.5);
+                        let mfy = my.rem_euclid(1.0) - 0.5
+                            - 0.45 * (hash_2i(mcx + 11, mcy + 5, seed.wrapping_add(79)) - 0.5);
+                        let md = (mfx * mfx + mfy * mfy).sqrt();
+                        let mote_prob = smoothstep(0.84, 0.97, hash_2i(mcx + 3, mcy + 17, seed.wrapping_add(83)));
+                        let dust_mote = (1.0 - smoothstep(0.015, 0.075, md)) * mote_prob;
+
+                        // Always anchor lamp origins strictly OUTSIDE the frame boundary for any aspect ratio
+                        let eval_volumetric_beam =
+                            |ox: f32, oy: f32, aim_a: f32, beam_w: f32, ray_seed: u32| -> (f32, f32) {
+                                let vx = px - ox;
+                                let vy = py - oy;
+                                let dist = (vx * vx + vy * vy).sqrt().max(0.05);
+                                let ray_a = vy.atan2(vx);
+                                // Shortest signed angular difference
+                                let mut da = (ray_a - aim_a).rem_euclid(TAU);
+                                if da > PI {
+                                    da -= TAU;
+                                }
+                                // Soft multi-lobe Gaussian volumetric cone (zero hard geometric triangle edges)
+                                let core = (-((da / (beam_w * 0.42)).powi(2))).exp();
+                                let penumbra = (-((da / (beam_w * 1.15)).powi(2))).exp();
+                                let profile = 0.68 * core + 0.32 * penumbra;
+
+                                // Radial god-ray shafts streaming from lamp aperture through air turbulence
+                                let shafts = 0.54
+                                    + 0.46
+                                        * fbm_2d(
+                                            da * (26.0 / sc) + 0.14 * phase.cos(),
+                                            dist * 0.55 - 0.22 * phase.sin(),
+                                            ray_seed,
+                                        );
+                                let atten = 1.0 / (0.48 + dist * dist * 0.085);
+                                let scatter = profile * shafts * atten;
+                                (scatter, core * atten)
+                            };
+
+                        let base_a = angle.to_radians();
+                        // Primary beam sweeping cleanly from upper-left off-frame across the heart of the scene
+                        let ox1 = -(aspect + 0.52);
+                        let oy1 = -1.36;
+                        let aim1 = (0.56 + base_a * 0.30 + 0.24 * phase.sin()).clamp(0.22, 1.12);
+                        let (b1, c1) = eval_volumetric_beam(ox1, oy1, aim1, 0.23 * sc.sqrt(), seed.wrapping_add(11));
+
+                        // Secondary subtle counter-beam from upper-right off-frame
+                        let ox2 = aspect + 0.62;
+                        let oy2 = -1.44;
+                        let aim2 = (PI - 0.58 - base_a * 0.26 + 0.20 * phase.cos()).clamp(PI - 1.15, PI - 0.22);
+                        let (b2, c2) = eval_volumetric_beam(ox2, oy2, aim2, 0.21 * sc.sqrt(), seed.wrapping_add(37));
+
+                        let raw_beam = (b1 * 1.18 + b2 * 0.64).clamp(0.0, 1.65);
+                        let core_hit = (c1 + c2 * 0.55).clamp(0.0, 1.25);
+                        let vol_scatter = (raw_beam * fog_density * 0.56).clamp(0.0, 1.2);
+
+                        // Noir contrast: deepen shadows outside beam, genuinely illuminate scene inside beam
+                        let scene_dim = 1.0 - inten * 0.62 * (1.0 - raw_beam.clamp(0.0, 1.0));
+                        let scene_lift = 1.0 + raw_beam * inten * 0.52;
+                        let lr = (r * scene_dim * scene_lift).clamp(0.0, 1.0);
+                        let lg = (g * scene_dim * scene_lift).clamp(0.0, 1.0);
+                        let lb = (b * scene_dim * scene_lift * (1.0 + 0.09 * (1.0 - raw_beam.clamp(0.0, 1.0)) * inten)).clamp(0.0, 1.0);
+
+                        // Screen-blend atmospheric light scatter + crisp fine dust specks inside beam core
+                        let haze = vol_scatter * inten * 0.56 + dust_mote * core_hit * inten * 0.32;
+                        r = (lr + (1.0 - lr) * lamp_col[0] * haze).clamp(0.0, 1.0);
+                        g = (lg + (1.0 - lg) * lamp_col[1] * haze).clamp(0.0, 1.0);
+                        b = (lb + (1.0 - lb) * lamp_col[2] * haze).clamp(0.0, 1.0);
                     }
                     NoirAtmosphereMode::LightPillars => {
                         // Vertical ice-crystal light pillars radiating from bright frame points (volumes/31)
@@ -1230,109 +1349,176 @@ pub fn apply_noir_atmosphere(
                         }
                     }
                     NoirAtmosphereMode::RainLens => {
-                        // Rain-cleaned drainage tracks + sliding refractive droplets on misty glass (wear/09 + liquids/05)
+                        // Photorealistic wet cinema glass: softly fogged/blurred condensation outside
+                        // rain-cleaned drainage streaks, slender gravity-pulled teardrop droplets with
+                        // natural convex-lens refraction & subtle scene-lit caustics, and fine micro-beads.
                         let rx = px / sc;
                         let ry = py / sc;
-                        let coarse = fbm_2d(rx * 5.0, ry * 5.0, seed);
-                        let haze = fbm_2d(rx * 2.8, ry * 1.4, seed.wrapping_add(7));
+                        let fog_n = fbm_2d(rx * 3.2, ry * 2.2, seed.wrapping_add(7));
+                        let micro_fog = fbm_2d(rx * 14.0, ry * 14.0, seed);
                         let mut clear = 0.0f32;
-                        let mut closest_r = 10.0f32;
+                        let mut best_drop_d = 10.0f32;
                         let mut drop_vx = 0.0f32;
                         let mut drop_vy = 0.0f32;
+                        let mut drop_scale = 1.0f32;
 
-                        let col_pitch = 0.48;
-                        let base_col = (rx / col_pitch + 0.5).floor() as i32;
-                        for ci in -1..=1i32 {
-                            let irow = base_col + ci;
-                            let h0 = hash_2i(irow, 41, seed);
-                            let h1 = hash_2i(irow, 47, seed);
-                            let h2 = hash_2i(irow, 53, seed);
-                            let center = irow as f32 * col_pitch + 0.14 * (h1 - 0.5);
-                            // Seamless sliding droplet progress along vertical trail
-                            let drop_y = -1.15 + ((h2 + (phase / TAU)) % 1.0) * 2.30;
-                            let line_x = center
-                                + 0.044 * (3.3 * ry + h0 * TAU).sin()
-                                + 0.018 * (7.7 * ry + h1 * TAU).sin();
-                            let width = 0.030 + 0.032 * h0;
-                            let d_track = (rx - line_x).abs() - width * 0.85;
-                            // Clear wake ABOVE the falling drop (ry < drop_y in screen coords where y grows down)
-                            let behind_drop = 1.0 - smoothstep(drop_y - 0.05, drop_y + 0.02, ry);
-                            let wake_fade = smoothstep(drop_y - 1.45, drop_y - 0.18, ry);
-                            clear = clear.max(
-                                behind_drop * (0.55 + 0.45 * wake_fade) * (1.0 - smoothstep(-0.010, 0.010, d_track)),
-                            );
+                        // Two natural rain-stream layers: primary trails + finer secondary trails
+                        let layers: [(f32, f32, f32, u32); 2] = [
+                            (0.24, 1.0, 1.0, 41),
+                            (0.15, 2.0, 0.62, 109),
+                        ];
+                        for &(col_pitch, speed_mul, size_mul, lseed) in &layers {
+                            let base_col = (rx / col_pitch + 0.5).floor() as i32;
+                            for ci in -1..=1i32 {
+                                let irow = base_col + ci;
+                                let h0 = hash_2i(irow, lseed as i32, seed);
+                                let h1 = hash_2i(irow, lseed as i32 + 7, seed);
+                                let h2 = hash_2i(irow, lseed as i32 + 13, seed);
+                                // Keep natural spacing (not every column active simultaneously)
+                                if h0 < 0.22 {
+                                    continue;
+                                }
+                                let center = irow as f32 * col_pitch + col_pitch * 0.34 * (h1 - 0.5);
+                                // Seamless sliding droplet progress along vertical meandering track
+                                let prog = (h2 + (phase / TAU) * speed_mul).rem_euclid(1.0);
+                                let drop_y = -1.18 + prog * 2.36;
+                                let meander = |yy: f32| -> f32 {
+                                    center
+                                        + (0.022 * size_mul) * (4.1 * yy + h0 * TAU).sin()
+                                        + (0.009 * size_mul) * (9.7 * yy + h1 * TAU).sin()
+                                };
+                                let line_x = meander(ry);
+                                let drop_w = (0.011 + 0.010 * h0) * size_mul;
+                                let trail_w = drop_w * 0.72;
+                                let d_track = (rx - line_x).abs() - trail_w;
+                                // Rain-cleared wake strictly ABOVE the falling drop (ry < drop_y)
+                                let behind = 1.0 - smoothstep(drop_y - 0.025, drop_y + 0.01, ry);
+                                let wake_fade = smoothstep(drop_y - 1.25, drop_y - 0.12, ry);
+                                clear = clear.max(
+                                    behind
+                                        * (0.48 + 0.52 * wake_fade)
+                                        * (1.0 - smoothstep(-0.005, 0.006, d_track)),
+                                );
 
-                            let drop_cx = center
-                                + 0.044 * (3.3 * drop_y + h0 * TAU).sin()
-                                + 0.018 * (7.7 * drop_y + h1 * TAU).sin();
-                            let dvx = (rx - drop_cx) / (width * 1.55);
-                            let dvy = (ry - drop_y) / (width * 2.25);
-                            let dr = (dvx * dvx + dvy * dvy).sqrt();
-                            if dr < closest_r {
-                                closest_r = dr;
-                                drop_vx = dvx;
-                                drop_vy = dvy;
+                                // Gravity-pulled teardrop SDF (heavier rounded bottom, tapered top into trail)
+                                let drop_cx = meander(drop_y);
+                                let drop_h = drop_w * (1.55 + 0.45 * h1);
+                                let dvy = (ry - drop_y) / drop_h;
+                                // Taper width narrower at top (dvy < 0) and fuller at bottom (dvy > 0)
+                                let taper = (1.0 + 0.34 * dvy.clamp(-1.0, 1.0)).max(0.32);
+                                let dvx = (rx - drop_cx) / (drop_w * taper);
+                                let dr = (dvx * dvx + dvy * dvy).sqrt();
+                                if dr < best_drop_d {
+                                    best_drop_d = dr;
+                                    drop_vx = dvx;
+                                    drop_vy = dvy;
+                                    drop_scale = size_mul;
+                                }
+
+                                // Trailing satellite micro-droplets left behind in the wake
+                                let sat_cell = (ry * 16.0).floor() as i32;
+                                let sh = hash_2i(irow * 31 + sat_cell, lseed as i32 + 29, seed);
+                                if behind > 0.5 && sh > 0.72 && (ry - drop_y).abs() > drop_h * 1.4 {
+                                    let sy = (sat_cell as f32 + 0.25 + 0.5 * hash_2i(sat_cell, irow, seed.wrapping_add(17))) / 16.0;
+                                    let sx = meander(sy) + (sh - 0.85) * drop_w * 1.2;
+                                    let sr = drop_w * (0.34 + 0.28 * (sh - 0.72) / 0.28);
+                                    let svx = (rx - sx) / sr;
+                                    let svy = (ry - sy) / (sr * 1.25);
+                                    let sd = (svx * svx + svy * svy).sqrt();
+                                    if sd < best_drop_d {
+                                        best_drop_d = sd;
+                                        drop_vx = svx;
+                                        drop_vy = svy;
+                                        drop_scale = size_mul * 0.48;
+                                    }
+                                }
                             }
                         }
 
-                        // Small pinned rain beads in dusty interstices
-                        let cell_x = (rx * 8.5).floor() as i32;
-                        let cell_y = (ry * 8.5).floor() as i32;
-                        let fx = (rx * 8.5).rem_euclid(1.0) - 0.5
-                            - 0.48 * (hash_2i(cell_x, cell_y, seed.wrapping_add(19)) - 0.5);
-                        let fy = (ry * 8.5).rem_euclid(1.0) - 0.5
-                            - 0.48 * (hash_2i(cell_x + 7, cell_y + 13, seed.wrapping_add(23)) - 0.5);
-                        let bead_r = 0.08 + 0.18 * hash_2i(cell_x + 3, cell_y + 11, seed.wrapping_add(31)).powi(2);
-                        let bead_d = (fx * fx + fy * fy).sqrt() / bead_r;
-                        let is_bead = (1.0 - smoothstep(0.76, 1.06, bead_d))
-                            * smoothstep(0.58, 0.82, hash_2i(cell_x + 17, cell_y + 5, seed.wrapping_add(37)))
-                            * (1.0 - clear);
-
-                        // Subtle moody condensation veil wiped crisp & dark-rimmed along drainage tracks
-                        let mist_veil = inten * (0.16 + 0.18 * haze + 0.10 * coarse) * (1.0 - clear * 0.96);
-                        let mist_col = [0.34 + 0.12 * warm, 0.42 + 0.05 * warm, 0.52 - 0.08 * warm];
-                        r = r * (1.0 - mist_veil) + mist_col[0] * mist_veil;
-                        g = g * (1.0 - mist_veil) + mist_col[1] * mist_veil;
-                        b = b * (1.0 - mist_veil) + mist_col[2] * mist_veil;
-
-                        // Pinned micro-beads refract cleanly & catch bright upper-left highlight
-                        if is_bead > 1e-3 {
-                            let refr = sample_rgba_bilinear(&src, w, h, xf - fx * 38.0 * s, yf - fy * 38.0 * s);
-                            let glint = gauss(((fx + 0.04).powi(2) + (fy + 0.04).powi(2)).sqrt() / 0.045) * 0.62;
-                            let rim_shadow = 1.0 - gauss((bead_d - 0.92) / 0.14) * 0.42;
-                            let bw = is_bead * inten * 0.90;
-                            r = r * (1.0 - bw) + (refr[0] * rim_shadow + glint).clamp(0.0, 1.0) * bw;
-                            g = g * (1.0 - bw) + (refr[1] * rim_shadow + glint).clamp(0.0, 1.0) * bw;
-                            b = b * (1.0 - bw) + (refr[2] * rim_shadow + glint).clamp(0.0, 1.0) * bw;
+                        // Fine realistic condensation mist & pinned micro-droplets on untouched glass
+                        let fog_amt = (inten * (0.58 + 0.32 * fog_n) * (1.0 - clear * 0.94)).clamp(0.0, 0.92);
+                        if let Some(ref blurred) = rain_blur_buf {
+                            let bp = blurred[y * w + x];
+                            // Micro-texture frostiness inside wet blurred glass
+                            let frost = 0.045 * (micro_fog - 0.5) * fog_amt;
+                            let mist_r = (bp[0] * (1.0 - 0.14 * fog_amt) + (0.16 + 0.10 * warm) * fog_amt + frost).clamp(0.0, 1.0);
+                            let mist_g = (bp[1] * (1.0 - 0.12 * fog_amt) + (0.20 + 0.05 * warm) * fog_amt + frost).clamp(0.0, 1.0);
+                            let mist_b = (bp[2] * (1.0 - 0.09 * fog_amt) + (0.27 - 0.07 * warm) * fog_amt + frost).clamp(0.0, 1.0);
+                            r = r + (mist_r - r) * fog_amt;
+                            g = g + (mist_g - g) * fog_amt;
+                            b = b + (mist_b - b) * fog_amt;
                         }
 
-                        // Large sliding refractive lens drop (stronger optical refraction + dark contact rim + crescent glint)
-                        if closest_r < 1.12 {
-                            let in_drop = 1.0 - smoothstep(0.86, 1.04, closest_r);
-                            let outer_shadow = gauss((closest_r - 1.02) / 0.08) * 0.48 * inten;
-                            let refr = sample_rgba_bilinear(
-                                &src,
-                                w,
-                                h,
-                                xf - drop_vx * 42.0 * sc * s,
-                                yf - drop_vy * 54.0 * sc * s,
-                            );
-                            let spec = gauss(
-                                (((drop_vx + 0.34) * 0.72).powi(2) + ((drop_vy + 0.38) * 1.15).powi(2)).sqrt()
-                                    / 0.20,
-                            ) * 0.85;
-                            let lower_caustic = gauss(
-                                (((drop_vx - 0.18) * 0.85).powi(2) + ((drop_vy - 0.42) * 1.25).powi(2)).sqrt()
-                                    / 0.24,
-                            ) * 0.32;
-                            let rim = gauss((closest_r - 0.88) / 0.09) * 0.36;
-                            let dw = in_drop * (0.60 + 0.40 * inten);
-                            r = (r * (1.0 - outer_shadow)) * (1.0 - dw)
-                                + (refr[0] * 0.96 + spec + lower_caustic + rim).clamp(0.0, 1.0) * dw;
-                            g = (g * (1.0 - outer_shadow)) * (1.0 - dw)
-                                + (refr[1] * 0.98 + spec + lower_caustic + rim).clamp(0.0, 1.0) * dw;
-                            b = (b * (1.0 - outer_shadow)) * (1.0 - dw)
-                                + (refr[2] * 1.02 + spec + lower_caustic + rim).clamp(0.0, 1.0) * dw;
+                        // Fine static condensation micro-beads clinging to misted glass (wiped away inside trails!)
+                        let mut bead_hit = 0.0f32;
+                        let mut bvx = 0.0f32;
+                        let mut bvy = 0.0f32;
+                        for &(grid_f, bseed, thresh) in &[(19.0f32, 19u32, 0.56f32), (34.0f32, 53u32, 0.50f32)] {
+                            let cx = (rx * grid_f).floor() as i32;
+                            let cy = (ry * grid_f).floor() as i32;
+                            let prob = hash_2i(cx + 17, cy + 5, seed.wrapping_add(bseed + 11));
+                            if prob > thresh {
+                                let fx = (rx * grid_f).rem_euclid(1.0) - 0.5
+                                    - 0.52 * (hash_2i(cx, cy, seed.wrapping_add(bseed)) - 0.5);
+                                let fy = (ry * grid_f).rem_euclid(1.0) - 0.5
+                                    - 0.52 * (hash_2i(cx + 7, cy + 13, seed.wrapping_add(bseed + 3)) - 0.5);
+                                let br = 0.09 + 0.16 * ((prob - thresh) / (1.0 - thresh)).powf(1.3);
+                                let bd = (fx * fx + (fy * 0.88).powi(2)).sqrt() / br;
+                                if bd < 1.0 && clear < 0.55 {
+                                    let mask = (1.0 - smoothstep(0.65, 1.0, bd)) * (1.0 - clear);
+                                    if mask > bead_hit {
+                                        bead_hit = mask;
+                                        bvx = fx / br;
+                                        bvy = fy / br;
+                                    }
+                                }
+                            }
+                        }
+
+                        if bead_hit > 1e-3 && best_drop_d >= 1.02 {
+                            let refr = sample_rgba_bilinear(&src, w, h, xf - bvx * 14.0 * s, yf - bvy * 18.0 * s);
+                            let refr_luma = luminance(refr[0], refr[1], refr[2]);
+                            // Subtle scene-weighted glint + tiny lower meniscus shadow (no cartoon outlines)
+                            let glint = gauss(((bvx + 0.32).powi(2) + (bvy + 0.36).powi(2)).sqrt() / 0.28)
+                                * (0.14 + 0.36 * refr_luma);
+                            let lower_shad = smoothstep(0.35, 0.95, bvy) * 0.18;
+                            let bw = bead_hit * inten * 0.85;
+                            r = r * (1.0 - bw) + (refr[0] * (1.0 - lower_shad) + glint).clamp(0.0, 1.0) * bw;
+                            g = g * (1.0 - bw) + (refr[1] * (1.0 - lower_shad) + glint).clamp(0.0, 1.0) * bw;
+                            b = b * (1.0 - bw) + (refr[2] * (1.0 - lower_shad) + glint).clamp(0.0, 1.0) * bw;
+                        }
+
+                        // Sliding teardrop refraction (natural inverted convex lens optics — ZERO thick black/white rings!)
+                        if best_drop_d < 1.08 {
+                            let in_drop = 1.0 - smoothstep(0.84, 1.02, best_drop_d);
+                            // Soft realistic contact shadow strictly under the bottom belly of the drop
+                            let bottom_shadow = gauss((best_drop_d - 1.0) / 0.06)
+                                * smoothstep(-0.1, 0.75, drop_vy)
+                                * 0.28
+                                * inten;
+                            // Smooth convex-lens refraction sampling the SHARP scene behind the mist
+                            let lens_k = (1.0 - best_drop_d * best_drop_d * 0.45).max(0.15);
+                            let refr_x = xf - drop_vx * (24.0 * drop_scale * sc * s * lens_k);
+                            let refr_y = yf - drop_vy * (30.0 * drop_scale * sc * s * lens_k);
+                            let refr = sample_rgba_bilinear(&src, w, h, refr_x, refr_y);
+                            let refr_luma = luminance(refr[0], refr[1], refr[2]);
+
+                            // Scene-aware delicate top-left specular pinpoint + warm/cool bottom internal caustic
+                            let spec_d = (((drop_vx + 0.30) * 1.1).powi(2) + ((drop_vy + 0.35) * 1.25).powi(2)).sqrt();
+                            let spec = gauss(spec_d / 0.16) * (0.16 + 0.44 * refr_luma);
+                            let caustic_d = (((drop_vx - 0.10) * 0.95).powi(2) + ((drop_vy - 0.52) * 1.65).powi(2)).sqrt();
+                            let caustic = gauss(caustic_d / 0.28) * (0.08 + 0.26 * refr_luma);
+                            // Subtle grazing Fresnel edge brightening on top rim, slight darkening at very bottom lip
+                            let fresnel_top = gauss((best_drop_d - 0.90) / 0.08) * smoothstep(0.2, -0.7, drop_vy) * 0.14;
+                            let lip_dark = 1.0 - gauss((best_drop_d - 0.92) / 0.08) * smoothstep(-0.2, 0.85, drop_vy) * 0.24;
+
+                            let dw = in_drop * (0.65 + 0.35 * inten);
+                            let dr_c = (refr[0] * lip_dark + spec * lamp_col[0] + caustic * (0.4 + 0.6 * refr[0]) + fresnel_top).clamp(0.0, 1.0);
+                            let dg_c = (refr[1] * lip_dark + spec * lamp_col[1] + caustic * (0.4 + 0.6 * refr[1]) + fresnel_top).clamp(0.0, 1.0);
+                            let db_c = (refr[2] * lip_dark + spec * lamp_col[2] + caustic * (0.4 + 0.6 * refr[2]) + fresnel_top).clamp(0.0, 1.0);
+                            r = (r * (1.0 - bottom_shadow)) * (1.0 - dw) + dr_c * dw;
+                            g = (g * (1.0 - bottom_shadow)) * (1.0 - dw) + dg_c * dw;
+                            b = (b * (1.0 - bottom_shadow)) * (1.0 - dw) + db_c * dw;
                         }
                     }
                     NoirAtmosphereMode::LightLeak => {
@@ -1399,9 +1585,40 @@ pub fn apply_heat_fracture(
     let total = total_frames.max(1) as f32;
     let phase = ((frame_index % total_frames.max(1)) as f32 / total) * TAU * speed.clamp(0.0, 4.0);
 
-    // Deterministic impact point for ShatteredGlass
-    let imp_x = (hash_2i(1, 7, seed) - 0.5) * 0.72;
-    let imp_y = (hash_2i(2, 13, seed) - 0.5) * 0.62;
+    // Deterministic impact point for ShatteredGlass (off-center cinematic framing)
+    let imp_x = (hash_2i(1, 7, seed) - 0.5) * 0.68;
+    let imp_y = (hash_2i(2, 13, seed) - 0.5) * 0.46;
+
+    // 44 radially-clustered Cartesian Voronoi shard sites around the impact point:
+    // dense pulverized polygons at impact core -> elongated angular wedges -> big irregular outer glass plates
+    // (zero polar spokes, zero concentric circles, zero atan2 branch cut!)
+    const SHARD_COUNT: usize = 44;
+    let mut g_seeds = [(0.0f32, 0.0f32); SHARD_COUNT];
+    const GOLDEN_ANGLE: f32 = 2.399_963_1;
+    for (idx, slot) in g_seeds.iter_mut().enumerate() {
+        let u_idx = (idx as f32 + 0.5) / SHARD_COUNT as f32;
+        // Exponential radial clustering: very dense near impact, sweeping big shards outward
+        let base_r = 0.022 + 1.48 * u_idx.powf(2.15);
+        let r_jit = base_r * (0.76 + 0.48 * hash_2i(idx as i32, 11, seed.wrapping_add(31)));
+        let ang = idx as f32 * GOLDEN_ANGLE
+            + (hash_2i(idx as i32, 23, seed.wrapping_add(47)) - 0.5) * 0.62;
+        *slot = (ang.cos() * r_jit, ang.sin() * r_jit);
+    }
+
+    // 7 asymmetric long-reach primary fracture rays (broken polygonal segments with organic kinks)
+    const RAY_COUNT: usize = 7;
+    let mut ray_angles = [0.0f32; RAY_COUNT];
+    let mut ray_lens = [0.0f32; RAY_COUNT];
+    for k in 0..RAY_COUNT {
+        let a = (k as f32 / RAY_COUNT as f32) * TAU
+            + (hash_2i(k as i32, 5, seed.wrapping_add(89)) - 0.5) * 0.58;
+        ray_angles[k] = a;
+        ray_lens[k] = 0.52 + 1.12 * hash_2i(k as i32, 19, seed.wrapping_add(97));
+    }
+
+    // Grazing light direction for glass cleavage specular glints (rotates seamlessly when speed > 0)
+    let light_a = -0.82 + phase;
+    let (glass_ly, glass_lx) = light_a.sin_cos();
 
     // 7 deterministic Kintsugi Voronoi shard seeds covering the frame
     let mut k_seeds = [(0.0f32, 0.0f32); 7];
@@ -1434,86 +1651,202 @@ pub fn apply_heat_fracture(
 
                 match mode {
                     HeatFractureMode::SchlierenHaze => {
-                        // Buoyant rising convective temperature field -> refractive-index gradient (thermal/07)
-                        let eval_temp = |qx: f32, qy: f32| -> f32 {
-                            // Seamless circular noise sampling so heat ripples loop with zero jump
-                            let ox = 0.65 * phase.cos();
-                            let oy = 0.65 * phase.sin();
-                            let n1 = fbm_2d(qx * (3.2 / sc) + ox, qy * (2.2 / sc) + oy, seed);
-                            let wave = 0.5
-                                + 0.5
-                                    * (qy * (10.5 / sc) + phase + n1 * 5.2 + (qx * 4.0).sin()).sin();
-                            let n2 = fbm_2d(
-                                qx * (6.2 / sc) - oy + n1 * 1.1,
-                                qy * (4.4 / sc) + ox + n1 * 1.1,
+                        // Smooth, vertically elongated buoyant thermal convection plumes (real Schlieren mirage):
+                        // zero jagged horizontal sawtooth chewing, fluid rising plumes + subtle knife-edge shimmer.
+                        let eval_plume = |qx: f32, qy: f32| -> f32 {
+                            // Seamless circular orbit in noise domain so rising plumes loop with zero jump
+                            let ox = 0.55 * phase.cos();
+                            let oy = 0.55 * phase.sin();
+                            // Anisotropic vertical elongation (tall coherent rising columns, soft horizontal waves)
+                            let drift_x = (fbm_2d(qx * (1.5 / sc) + ox, qy * (0.85 / sc) + oy, seed) - 0.5) * 0.55;
+                            let n_lo = fbm_2d(
+                                (qx + drift_x) * (2.3 / sc) - oy * 0.5,
+                                qy * (1.05 / sc) + ox * 0.8,
+                                seed.wrapping_add(11),
+                            );
+                            let n_mid = fbm_2d(
+                                (qx + drift_x * 0.6) * (3.8 / sc) + ox * 0.7,
+                                qy * (1.75 / sc) - oy * 0.7,
                                 seed.wrapping_add(23),
                             );
-                            n1 * 0.42 + n2 * 0.38 + wave * 0.20
+                            // Gentle vertical thermal swell wave (low amplitude, smooth — no ragged biting)
+                            let swell = 0.5 + 0.5 * (qy * (4.2 / sc) + phase + n_lo * 2.6).sin();
+                            n_lo * 0.54 + n_mid * 0.30 + swell * 0.16
                         };
-                        let eps = 0.018;
-                        let t0 = eval_temp(px, py);
-                        let gx = (eval_temp(px + eps, py) - t0) / eps;
-                        let gy = (eval_temp(px, py + eps) - t0) / eps;
-                        let disp = amt * 4.5 * s;
-                        let dx = -gx * disp;
-                        let dy = -gy * disp;
+                        let eps = 0.035;
+                        let t0 = eval_plume(px, py);
+                        let gx = (eval_plume(px + eps, py) - t0) / eps;
+                        let gy = (eval_plume(px, py + eps) - t0) / eps;
 
-                        // Slight chromatic dispersion across steep mirage gradients
-                        let sr = sample_rgba_bilinear(&src, w, h, xf + dx * 1.14, yf + dy * 1.14)[0];
+                        // Smooth buoyant plume envelope (concentrated in organic rising thermal columns)
+                        let plume_col = smoothstep(0.26, 0.74, t0);
+                        let vertical_lift = 0.45 + 0.55 * smoothstep(-1.05, 0.55, py);
+                        let env = (0.35 + 0.65 * plume_col) * vertical_lift;
+                        let disp = amt * env * 3.2 * s;
+                        // Smooth clamped refractive displacement (fluid heat shimmer, never jagged tears)
+                        let dx = (-gx * disp).clamp(-10.0 * s, 10.0 * s);
+                        let dy = (-gy * disp * 0.55).clamp(-6.0 * s, 6.0 * s);
+
+                        // Subtle prismatic dispersion + authentic Schlieren optical density contrast shimmer
+                        let sr = sample_rgba_bilinear(&src, w, h, xf + dx * 1.07, yf + dy * 1.07)[0];
                         let sg = sample_rgba_bilinear(&src, w, h, xf + dx, yf + dy)[1];
-                        let sb = sample_rgba_bilinear(&src, w, h, xf + dx * 0.86, yf + dy * 0.86)[2];
-                        row[i] = to_u8(sr);
-                        row[i + 1] = to_u8(sg);
-                        row[i + 2] = to_u8(sb);
+                        let sb = sample_rgba_bilinear(&src, w, h, xf + dx * 0.93, yf + dy * 0.93)[2];
+                        let schlieren_knife = ((gx * 0.85 - gy * 0.35) * amt * env * 0.045).clamp(-0.07, 0.085);
+                        row[i] = to_u8(sr + schlieren_knife * 1.06);
+                        row[i + 1] = to_u8(sg + schlieren_knife * 1.00);
+                        row[i + 2] = to_u8(sb + schlieren_knife * 0.92);
                     }
                     HeatFractureMode::ShatteredGlass => {
-                        // Radial spokes + concentric spiderweb fracture rings + crushed Voronoi core (ceramics/07)
-                        let dx = (px - imp_x) / sc;
-                        let dy = (py - imp_y) / sc;
-                        let r = (dx * dx + dy * dy).sqrt();
-                        let ang = dy.atan2(dx);
-                        let max_r = 0.65 + 1.15 * amt;
+                        // Realistic shattered glass: radially-clustered polygonal Voronoi shards,
+                        // razor-thin conchoidal cleavage hairlines, directional silver bevel glints,
+                        // per-shard 3D tilt refraction + subtle chromatic dispersion & facet sheen.
+                        let rx = (px - imp_x) / sc;
+                        let ry = (py - imp_y) / sc;
+                        let r = (rx * rx + ry * ry).sqrt();
+                        let max_r = 0.72 + 1.18 * amt;
 
-                        // 16 irregular radial fracture spokes
-                        let n_spokes = 16.0;
-                        let spoke_f = ((ang + PI) / TAU) * n_spokes;
-                        let spoke_id = spoke_f.floor() as i32;
-                        let spoke_jitter = 0.34 * (hash_2i(spoke_id, 5, seed) - 0.5);
-                        let kink = 0.045 * (fbm_2d(r * 7.5, spoke_id as f32 * 3.1, seed) - 0.5);
-                        let d_spoke = ((spoke_f.rem_euclid(1.0) - 0.5 + spoke_jitter + kink).abs()
-                            * (TAU / n_spokes))
-                            * r;
+                        // Subtle conchoidal micro-jag warp along cleavage lines (sharp, not wavy)
+                        let jag_x = (value_noise_2d(rx * 18.0, ry * 18.0, seed.wrapping_add(13)) - 0.5) * 0.011;
+                        let jag_y = (value_noise_2d(rx * 18.0 + 9.3, ry * 18.0 + 4.1, seed.wrapping_add(19)) - 0.5) * 0.011;
+                        let wx = rx + jag_x;
+                        let wy = ry + jag_y;
 
-                        // Concentric spiderweb rings (tighter near impact core, widening outward)
-                        let ring_coord = r.max(0.015).ln() * 4.4 + 0.45 * hash_2i(spoke_id, 19, seed);
-                        let ring_id = ring_coord.floor() as i32;
-                        let ring_wobble = 0.14 * (value_noise_2d(ang * 3.0, ring_id as f32, seed.wrapping_add(11)) - 0.5);
-                        let d_ring = ((ring_coord.rem_euclid(1.0) - 0.5 + ring_wobble).abs()) * (r * 0.24);
+                        // Pass 1: closest Voronoi glass shard site
+                        let mut best_d2 = 1e9f32;
+                        let mut best_id = 0usize;
+                        for (idx, &(sx, sy)) in g_seeds.iter().enumerate() {
+                            let d2 = (wx - sx).powi(2) + (wy - sy).powi(2);
+                            if d2 < best_d2 {
+                                best_d2 = d2;
+                                best_id = idx;
+                            }
+                        }
+                        let (s1x, s1y) = g_seeds[best_id];
+                        let r1x = s1x - wx;
+                        let r1y = s1y - wy;
 
-                        let crack_d = d_spoke.min(d_ring);
-                        let extent = 1.0 - smoothstep(max_r * 0.72, max_r, r);
-                        let core_crush = (1.0 - smoothstep(0.03, 0.14 * (0.4 + 0.6 * amt), r)) * amt;
+                        // Pass 2: true Euclidean distance to nearest polygonal shard bisector + exact edge normal
+                        let mut bisector_d = 1e9f32;
+                        let mut edge_nx = 0.0f32;
+                        let mut edge_ny = 1.0f32;
+                        for (idx, &(sx, sy)) in g_seeds.iter().enumerate() {
+                            if idx == best_id {
+                                continue;
+                            }
+                            let ex = sx - s1x;
+                            let ey = sy - s1y;
+                            let elen = (ex * ex + ey * ey).sqrt().max(1e-5);
+                            let nx = ex / elen;
+                            let ny = ey / elen;
+                            let mx = 0.5 * (r1x + (sx - wx));
+                            let my = 0.5 * (r1y + (sy - wy));
+                            let d = (mx * nx + my * ny).abs();
+                            if d < bisector_d {
+                                bisector_d = d;
+                                edge_nx = nx;
+                                edge_ny = ny;
+                            }
+                        }
 
-                        // Per-shard refractive shift & tilt
-                        let shard_rx = (hash_2i(spoke_id, ring_id, seed.wrapping_add(41)) - 0.5) * 2.0;
-                        let shard_ry = (hash_2i(spoke_id + 13, ring_id + 7, seed.wrapping_add(59)) - 0.5) * 2.0;
-                        let shift = amt * extent * 10.5 * s;
-                        let refr = sample_rgba_bilinear(
-                            &src,
-                            w,
-                            h,
-                            xf + shard_rx * shift,
-                            yf + shard_ry * shift,
-                        );
+                        // Asymmetric long-reach primary fracture rays with jagged kinks
+                        let mut ray_d = 1e9f32;
+                        let mut ray_nx = edge_nx;
+                        let mut ray_ny = edge_ny;
+                        for k in 0..RAY_COUNT {
+                            let (sa, ca) = ray_angles[k].sin_cos();
+                            let along = rx * ca + ry * sa;
+                            let rlen = ray_lens[k] * (0.65 + 0.55 * amt);
+                            if along > -0.01 && along < rlen {
+                                let kink = (value_noise_2d(along * 8.5, k as f32 * 5.7, seed.wrapping_add(101)) - 0.5)
+                                    * (0.022 + 0.038 * along);
+                                let perp = (-rx * sa + ry * ca) + kink;
+                                let d = perp.abs() + (along / rlen).powi(4) * 0.004;
+                                if d < ray_d {
+                                    ray_d = d;
+                                    ray_nx = -sa;
+                                    ray_ny = ca;
+                                }
+                            }
+                        }
 
-                        let crack_line = (-crack_d / (0.0038 + 0.0025 * amt)).exp() * extent;
-                        let side_glint = (-((crack_d - 0.005).abs()) / 0.0045).exp() * extent;
-                        let shadow = 1.0 - crack_line * 0.48 * amt;
-                        let spec = (side_glint * 0.78 + core_crush * 0.85) * amt;
+                        // Tight pulverized micro-splinter cluster strictly at the impact pit (r < 0.11)
+                        let core_zone = 1.0 - smoothstep(0.02, 0.11 * (0.6 + 0.4 * amt), r);
+                        let mut crack_d = bisector_d;
+                        let mut cnx = edge_nx;
+                        let mut cny = edge_ny;
+                        if ray_d < crack_d {
+                            crack_d = ray_d;
+                            cnx = ray_nx;
+                            cny = ray_ny;
+                        }
+                        if core_zone > 0.05 {
+                            let fx = rx * 38.0 + jag_x * 24.0;
+                            let fy = ry * 38.0 + jag_y * 24.0;
+                            let ix = fx.floor() as i32;
+                            let iy = fy.floor() as i32;
+                            let mut d1 = 9.0f32;
+                            let mut d2 = 9.0f32;
+                            for oy in -1..=1 {
+                                for ox in -1..=1 {
+                                    let cx = ix + ox;
+                                    let cy = iy + oy;
+                                    let px_c = cx as f32 + 0.12 + 0.76 * hash_2i(cx, cy, seed.wrapping_add(131)) - fx;
+                                    let py_c = cy as f32 + 0.12 + 0.76 * hash_2i(cx + 19, cy + 7, seed.wrapping_add(137)) - fy;
+                                    let dd = (px_c * px_c + py_c * py_c).sqrt();
+                                    if dd < d1 {
+                                        d2 = d1;
+                                        d1 = dd;
+                                    } else if dd < d2 {
+                                        d2 = dd;
+                                    }
+                                }
+                            }
+                            let micro_d = (d2 - d1) / 38.0 / core_zone.max(0.35);
+                            if micro_d < crack_d {
+                                crack_d = micro_d;
+                            }
+                        }
 
-                        row[i] = to_u8(refr[0] * shadow + spec * 0.94);
-                        row[i + 1] = to_u8(refr[1] * shadow + spec * 0.97);
-                        row[i + 2] = to_u8(refr[2] * shadow + spec * 1.00);
+                        let extent = 1.0 - smoothstep(max_r * 0.78, max_r, r);
+                        let shard_dist_falloff = 1.0 - smoothstep(0.10, max_r, r);
+
+                        // Per-shard 3D tilt, refractive shift & subtle prismatic R/G/B dispersion
+                        let sid = best_id as i32;
+                        let tilt_x = (hash_2i(sid, 41, seed.wrapping_add(53)) - 0.5) * 2.0;
+                        let tilt_y = (hash_2i(sid + 17, 59, seed.wrapping_add(61)) - 0.5) * 2.0;
+                        let shift = amt * (0.28 + 0.72 * shard_dist_falloff) * extent * 11.5 * s;
+                        let sx_off = tilt_x * shift;
+                        let sy_off = tilt_y * shift;
+                        let refr_r = sample_rgba_bilinear(&src, w, h, xf + sx_off * 1.14, yf + sy_off * 1.14)[0];
+                        let refr_g = sample_rgba_bilinear(&src, w, h, xf + sx_off, yf + sy_off)[1];
+                        let refr_b = sample_rgba_bilinear(&src, w, h, xf + sx_off * 0.86, yf + sy_off * 0.86)[2];
+
+                        // Subtle angled glass facet reflection (makes broken 3D panes catch light cleanly)
+                        let facet_dot = tilt_x * glass_lx + tilt_y * glass_ly;
+                        let facet_sheen = (facet_dot * 0.055 * (0.35 + 0.65 * shard_dist_falloff) * amt * extent)
+                            .clamp(-0.045, 0.075);
+
+                        // Razor-thin conchoidal glass cleavage hairline + directional silver bevel glint
+                        // (crisp 1-2px optical edges — zero glowing fuzzy white tubes!)
+                        let crack_w = 0.0014 + 0.0010 * amt;
+                        let dark_seam = (-crack_d / crack_w).exp() * extent;
+                        // Lit bevel face catches sharp icy-silver internal reflection; unlit side stays dark
+                        let edge_lit = (cnx * glass_lx + cny * glass_ly).abs();
+                        let lit_side = ((cnx * glass_lx + cny * glass_ly) * 0.5 + 0.5).powf(2.2);
+                        let bevel_glint = (-((crack_d - crack_w * 0.85).abs()) / (crack_w * 0.95)).exp()
+                            * (0.14 + 0.86 * lit_side * (0.4 + 0.6 * edge_lit))
+                            * extent;
+
+                        // Tight pulverized impact chip crater (crisp micro-fracture sparkle, NOT a blurry orb!)
+                        let chip_env = (1.0 - smoothstep(0.012, 0.055 * (0.55 + 0.45 * amt), r)) * amt;
+                        let chip_facets = (0.35 + 0.65 * (-crack_d / 0.003).exp()) * chip_env;
+
+                        let shadow = 1.0 - dark_seam * 0.62 * amt;
+                        let spec = (bevel_glint * 0.82 + chip_facets * 0.58) * amt;
+
+                        row[i] = to_u8(refr_r * shadow + facet_sheen + spec * 0.90);
+                        row[i + 1] = to_u8(refr_g * shadow + facet_sheen * 1.03 + spec * 0.95);
+                        row[i + 2] = to_u8(refr_b * shadow + facet_sheen * 1.08 + spec * 1.00);
                     }
                     HeatFractureMode::KintsugiGold => {
                         // Domain-warped organic stoneware fracture seams filled with crisp inlaid 24k gold lacquer (ceramics/03)

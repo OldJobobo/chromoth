@@ -1039,15 +1039,19 @@ fn render_damascus_strata(w: usize, h: usize, cfg: &GeneratorConfig, t: f32) -> 
 }
 
 fn render_agate_cavity_strata(w: usize, h: usize, cfg: &GeneratorConfig, t: f32) -> Vec<u8> {
+    // Full-frame polished fortification agate mineral slab:
+    // multi-lobe smooth-min fortification banding filling 100% of the canvas edge-to-edge,
+    // translucent chalcedony quartz veins, radial needle fibers, and a sparkling drusy crystal heart.
     let mut out = vec![0u8; w * h * 4];
     let bg = rgb_f(cfg.bg_color);
     let ca = rgb_f(cfg.color_a);
     let cb = rgb_f(cfg.color_b);
-    let silica = lerp3(bg, cb, 0.45);
-    let bright_band = [
-        (ca[0] * 0.85 + 0.15).clamp(0.0, 1.0),
-        (ca[1] * 0.85 + 0.15).clamp(0.0, 1.0),
-        (ca[2] * 0.82 + 0.14).clamp(0.0, 1.0),
+    let deep_mineral = lerp3(bg, cb, 0.26);
+    let mid_chalcedony = lerp3(cb, ca, 0.48);
+    let milky_quartz = [
+        (ca[0] * 0.75 + 0.25).clamp(0.0, 1.0),
+        (ca[1] * 0.75 + 0.25).clamp(0.0, 1.0),
+        (ca[2] * 0.72 + 0.24).clamp(0.0, 1.0),
     ];
 
     let scale = cfg.scale.clamp(0.25, 3.0);
@@ -1056,12 +1060,28 @@ fn render_agate_cavity_strata(w: usize, h: usize, cfg: &GeneratorConfig, t: f32)
     let (sin_a, cos_a) = cfg.angle.to_radians().sin_cos();
     let seed = cfg.seed;
 
-    let growth = 0.085 * (1.0 - phase.cos());
-    let band_freq = 44.0 * scale;
+    // Seamless closed-loop breathing of fortification growth bands
+    let growth = 0.065 * (1.0 - phase.cos());
+    let band_freq = 36.0 * scale;
 
     let wf = w as f32;
     let hf = h as f32;
     let min_d = wf.min(hf).max(1.0);
+
+    // Polynomial smooth-min so multiple fortification cavities merge organically across the whole slab
+    let smin = |a: f32, b: f32, k: f32| -> f32 {
+        let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
+        b * (1.0 - h) + a * h - k * h * (1.0 - h)
+    };
+
+    // 5 deterministic mineral fortification lobes tiling the full 16:9 / 1:1 / portrait slab
+    let lobes: [(f32, f32, f32, f32, f32); 5] = [
+        (0.06, -0.04, 0.23, 1.12, 0.88),   // Primary central drusy crystal cavity
+        (-1.18, -0.58, 0.20, 0.96, 1.08),  // Upper-left secondary fortification node
+        (1.22, -0.52, 0.19, 1.05, 0.92),   // Upper-right secondary node
+        (-1.08, 0.68, 0.22, 1.15, 0.90),   // Lower-left mineral pocket
+        (1.12, 0.66, 0.21, 0.94, 1.06),    // Lower-right mineral pocket
+    ];
 
     out.par_chunks_exact_mut(w * 4)
         .enumerate()
@@ -1071,82 +1091,86 @@ fn render_agate_cavity_strata(w: usize, h: usize, cfg: &GeneratorConfig, t: f32)
                 let px = (2.0 * x as f32 - wf) / min_d;
                 let rx = px * cos_a - py * sin_a;
                 let ry = px * sin_a + py * cos_a;
-                let sx = rx / 1.14;
-                let sy = ry / 0.82;
 
-                let a = sy.atan2(sx);
-                let stone_n = fbm(sx * 7.0, sy * 7.0, seed);
-                let grit = fbm(sx * 36.0, sy * 36.0, seed.wrapping_add(23));
+                // Multi-scale domain warp mimicking real undulating chalcedony deposition fronts
+                let w_lo = fbm(rx * 1.9 + 1.3, ry * 1.9 - 0.7, seed) - 0.5;
+                let w_hi = fbm(rx * 5.8 + 4.1, ry * 5.8 + 2.9, seed.wrapping_add(17)) - 0.5;
+                let grit = fbm(rx * 32.0, ry * 32.0, seed.wrapping_add(23));
+                let wx = rx + (0.16 * dist + 0.06) * w_lo + 0.032 * w_hi;
+                let wy = ry + (0.16 * dist + 0.06) * (fbm(rx * 1.9 - 3.7, ry * 1.9 + 5.1, seed.wrapping_add(5)) - 0.5) + 0.032 * w_hi;
 
-                let r_s = (sx * sx + sy * sy).sqrt();
-                let rind_r = 0.96
-                    + (0.08 + 0.07 * dist) * (3.0 * a - 0.52).cos()
-                    + 0.054 * (5.0 * a).cos()
-                    + 0.046 * (2.0 * a).sin();
-                let outer = r_s - rind_r + 0.047 * (stone_n - 0.5);
-
-                let ex = sx + 0.14;
-                let ey = (sy - 0.10) * 1.18;
-                let b_ang = ey.atan2(ex);
-                let cav_r = 0.21
-                    + 0.075 * (3.0 * b_ang - 0.2).cos()
-                    + 0.036 * (5.0 * b_ang).sin()
-                    + 0.020 * (7.0 * b_ang).cos();
-                let inner = (ex * ex + ey * ey).sqrt() - cav_r + growth + 0.015 * (grit - 0.5);
-
-                let mut optical = inner / (inner - outer).max(0.12);
-                let k1 = ((sx + 0.64).powi(2) + (sy - 0.56).powi(2)).sqrt() - 0.19;
-                let k2 = (((sx - 0.54) * 1.05).powi(2) + ((sy - 0.54) * 0.91).powi(2)).sqrt() - 0.18;
-                let k3 = ((sx - 0.36).powi(2) + (sy + 0.72).powi(2)).sqrt() - 0.14;
-                let knobs = k1.min(k2).min(k3);
-                let depth = (-outer).min(knobs);
-                let knob_mix = smoothstep_gen(0.08, 0.65, optical) * (0.45 + 0.55 * dist);
-                optical = optical * (1.0 - knob_mix) + (1.0 - 1.15 * depth) * knob_mix;
-
-                let f = optical + 0.018 * (19.0 * optical + 2.0 * a).sin() + 0.014 * stone_n;
-                let iron = smoothstep_gen(
-                    0.30,
-                    0.74,
-                    value_noise(12.5 * f + 0.3, 2.1, seed.wrapping_add(41)),
-                );
-                let mut col = lerp3(silica, cb, iron);
-                let fine_layer = value_noise(f * 34.0, 19.0, seed.wrapping_add(67));
-                col = lerp3(col, ca, 0.44 * fine_layer);
-
-                let band_phase = f * band_freq + 1.8 * (61.0 * f).sin();
-                let band = (0.5 + 0.5 * band_phase.cos()).powi(5) * (0.28 + 0.64 * iron);
-                col = lerp3(col, bright_band, (band * 0.78).clamp(0.0, 0.85));
-
-                if inner < 0.0 {
-                    let vug_d = (-inner * 6.5).clamp(0.0, 1.0);
-                    let quartz = lerp3(bright_band, bg, 0.35 + 0.45 * vug_d);
-                    let sparkle = (0.82 + 0.34 * grit).clamp(0.0, 1.2);
-                    col = [
-                        quartz[0] * sparkle,
-                        quartz[1] * sparkle,
-                        quartz[2] * sparkle,
-                    ];
-                } else if outer > 0.0 {
-                    let shadow = 1.0 - 0.48 * (-outer * 9.0).exp();
-                    let host = 0.88 + 0.18 * stone_n;
-                    col = [
-                        bg[0] * shadow * host,
-                        bg[1] * shadow * host,
-                        bg[2] * shadow * host,
-                    ];
-                } else {
-                    let sheen = (-((py + 0.37 * px - 0.28) * 3.2).powi(2)).exp() * 0.10;
-                    let rind_edge = smoothstep_gen(-0.04, 0.0, outer);
-                    col = lerp3(col, bg, rind_edge * 0.65);
-                    col[0] += sheen;
-                    col[1] += sheen;
-                    col[2] += sheen;
+                // Evaluate combined smooth-min distance field across all fortification cavities
+                let mut field = 9.0f32;
+                let mut primary_vug = 9.0f32;
+                let mut primary_ang = 0.0f32;
+                for (idx, &(cx, cy, rad, sx_k, sy_k)) in lobes.iter().enumerate() {
+                    let dx = (wx - cx) * sx_k;
+                    let dy = (wy - cy) * sy_k;
+                    let ang = dy.atan2(dx);
+                    // Characteristic scalloped fortification agate polygon lobes
+                    let lobe_r = rad
+                        + (0.048 + 0.038 * dist) * (3.0 * ang + idx as f32 * 1.3).cos()
+                        + 0.026 * (5.0 * ang - idx as f32 * 0.9).sin()
+                        + 0.014 * (7.0 * ang + idx as f32 * 2.1).cos();
+                    let d = (dx * dx + dy * dy).sqrt() - lobe_r + growth;
+                    if idx == 0 {
+                        primary_vug = d;
+                        primary_ang = ang;
+                    }
+                    field = smin(field, d, 0.24);
                 }
 
+                // Subtle fibrous radial chalcedony crystal needles
+                let needles = 0.5 + 0.5 * (primary_ang * 28.0 + w_hi * 4.5).sin();
+                let d_band = field.max(0.0);
+
+                // Layered mineral composition across the entire full-frame slab
+                let f = d_band + 0.015 * (17.0 * d_band + w_lo * 5.0).sin() + 0.010 * w_hi;
+                let macro_zone = smoothstep_gen(
+                    0.22,
+                    0.78,
+                    value_noise(6.8 * f + 0.4, 2.3, seed.wrapping_add(41)),
+                );
+                let fine_strata = value_noise(28.0 * f, 11.7, seed.wrapping_add(67));
+                let micro_hair = (0.5 + 0.5 * (f * band_freq * 2.1 + 1.6 * (52.0 * f).sin()).cos()).powi(7);
+                let major_band = (0.5 + 0.5 * (f * band_freq + 1.4 * (31.0 * f).sin()).cos()).powi(4);
+
+                // Rich mineral palette progression: deep matrix -> carnelian/cb -> chalcedony -> milky quartz veins
+                let mut col = lerp3(deep_mineral, cb, 0.28 + 0.72 * macro_zone);
+                col = lerp3(col, mid_chalcedony, 0.52 * fine_strata);
+                col = lerp3(col, milky_quartz, (major_band * 0.62 + micro_hair * 0.55).clamp(0.0, 0.88));
+                // Subtle dark fortification crease hairlines separating mineral depositions
+                let crease = (0.5 + 0.5 * (f * band_freq * 0.5 + 0.9).cos()).powi(16);
+                col = lerp3(col, bg, crease * 0.42);
+                // Delicate translucent fibrous sheen
+                let fiber_mod = 0.93 + 0.11 * needles + 0.06 * grit;
+                col = [col[0] * fiber_mod, col[1] * fiber_mod, col[2] * fiber_mod];
+
+                // Sparkling drusy crystalline quartz heart inside any cavity (field < 0)
+                if field < 0.0 {
+                    let vug_d = (-field * 5.8).clamp(0.0, 1.0);
+                    // Faceted crystalline micro-glints inside the hollow crystal pocket
+                    let facet = value_noise(rx * 52.0 + 3.0 * w_hi, ry * 52.0 - 3.0 * w_hi, seed.wrapping_add(91));
+                    let glint = smoothstep_gen(0.66, 0.94, facet) * 0.42;
+                    let edge_rim = (-field.abs() * 34.0).exp() * 0.26;
+                    let base_q = lerp3(milky_quartz, deep_mineral, 0.22 + 0.62 * vug_d);
+                    col = [
+                        (base_q[0] + glint + edge_rim).clamp(0.0, 1.0),
+                        (base_q[1] + glint + edge_rim).clamp(0.0, 1.0),
+                        (base_q[2] + glint * 1.05 + edge_rim).clamp(0.0, 1.0),
+                    ];
+                } else if primary_vug < 0.04 {
+                    // Crisp white-quartz halo rim directly surrounding the central crystal vug
+                    let rim = 1.0 - smoothstep_gen(0.0, 0.04, primary_vug);
+                    col = lerp3(col, milky_quartz, rim * 0.55);
+                }
+
+                // Polished lapidary stone specular glaze across the full slab
+                let glaze = (-((py + 0.34 * px - 0.22) * 2.6).powi(2)).exp() * 0.09;
                 let di = x * 4;
-                row[di] = to_u8(col[0]);
-                row[di + 1] = to_u8(col[1]);
-                row[di + 2] = to_u8(col[2]);
+                row[di] = to_u8(col[0] + glaze);
+                row[di + 1] = to_u8(col[1] + glaze);
+                row[di + 2] = to_u8(col[2] + glaze);
                 row[di + 3] = 255;
             }
         });

@@ -2,6 +2,18 @@
 
 All notable changes to **Chromoth** are documented in this file.
 
+## [0.3.1] - 2026-12-02
+
+Visual quality overhaul across six `v0.3.0` Cinema Lab, Surface Wear, and Generator optics passes.
+
+### Improved
+- **`HeatFracture::ShatteredGlass` (`cinema_fx.rs`):** Replaced uniform polar spokes, concentric circles, `atan2` wrap seam, and soft white tubes with 44 radially-clustered Cartesian Voronoi polygonal glass shards, 7 kinked long-reach primary fracture rays, per-shard 3D tilt refraction + chromatic dispersion + facet sheen, and razor-thin dark cleavage seams with directional icy-silver bevel glints.
+- **`PrintWear::CharFront` (`wear_optics_fx.rs`):** Replaced flat grey Voronoi blobs with finite-difference 3D bump-lit alligator charcoal scales, ragged multi-octave paper burn edges, warm toasted sepia heat halos, curling-lip drop shadows, pale wood-ash crown dusting, and true blackbody ember incandescence (white-yellow → molten orange → crimson) inside hot fissures.
+- **`NoirAtmosphere::Searchlight` & `VenetianBlinds` (`cinema_fx.rs`):** Fixed off-aspect floating cone apexes by anchoring Xenon lamps strictly off-frame for all aspect ratios; replaced flat hard triangles with soft multi-lobe Gaussian volumetric beams, radial god-ray shafts, drifting fog, fine airborne dust specks, scene illumination lift, screen-blended haze, and distance-widened penumbra on `VenetianBlinds`.
+- **`NoirAtmosphere::RainLens` (`cinema_fx.rs`):** Replaced oversized dark/white-ringed droplets with a premultiplied-alpha optically blurred wet condensation layer, razor-sharp rain-cleaned drainage streaks, realistic slender gravity-pulled teardrops with inverted convex-lens refraction, and fine static condensation micro-beads.
+- **`HeatFracture::SchlierenHaze` (`cinema_fx.rs`):** Replaced high-frequency sawtooth wobble with smooth, vertically elongated buoyant thermal convection plumes and subtle Schlieren optical density shimmer.
+- **`ContourStrata::AgateCavity` (`generators.rs`):** Upgraded from a single isolated blob on black to a full-frame polished multi-lobe fortification agate mineral slab with undulating chalcedony bands, fibrous needles, and faceted drusy quartz pockets.
+
 ## [0.3.0] - 2026-11-30
 
 **Physical Print, Marbling, Surface Wear, Optics, Cinema & Film Lab, and CV HUD v2** release.
