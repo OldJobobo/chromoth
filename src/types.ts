@@ -837,6 +837,17 @@ export type EffectParams =
       desaturateBg: number;
       boostTarget: number;
       invert: boolean;
+    }
+  | {
+      kind: "oil_slick";
+      thickness: number;
+      swirl: number;
+      scale: number;
+      iridescence: number;
+      edgeFlow: number;
+      wetContrast: number;
+      speed: number;
+      seed: number;
     };
 
 export interface EngineLayerSettings {

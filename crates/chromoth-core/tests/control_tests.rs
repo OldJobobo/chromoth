@@ -57,7 +57,7 @@ fn schema_exposes_full_agent_capabilities() {
     assert_eq!(schema["algorithms"].as_array().unwrap().len(), 67);
     assert_eq!(schema["asciiCharsets"].as_array().unwrap().len(), 48);
     assert_eq!(schema["temporalPatterns"].as_array().unwrap().len(), 9);
-    assert_eq!(schema["effectKinds"].as_array().unwrap().len(), 54);
+    assert_eq!(schema["effectKinds"].as_array().unwrap().len(), 55);
     assert_eq!(schema["generatorKinds"].as_array().unwrap().len(), 6);
     assert_eq!(schema["builtinPalettes"].as_array().unwrap().len(), 24);
     assert_eq!(schema["filmStockLooks"].as_array().unwrap().len(), 7);
@@ -136,6 +136,10 @@ fn v040_schema_enums_and_effect_kinds_roundtrip_serde() {
             "Missing '{expected}' in schema effectKinds"
         );
     }
+    assert!(
+        effect_kinds.contains(&"oil_slick"),
+        "Missing 'oil_slick' in schema effectKinds"
+    );
 }
 
 #[test]
@@ -194,4 +198,28 @@ fn darkroom_and_optical_fx_nan_validation() {
             "validate_pipeline_config should reject f32::NAN in new effect case {idx}"
         );
     }
+}
+
+#[test]
+fn oil_slick_nan_validation() {
+    let mut cfg = PipelineConfig::default();
+    cfg.effect_stack = vec![EffectLayer {
+        id: "nan_fx_oil_slick".into(),
+        enabled: true,
+        mix: 1.0,
+        params: EffectParams::OilSlick {
+            thickness: f32::NAN,
+            swirl: 0.6,
+            scale: 1.0,
+            iridescence: 0.8,
+            edge_flow: 0.5,
+            wet_contrast: 0.4,
+            speed: 1.0,
+            seed: 42,
+        },
+    }];
+    assert!(
+        validate_pipeline_config(&cfg).is_err(),
+        "validate_pipeline_config should reject f32::NAN in EffectParams::OilSlick"
+    );
 }

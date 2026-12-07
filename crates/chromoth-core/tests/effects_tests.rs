@@ -1,10 +1,12 @@
 use chromoth_core::{
     adjust::resize_frame_if_needed, apply_modulators_to_config, build_effect_layer,
     compute_spatial_scale, effects::apply_effect_stack, generate_sample_image, render_frame,
-    render_frame_at_time, AlgorithmId, DarkroomProcess, EffectLayer, EffectModParam, EffectParams,
-    ImageFrame, LfoSync, LfoWaveform, Modulator, ModulatorSource, ModulatorTarget, MotionBlurMode,
-    PipelineConfig, PixelSortAxis, PixelSortKey, RenderMode, TintBlendMode, CANONICAL_REF_DIM,
+    render_frame_at_time, snap_config_to_seamless_loop, AlgorithmId, DarkroomProcess,
+    EffectLayer, EffectModParam, EffectParams, ImageFrame, LfoSync, LfoWaveform, Modulator,
+    ModulatorSource, ModulatorTarget, MotionBlurMode, PipelineConfig, PixelSortAxis,
+    PixelSortKey, RenderMode, TintBlendMode, CANONICAL_REF_DIM,
 };
+use serde_json::json;
 
 #[test]
 fn all_eight_post_effects_render_and_stack_order_matters() {
@@ -980,5 +982,148 @@ fn darkroom_and_optical_fx_wysiwyg_and_modulators() {
             "LFO modulator should mutate {} between frame 0 and frame 6",
             fx_cases[idx].0
         );
+    }
+}
+
+fn has_non_uniform_variance(frame: &ImageFrame) -> bool {
+    let mut min_l = 255u16;
+    let mut max_l = 0u16;
+    for px in frame.rgba.chunks_exact(4) {
+        let l = px[0] as u16 + px[1] as u16 + px[2] as u16;
+        min_l = min_l.min(l);
+        max_l = max_l.max(l);
+    }
+    max_l.saturating_sub(min_l) > 40
+}
+
+#[test]
+fn oil_slick_transforms_image_and_loops_seamlessly() {
+    let sample = generate_sample_image(128, 96);
+    let base_cfg = base_fx_config();
+    let baseline = render_frame_at_time(&sample, &base_cfg, &[], 0, None).unwrap();
+
+    let mut cfg = base_fx_config();
+    cfg.effect_stack = vec![build_effect_layer("oil_slick", "fx_oil".into(), None).unwrap()];
+
+    let f0 = render_frame_at_time(&sample, &cfg, &[], 0, None).unwrap();
+    let f6 = render_frame_at_time(&sample, &cfg, &[], 6, None).unwrap();
+    let f24 = render_frame_at_time(&sample, &cfg, &[], 24, None).unwrap();
+
+    let mad_base = mean_abs_rgb_diff(&baseline.frame, &f0.frame);
+    assert!(
+        mad_base > 2.0,
+        "OilSlick should visibly transform the image (MAD={mad_base:.2})"
+    );
+    assert_ne!(
+        f0.frame.rgba, f6.frame.rgba,
+        "OilSlick must animate between frame 0 and frame 6"
+    );
+    assert_eq!(
+        f0.frame.rgba, f24.frame.rgba,
+        "OilSlick at speed=1.0 must close seamlessly at frame 24 == frame 0"
+    );
+
+    // edge_flow: 0.0 vs 1.0 should differ on a textured sample image
+    let mut cfg_ef0 = base_fx_config();
+    cfg_ef0.effect_stack = vec![build_effect_layer(
+        "oil_slick",
+        "fx_oil_ef0".into(),
+        Some(&json!({ "edgeFlow": 0.0 })),
+    )
+    .unwrap()];
+    let mut cfg_ef1 = base_fx_config();
+    cfg_ef1.effect_stack = vec![build_effect_layer(
+        "oil_slick",
+        "fx_oil_ef1".into(),
+        Some(&json!({ "edgeFlow": 1.0 })),
+    )
+    .unwrap()];
+    let out_ef0 = render_frame_at_time(&sample, &cfg_ef0, &[], 0, None).unwrap();
+    let out_ef1 = render_frame_at_time(&sample, &cfg_ef1, &[], 0, None).unwrap();
+    assert_ne!(
+        out_ef0.frame.rgba, out_ef1.frame.rgba,
+        "edge_flow=0.0 vs 1.0 should produce distinct film pooling"
+    );
+
+    // Spatial parity check: 160x120 preview vs 320x240 full render downsampled to 160x120
+    let sample_hd = generate_sample_image(320, 240);
+    let preview = render_frame_at_time(&sample_hd, &cfg, &[], 0, Some(160)).unwrap();
+    let full = render_frame_at_time(&sample_hd, &cfg, &[], 0, None).unwrap();
+    let full_down = resize_frame_if_needed(&full.frame, 160);
+    assert_eq!(preview.frame.width, 160);
+    assert_eq!(preview.frame.height, 120);
+    assert_eq!(full_down.width, 160);
+    assert_eq!(full_down.height, 120);
+    let parity_mad = mean_abs_rgb_diff(&preview.frame, &full_down);
+    assert!(
+        parity_mad < 24.0,
+        "Preview (160x120) and downsampled full-res (320x240) should have close spatial parity (MAD={parity_mad:.2})"
+    );
+    assert!(
+        has_non_uniform_variance(&preview.frame),
+        "OilSlick preview should have non-zero structural coverage"
+    );
+}
+
+#[test]
+fn oil_slick_control_modulators_and_loop_snap() {
+    // 1. Aliases in build_effect_layer
+    for kind in ["oil_slick", "oil"] {
+        let layer = build_effect_layer(kind, "fx_o".into(), None).unwrap();
+        assert!(
+            matches!(layer.params, EffectParams::OilSlick { .. }),
+            "Expected OilSlick for alias '{kind}'"
+        );
+    }
+
+    // 2. Modulators targeting OilSlick Secondary / swirl
+    let mut mod_cfg = PipelineConfig::default();
+    mod_cfg.timeline.total_frames = 24;
+    mod_cfg.effect_stack = vec![build_effect_layer("oil_slick", "fx_0".into(), None).unwrap()];
+    mod_cfg.timeline.modulators = vec![Modulator {
+        id: "mod_oil".into(),
+        enabled: true,
+        source: ModulatorSource::Lfo {
+            waveform: LfoWaveform::Sine,
+            sync: LfoSync::LoopCycles,
+            rate: 1.0,
+            bpm: 120.0,
+            phase: 0.25,
+        },
+        target: ModulatorTarget::EffectParam {
+            layer_index: 0,
+            param: EffectModParam::Secondary,
+        },
+        depth: 0.5,
+        bias: 0.0,
+    }];
+
+    let mut modulated = mod_cfg.clone();
+    apply_modulators_to_config(&mut modulated, 0, None);
+
+    match (&mod_cfg.effect_stack[0].params, &modulated.effect_stack[0].params) {
+        (
+            EffectParams::OilSlick { swirl: s0, .. },
+            EffectParams::OilSlick { swirl: s1, .. },
+        ) => assert!((s1 - s0).abs() > 0.1, "OilSlick swirl should be modulated"),
+        other => panic!("Unexpected OilSlick variants: {other:?}"),
+    }
+
+    // 3. snap_config_to_seamless_loop snaps fractional speed 1.4 -> 1.0 on OilSlick
+    let mut snap_cfg = PipelineConfig::default();
+    snap_cfg.timeline.total_frames = 24;
+    snap_cfg.effect_stack = vec![
+        build_effect_layer("oil_slick", "s_0".into(), Some(&json!({ "speed": 1.4 }))).unwrap(),
+    ];
+    let changes = snap_config_to_seamless_loop(&mut snap_cfg);
+    assert!(changes >= 1, "Expected at least 1 snapped speed, got {changes}");
+    match snap_cfg.effect_stack[0].params {
+        EffectParams::OilSlick { speed, .. } => {
+            assert!(
+                (speed - 1.0).abs() < 1e-5,
+                "Expected snapped speed 1.0, got {speed}"
+            );
+        }
+        ref other => panic!("Unexpected effect variant: {other:?}"),
     }
 }

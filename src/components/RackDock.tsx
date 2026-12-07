@@ -7574,6 +7574,111 @@ function FxRackModuleBody({
       );
     }
 
+    case "oil_slick": {
+      return (
+        <>
+          <div className="rk-seg-row">
+            <button
+              className="rk-seg-btn"
+              onClick={() =>
+                onChange({ ...params, seed: (Math.round(params.seed) % 999) + 1 })
+              }
+              title="Cycle procedural flow seed"
+            >
+              <Dices size={10} />
+              SEED #{Math.round(params.seed)}
+            </button>
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob
+              accent="coral"
+              label="THK"
+              value={params.thickness}
+              min={0.2}
+              max={3.0}
+              step={0.05}
+              defaultValue={1.0}
+              size={42}
+              display={`${params.thickness.toFixed(2)}`}
+              onChange={(thickness) => onChange({ ...params, thickness })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="SWIRL"
+              value={params.swirl}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.65}
+              size={42}
+              display={`${Math.round(params.swirl * 100)}%`}
+              onChange={(swirl) => onChange({ ...params, swirl })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="SCALE"
+              value={params.scale}
+              min={0.3}
+              max={3.0}
+              step={0.05}
+              defaultValue={1.0}
+              size={42}
+              display={`${params.scale.toFixed(2)}×`}
+              onChange={(scale) => onChange({ ...params, scale })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="IRID"
+              value={params.iridescence}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.85}
+              size={42}
+              display={`${Math.round(params.iridescence * 100)}%`}
+              onChange={(iridescence) => onChange({ ...params, iridescence })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="EDGE"
+              value={params.edgeFlow}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.55}
+              size={42}
+              display={`${Math.round(params.edgeFlow * 100)}%`}
+              onChange={(edgeFlow) => onChange({ ...params, edgeFlow })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="WET"
+              value={params.wetContrast}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.45}
+              size={42}
+              display={`${Math.round(params.wetContrast * 100)}%`}
+              onChange={(wetContrast) => onChange({ ...params, wetContrast })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="SPD"
+              value={params.speed}
+              min={0}
+              max={4}
+              step={0.25}
+              defaultValue={1.0}
+              size={42}
+              display={`${params.speed.toFixed(2)}×`}
+              onChange={(speed) => onChange({ ...params, speed })}
+            />
+          </div>
+        </>
+      );
+    }
+
     case "engine_layer":
       return (
         <EngineLayerCardBody

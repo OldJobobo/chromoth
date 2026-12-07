@@ -607,6 +607,18 @@ function createDefaultEffectParams(kind: EffectKind): EffectParams {
         boostTarget: 0.22,
         invert: false,
       };
+    case "oil_slick":
+      return {
+        kind: "oil_slick",
+        thickness: 1.0,
+        swirl: 0.65,
+        scale: 1.0,
+        iridescence: 0.85,
+        edgeFlow: 0.55,
+        wetContrast: 0.45,
+        speed: 1.0,
+        seed: 42,
+      };
   }
 }
 

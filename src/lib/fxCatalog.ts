@@ -278,6 +278,14 @@ const FX_CATALOG_BY_KIND: Record<EffectKind, Omit<FxCatalogItem, "kind">> = {
     groupBadge: "OPTICS",
     keywords: ["fluted", "glass", "liquid", "ripple", "kaleidoscope", "refraction", "warp"],
   },
+  oil_slick: {
+    label: "Oil Slick (Thin-Film)",
+    shortLabel: "OIL SLICK",
+    title: "FX · OIL SLICK",
+    category: "optics",
+    groupBadge: "OPTICS",
+    keywords: ["iridescent", "soap", "rainbow", "hydrocarbon", "thin-film", "interference", "slick", "oil"],
+  },
   thermal: {
     label: "Thermal / FLIR",
     shortLabel: "THERMAL",
@@ -594,6 +602,7 @@ const CATALOG_ORDER: EffectKind[] = [
   "feedback_loop",
   "blob_track",
   "displacement",
+  "oil_slick",
   "thermal",
   "low_poly",
   "ntsc_vhs",

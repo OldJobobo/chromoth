@@ -1363,6 +1363,26 @@ pub enum EffectParams {
         #[serde(default)]
         invert: bool,
     },
+    /// Swirling thin-film hydrocarbon / soap-bubble Newton optical interference coating.
+    #[serde(rename_all = "camelCase")]
+    OilSlick {
+        /// Optical film thickness multiplier in nanometers (0.2..=3.0).
+        thickness: f32,
+        /// Curl/fBm fluid swirl advection intensity (0.0..=1.0).
+        swirl: f32,
+        /// Spatial vortex scale (0.3..=3.0).
+        scale: f32,
+        /// Iridescent multi-order spectral blend strength (0.0..=1.0).
+        iridescence: f32,
+        /// Coupling from image contours & luminance into film thickness variation (0.0..=1.0).
+        edge_flow: f32,
+        /// Wet asphalt dark-substrate gloss contrast (0.0..=1.0).
+        wet_contrast: f32,
+        /// Seamless loop advection speed (0.0..=4.0).
+        speed: f32,
+        /// Deterministic fluid swirl seed.
+        seed: u32,
+    },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

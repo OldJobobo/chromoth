@@ -892,5 +892,19 @@ fn modulate_effect_params(params: &mut EffectParams, slot: EffectModParam, delta
             EffectModParam::Speed => *boost_target = (*boost_target + delta * 0.7).clamp(-0.5, 1.0),
             _ => *tolerance = (*tolerance + delta * 0.4).clamp(0.03, 0.8),
         },
+        EffectParams::OilSlick {
+            thickness,
+            swirl,
+            scale,
+            iridescence,
+            speed,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *swirl = (*swirl + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Scale => *scale = (*scale + delta * 1.2).clamp(0.3, 3.0),
+            EffectModParam::Angle => *thickness = (*thickness + delta * 1.2).clamp(0.2, 3.0),
+            EffectModParam::Speed => *speed = (*speed + delta * 1.5).clamp(0.0, 4.0),
+            _ => *iridescence = (*iridescence + delta * 0.6).clamp(0.0, 1.0),
+        },
     }
 }

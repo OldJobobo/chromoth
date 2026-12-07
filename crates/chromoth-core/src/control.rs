@@ -774,9 +774,19 @@ pub fn build_effect_layer(
             boost_target: 0.22,
             invert: false,
         },
+        "oil_slick" | "oil" | "thin_film" => EffectParams::OilSlick {
+            thickness: 1.0,
+            swirl: 0.65,
+            scale: 1.0,
+            iridescence: 0.85,
+            edge_flow: 0.55,
+            wet_contrast: 0.45,
+            speed: 1.0,
+            seed: 42,
+        },
         other => {
             return Err(DitherError::DecodeError(format!(
-                "Unknown effect kind '{other}'. Expected one of: epsilon_glow, chromatic_aberration, jpeg_glitch, blur, sharpen, tint, lick, stress_relief, ink_bleed, copyscan, ntsc_vhs, blob_track, displacement, thermal, low_poly, pixel_sort, slit_scan, datamosh, feedback_loop, pixel_disintegrate, corona_pulse, scanline_melt, echo_trail, ascii_overlay, letterpress, pigment_pool, graphite_dry_brush, paper_fold_edge, scuff_scratches, print_wear, lenticular, diffraction, calcite_split, film_stock, anamorphic_lens, noir_atmosphere, heat_fracture, display_optics, water_caustics, liquid_chrome, topographic_isolines, domain_warped_smoke, crumpled_paper, dithered_posterize, scan_processor, crt_monitor, analog_studio_chain, signal_faults, engine_layer, darkroom_print, vignette, lens_distortion, motion_blur, selective_color"
+                "Unknown effect kind '{other}'. Expected one of: epsilon_glow, chromatic_aberration, jpeg_glitch, blur, sharpen, tint, lick, stress_relief, ink_bleed, copyscan, ntsc_vhs, blob_track, displacement, thermal, low_poly, pixel_sort, slit_scan, datamosh, feedback_loop, pixel_disintegrate, corona_pulse, scanline_melt, echo_trail, ascii_overlay, letterpress, pigment_pool, graphite_dry_brush, paper_fold_edge, scuff_scratches, print_wear, lenticular, diffraction, calcite_split, film_stock, anamorphic_lens, noir_atmosphere, heat_fracture, display_optics, oil_slick, oil_slick"
             )));
         }
     };
@@ -921,7 +931,8 @@ pub fn engine_schema_json() -> Value {
             "vignette",
             "lens_distortion",
             "motion_blur",
-            "selective_color"
+            "selective_color",
+            "oil_slick"
         ]));
         obj.insert("builtinShapes".into(), serde_json::json!([
             "dot", "ring", "square", "hollow_square", "diamond",
