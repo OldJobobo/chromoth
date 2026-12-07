@@ -775,7 +775,7 @@ pub fn engine_schema_json() -> Value {
         "compositorMasks": ["none", "highlights", "shadows", "edges"],
         "risoPaperStocks": ["warm_cream", "newsprint", "pure_white", "kraft", "obsidian", "custom"],
         "risoPaperTextures": ["classic", "cellulose"],
-        "risoScreenModes": ["stochastic_grain", "halftone_dot", "halftone_line"],
+        "risoScreenModes": ["stochastic_grain", "halftone_dot", "halftone_line", "stipple"],
         "risoSeparationModes": ["auto_spot", "luminance_bands", "channel_rgb"],
         "risoInks": riso_ink_catalog(),
     });

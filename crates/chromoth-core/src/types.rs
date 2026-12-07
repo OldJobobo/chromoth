@@ -2079,6 +2079,7 @@ pub enum RisoScreenMode {
     StochasticGrain,
     HalftoneDot,
     HalftoneLine,
+    Stipple,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -2116,6 +2117,10 @@ pub struct RisoDrum {
     pub offset_y: f32,
     #[serde(default)]
     pub screen: RisoScreenMode,
+    /// Optional per-drum screen cell size / dot frequency override in canonical pixels (2.0..=24.0).
+    /// `None` inherits the global `RisoConfig.cell_size`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_size: Option<f32>,
     /// Optional explicit index into the active palette ramp when `sync_palette` is enabled.
     /// `None` lets the engine automatically pick a distinct paper-contrasting swatch.
     #[serde(default)]
@@ -2178,6 +2183,7 @@ impl Default for RisoConfig {
                     offset_x: 1.5,
                     offset_y: -1.0,
                     screen: RisoScreenMode::StochasticGrain,
+                    cell_size: None,
                     palette_slot: None,
                 },
                 RisoDrum {
@@ -2191,6 +2197,7 @@ impl Default for RisoConfig {
                     offset_x: -1.5,
                     offset_y: 1.0,
                     screen: RisoScreenMode::StochasticGrain,
+                    cell_size: None,
                     palette_slot: None,
                 },
                 RisoDrum {
@@ -2204,6 +2211,7 @@ impl Default for RisoConfig {
                     offset_x: 0.5,
                     offset_y: 1.5,
                     screen: RisoScreenMode::StochasticGrain,
+                    cell_size: None,
                     palette_slot: None,
                 },
             ],

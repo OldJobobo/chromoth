@@ -2524,7 +2524,7 @@ function RackDockImpl({
                   label="CELL"
                   value={config.riso.cellSize}
                   min={2}
-                  max={18}
+                  max={24}
                   step={0.5}
                   defaultValue={5}
                   size={44}
@@ -2741,6 +2741,7 @@ function RackDockImpl({
                                       offsetX: 0,
                                       offsetY: 0,
                                       screen: "stochastic_grain",
+                                      cellSize: null,
                                     },
                                   ],
                                 },
@@ -2765,6 +2766,11 @@ function RackDockImpl({
                         typeof rawDrum?.paletteSlot === "number" &&
                         rawDrum.paletteSlot >= 0 &&
                         rawDrum.paletteSlot < activePaletteRamp.length;
+                      const rawCellSize =
+                        typeof rawDrum?.cellSize === "number" && Number.isFinite(rawDrum.cellSize)
+                          ? rawDrum.cellSize
+                          : null;
+                      const effectiveCellSize = rawCellSize ?? config.riso.cellSize;
                       const knownInk =
                         drum.inkId === "custom" ||
                         (drum.inkId.startsWith("palette_slot_") &&
@@ -2938,7 +2944,7 @@ function RackDockImpl({
 
                           <select
                             className="rk-mini-sel"
-                            style={{ maxWidth: 74 }}
+                            style={{ maxWidth: 80 }}
                             value={drum.screen}
                             onChange={(e) =>
                               onChangeConfig((p) => ({
@@ -2957,6 +2963,7 @@ function RackDockImpl({
                             <option value="stochastic_grain">Grain</option>
                             <option value="halftone_dot">Dots</option>
                             <option value="halftone_line">Lines</option>
+                            <option value="stipple">Stipple</option>
                           </select>
 
                           {config.riso.drums.length > 1 && (
@@ -3007,7 +3014,7 @@ function RackDockImpl({
                         )}
 
                         <div className="rk-drum-sliders">
-                          <label>
+                          <label className="rk-drum-s2">
                             <span>DEN {Math.round(drum.density * 100)}%</span>
                             <input
                               type="range"
@@ -3029,7 +3036,7 @@ function RackDockImpl({
                               }}
                             />
                           </label>
-                          <label>
+                          <label className="rk-drum-s2">
                             <span>ANG {Math.round(drum.angle)}°</span>
                             <input
                               type="range"
@@ -3051,7 +3058,57 @@ function RackDockImpl({
                               }}
                             />
                           </label>
-                          <label>
+                          <div className="rk-drum-slider-cell rk-drum-s2">
+                            <div className="rk-drum-slider-hdr">
+                              <span className={rawCellSize !== null ? "rk-drum-custom-val" : undefined}>
+                                CELL {effectiveCellSize.toFixed(1)}px
+                                {rawCellSize === null ? (
+                                  <span className="rk-drum-global-tag"> GLOBAL</span>
+                                ) : null}
+                              </span>
+                              {rawCellSize !== null && (
+                                <button
+                                  type="button"
+                                  className="rk-drum-reset-btn"
+                                  title="Reset to global Risograph CELL size"
+                                  onClick={() =>
+                                    onChangeConfig((p) => ({
+                                      ...p,
+                                      riso: {
+                                        ...p.riso,
+                                        drums: p.riso.drums.map((d) =>
+                                          d.id === drum.id ? { ...d, cellSize: null } : d
+                                        ),
+                                      },
+                                    }))
+                                  }
+                                >
+                                  SYNC
+                                </button>
+                              )}
+                            </div>
+                            <input
+                              type="range"
+                              min={2}
+                              max={24}
+                              step={0.5}
+                              value={effectiveCellSize}
+                              aria-label={`Drum ${di + 1} cell size`}
+                              onChange={(e) => {
+                                const cellSize = parseFloat(e.target.value);
+                                onChangeConfig((p) => ({
+                                  ...p,
+                                  riso: {
+                                    ...p.riso,
+                                    drums: p.riso.drums.map((d) =>
+                                      d.id === drum.id ? { ...d, cellSize } : d
+                                    ),
+                                  },
+                                }));
+                              }}
+                            />
+                          </div>
+                          <label className="rk-drum-s3">
                             <span>X {drum.offsetX >= 0 ? "+" : ""}{drum.offsetX.toFixed(1)}</span>
                             <input
                               type="range"
@@ -3073,7 +3130,7 @@ function RackDockImpl({
                               }}
                             />
                           </label>
-                          <label>
+                          <label className="rk-drum-s3">
                             <span>Y {drum.offsetY >= 0 ? "+" : ""}{drum.offsetY.toFixed(1)}</span>
                             <input
                               type="range"
