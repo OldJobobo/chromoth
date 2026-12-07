@@ -87,7 +87,9 @@ import {
   resolveRisoDrumsFromPalette,
   rgbToHex,
 } from "../lib/paletteUtils";
+import { getFxTitle } from "../lib/fxCatalog";
 import { isImeComposing, useDismissablePopover } from "../lib/useDismissableLayer";
+import { FxSearchMenu } from "./FxSearchMenu";
 import type { PaletteStudioTab } from "./PaletteStudioModal";
 import { getEffectLinerNote } from "../lib/effectNotes";
 import { RotaryKnob } from "./RotaryKnob";
@@ -149,58 +151,6 @@ const TEMPORAL_PATTERNS: { id: TemporalPattern; label: string }[] = [
   { id: "wave_interference", label: "7. Wave Interference" },
   { id: "checker_strobe", label: "8. Checker Strobe" },
   { id: "seeded_jitter", label: "9. Stepped Jitter" },
-];
-
-const FX_PICKER: { kind: EffectKind; label: string; group: string }[] = [
-  { kind: "engine_layer", label: "Engine Mix Track (Layer Any Engine)", group: "ENGINE" },
-  { kind: "scan_processor", label: "Scan Processor (Rutt-Etra 3D)", group: "SYNTH" },
-  { kind: "crt_monitor", label: "CRT Monitor (Filmed Tube)", group: "SYNTH" },
-  { kind: "analog_studio_chain", label: "Analog Studio Chain (Vidicon/VHS)", group: "SYNTH" },
-  { kind: "signal_faults", label: "Signal Faults (Degauss/Sync/Wall)", group: "SYNTH" },
-  { kind: "water_caustics", label: "Water Caustics", group: "SURFACE" },
-  { kind: "liquid_chrome", label: "Liquid Chrome", group: "SURFACE" },
-  { kind: "topographic_isolines", label: "Topographic Isolines", group: "SURFACE" },
-  { kind: "domain_warped_smoke", label: "Domain-Warped Smoke", group: "SURFACE" },
-  { kind: "crumpled_paper", label: "Crumpled Paper", group: "SURFACE" },
-  { kind: "dithered_posterize", label: "Dithered Posterize", group: "SURFACE" },
-  { kind: "pixel_sort", label: "Pixel Sort (Masked)", group: "TIME" },
-  { kind: "slit_scan", label: "Slit-Scan (Temporal)", group: "TIME" },
-  { kind: "datamosh", label: "Datamosh (Optical Flow)", group: "TIME" },
-  { kind: "feedback_loop", label: "Feedback Loop (Tunnel)", group: "TIME" },
-  { kind: "blob_track", label: "Blob Track (CV HUD)", group: "HUD" },
-  { kind: "displacement", label: "Displacement (Glass/Warp)", group: "OPTICS" },
-  { kind: "thermal", label: "Thermal / FLIR", group: "COLOR" },
-  { kind: "low_poly", label: "Low Poly (Crystal)", group: "VECTOR" },
-  { kind: "ntsc_vhs", label: "NTSC / VHS Signal", group: "ANALOG" },
-  { kind: "letterpress", label: "Letterpress (Deboss)", group: "PRINT" },
-  { kind: "pigment_pool", label: "Pigment Pool (Watercolor)", group: "PRINT" },
-  { kind: "graphite_dry_brush", label: "Graphite / Dry Brush", group: "PRINT" },
-  { kind: "paper_fold_edge", label: "Paper Fold & Deckle", group: "PRINT" },
-  { kind: "ink_bleed", label: "Ink Bleed (Trash Press)", group: "PRINT" },
-  { kind: "copyscan", label: "Copyscan (Photocopy)", group: "PRINT" },
-  { kind: "scuff_scratches", label: "Scuff Scratches", group: "WEAR" },
-  { kind: "print_wear", label: "Print Wear (Stain/Char/FP)", group: "WEAR" },
-  { kind: "lenticular", label: "Lenticular / Fresnel", group: "OPTICS" },
-  { kind: "diffraction", label: "Diffraction / Polarizer", group: "OPTICS" },
-  { kind: "calcite_split", label: "Calcite Double-Image", group: "OPTICS" },
-  { kind: "film_stock", label: "Film Stock & 3D LUT", group: "CINEMA" },
-  { kind: "anamorphic_lens", label: "Anamorphic & Iris", group: "CINEMA" },
-  { kind: "noir_atmosphere", label: "Noir & Rain Atmosphere", group: "CINEMA" },
-  { kind: "heat_fracture", label: "Heat Mirage / Fracture", group: "CINEMA" },
-  { kind: "display_optics", label: "Display & Dichroic Optics", group: "OPTICS" },
-  { kind: "pixel_disintegrate", label: "Pixel Disintegrate", group: "ANIM" },
-  { kind: "corona_pulse", label: "Corona Pulse", group: "ANIM" },
-  { kind: "scanline_melt", label: "Scanline Melt", group: "ANIM" },
-  { kind: "echo_trail", label: "Echo Trail", group: "ANIM" },
-  { kind: "ascii_overlay", label: "ASCII Overlay", group: "ANIM" },
-  { kind: "epsilon_glow", label: "Epsilon Glow", group: "OPTICS" },
-  { kind: "chromatic_aberration", label: "Chromatic Aberration", group: "OPTICS" },
-  { kind: "jpeg_glitch", label: "JPEG Glitch", group: "GLITCH" },
-  { kind: "lick", label: "Lick (Wet Smear)", group: "MEDIA" },
-  { kind: "stress_relief", label: "Stress Relief", group: "MEDIA" },
-  { kind: "tint", label: "Tint / Wash", group: "COLOR" },
-  { kind: "blur", label: "Blur", group: "FILTER" },
-  { kind: "sharpen", label: "Sharpen", group: "FILTER" },
 ];
 
 const RISO_STOCKS: { id: RisoPaperStock; label: string }[] = [
@@ -277,108 +227,6 @@ function engineLayerTitle(engine: RenderMode): string {
   }
 }
 
-function fxTitle(kind: EffectKind): string {
-  switch (kind) {
-    case "ink_bleed":
-      return "FX · INK BLEED";
-    case "copyscan":
-      return "FX · COPYSCAN";
-    case "ntsc_vhs":
-      return "FX · NTSC / VHS";
-    case "blob_track":
-      return "FX · BLOB TRACK HUD";
-    case "displacement":
-      return "FX · DISPLACEMENT";
-    case "thermal":
-      return "FX · THERMAL / FLIR";
-    case "low_poly":
-      return "FX · LOW POLY";
-    case "pixel_sort":
-      return "FX · PIXEL SORT";
-    case "slit_scan":
-      return "FX · SLIT-SCAN";
-    case "datamosh":
-      return "FX · DATAMOSH";
-    case "feedback_loop":
-      return "FX · FEEDBACK LOOP";
-    case "pixel_disintegrate":
-      return "FX · PIXEL DISINTEGRATE";
-    case "corona_pulse":
-      return "FX · CORONA PULSE";
-    case "scanline_melt":
-      return "FX · SCANLINE MELT";
-    case "echo_trail":
-      return "FX · ECHO TRAIL";
-    case "ascii_overlay":
-      return "FX · ASCII OVERLAY";
-    case "epsilon_glow":
-      return "FX · EPSILON GLOW";
-    case "chromatic_aberration":
-      return "FX · CHROMATIC ABERR.";
-    case "jpeg_glitch":
-      return "FX · JPEG GLITCH";
-    case "blur":
-      return "FX · BLUR";
-    case "sharpen":
-      return "FX · SHARPEN";
-    case "tint":
-      return "FX · TINT WASH";
-    case "lick":
-      return "FX · LICK SMEAR";
-    case "stress_relief":
-      return "FX · STRESS RELIEF";
-    case "letterpress":
-      return "FX · LETTERPRESS";
-    case "pigment_pool":
-      return "FX · PIGMENT POOL";
-    case "graphite_dry_brush":
-      return "FX · GRAPHITE / BRUSH";
-    case "paper_fold_edge":
-      return "FX · FOLD & DECKLE";
-    case "scuff_scratches":
-      return "FX · SCUFF SCRATCHES";
-    case "print_wear":
-      return "FX · PRINT WEAR";
-    case "lenticular":
-      return "FX · LENTICULAR / FRESNEL";
-    case "diffraction":
-      return "FX · DIFFRACTION";
-    case "calcite_split":
-      return "FX · CALCITE PRISM";
-    case "film_stock":
-      return "FX · FILM STOCK & LUT";
-    case "anamorphic_lens":
-      return "FX · ANAMORPHIC LENS";
-    case "noir_atmosphere":
-      return "FX · NOIR ATMOSPHERE";
-    case "heat_fracture":
-      return "FX · HEAT / FRACTURE";
-    case "display_optics":
-      return "FX · DISPLAY OPTICS";
-    case "water_caustics":
-      return "FX · WATER CAUSTICS";
-    case "liquid_chrome":
-      return "FX · LIQUID CHROME";
-    case "topographic_isolines":
-      return "FX · TOPO ISOLINES";
-    case "domain_warped_smoke":
-      return "FX · WARPED SMOKE";
-    case "crumpled_paper":
-      return "FX · CRUMPLED PAPER";
-    case "dithered_posterize":
-      return "FX · POSTERIZE";
-    case "scan_processor":
-      return "FX · SCAN PROCESSOR";
-    case "crt_monitor":
-      return "FX · CRT MONITOR";
-    case "analog_studio_chain":
-      return "FX · ANALOG CHAIN";
-    case "signal_faults":
-      return "FX · SIGNAL FAULTS";
-    case "engine_layer":
-      return "MIX · ENGINE TRACK";
-  }
-}
 
 const DEFAULT_DIRECT_CFG: DirectConfig = {
   exposure: 0,
@@ -3822,7 +3670,7 @@ function RackDockImpl({
                 <span className="rk-num">{String(idx + 4).padStart(2, "0")}</span>
                 {layer.params.kind === "engine_layer"
                   ? engineLayerTitle(layer.params.engine)
-                  : fxTitle(layer.params.kind)}
+                  : getFxTitle(layer.params.kind)}
               </span>
 
               <div className="rk-mod-tools">
@@ -4291,21 +4139,14 @@ function RackDockImpl({
           </button>
 
           {openPopover === "add_fx" && (
-            <div className="rk-up-popover rk-addfx-popover">
-              <div className="pb-pop-title">INSERT FX MODULE</div>
-              {FX_PICKER.map((item) => (
-                <button
-                  key={item.kind}
-                  className="pb-pop-item"
-                  onClick={() => {
-                    onAddEffect(item.kind);
-                    setOpenPopover(null);
-                  }}
-                >
-                  <span>{item.label}</span>
-                  <kbd>{item.group}</kbd>
-                </button>
-              ))}
+            <div className="rk-up-popover rk-addfx-popover" role="menu">
+              <FxSearchMenu
+                title="ADD POST-FX MODULE"
+                onSelect={(kind, keepOpen) => {
+                  onAddEffect(kind);
+                  if (!keepOpen) setOpenPopover(null);
+                }}
+              />
             </div>
           )}
         </div>
