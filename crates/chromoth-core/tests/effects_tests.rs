@@ -1,8 +1,9 @@
 use chromoth_core::{
-    adjust::resize_frame_if_needed, build_effect_layer, compute_spatial_scale,
-    generate_sample_image, render_frame, render_frame_at_time, AlgorithmId, EffectLayer,
-    EffectParams, ImageFrame, PipelineConfig, PixelSortAxis, PixelSortKey, RenderMode,
-    TintBlendMode, CANONICAL_REF_DIM,
+    adjust::resize_frame_if_needed, apply_modulators_to_config, build_effect_layer,
+    compute_spatial_scale, effects::apply_effect_stack, generate_sample_image, render_frame,
+    render_frame_at_time, AlgorithmId, DarkroomProcess, EffectLayer, EffectModParam, EffectParams,
+    ImageFrame, LfoSync, LfoWaveform, Modulator, ModulatorSource, ModulatorTarget, MotionBlurMode,
+    PipelineConfig, PixelSortAxis, PixelSortKey, RenderMode, TintBlendMode, CANONICAL_REF_DIM,
 };
 
 #[test]
@@ -384,6 +385,600 @@ fn wysiwyg_grid_parity_for_ascii_shape_shifter_riso_and_plotter() {
         assert!(
             mad < 10.0,
             "Mode {mode:?} paused (1600px) vs full (2400px) perceptual drift too high: MAD={mad:.2}"
+        );
+    }
+}
+
+fn make_rich_test_source(w: u32, h: u32) -> ImageFrame {
+    let mut data = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let u = x as f32 / w.max(1) as f32;
+            let v = y as f32 / h.max(1) as f32;
+            let dx = u - 0.5;
+            let dy = v - 0.45;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let hotspot = (1.0 - (dist / 0.18).min(1.0)).powf(2.0);
+            let stripe =
+                (((u * 10.0).sin() * 0.5 + 0.5) * 0.35) + (((v * 7.0).cos() * 0.5 + 0.5) * 0.25);
+            let r = ((0.12 + u * 0.55 + hotspot * 0.90).clamp(0.0, 1.0) * 255.0) as u8;
+            let g = ((0.10 + stripe * 0.65 + hotspot * 0.85).clamp(0.0, 1.0) * 255.0) as u8;
+            let b = ((0.18 + (1.0 - v) * 0.55 + hotspot * 0.78).clamp(0.0, 1.0) * 255.0) as u8;
+            let i = ((y * w + x) * 4) as usize;
+            data[i] = r;
+            data[i + 1] = g;
+            data[i + 2] = b;
+            data[i + 3] = 255;
+        }
+    }
+    ImageFrame::new(w, h, data).unwrap()
+}
+
+fn base_fx_config() -> PipelineConfig {
+    let mut cfg = PipelineConfig::default();
+    cfg.algorithm.scale = 1;
+    cfg.color.palette_id = "cmyk_print".into();
+    cfg.color.depth = 16;
+    cfg.compositor.opacity = 1.0;
+    cfg.timeline.total_frames = 24;
+    cfg
+}
+
+fn with_effect_config(effect: EffectParams) -> PipelineConfig {
+    let mut cfg = base_fx_config();
+    cfg.effect_stack = vec![EffectLayer {
+        id: "fx_layer".into(),
+        enabled: true,
+        mix: 1.0,
+        params: effect,
+    }];
+    cfg
+}
+
+fn make_layer(id: &str, params: EffectParams) -> EffectLayer {
+    EffectLayer {
+        id: id.into(),
+        enabled: true,
+        mix: 1.0,
+        params,
+    }
+}
+
+#[test]
+fn darkroom_print_all_processes_and_alpha_preservation() {
+    let src = make_rich_test_source(96, 72);
+
+    // Build an image with a transparent outer ring (alpha == 0) and opaque inner region (alpha == 255)
+    let mut alpha_src = src.clone();
+    for y in 0..alpha_src.height {
+        for x in 0..alpha_src.width {
+            if x < 12 || x >= 84 || y < 10 || y >= 62 {
+                let i = ((y * alpha_src.width + x) * 4) as usize;
+                alpha_src.rgba[i + 3] = 0;
+            }
+        }
+    }
+
+    let processes = [
+        DarkroomProcess::Cyanotype,
+        DarkroomProcess::LithPrint,
+        DarkroomProcess::GumBichromate,
+        DarkroomProcess::SepiaTone,
+        DarkroomProcess::SeleniumTone,
+    ];
+
+    let mut outputs: Vec<ImageFrame> = Vec::with_capacity(processes.len());
+    for process in processes {
+        let cfg = with_effect_config(EffectParams::DarkroomPrint {
+            process,
+            exposure: 0.05,
+            contrast: 0.35,
+            chemistry: 0.65,
+            paper_tooth: 0.5,
+            warmth: 0.15,
+            seed: 77,
+        });
+
+        let out = render_frame(&src, &cfg, None)
+            .unwrap_or_else(|e| panic!("DarkroomPrint {process:?} failed: {e}"));
+        assert_eq!(out.frame.width, src.width);
+        assert_eq!(out.frame.height, src.height);
+        let diff = mean_abs_rgb_diff(&src, &out.frame);
+        assert!(
+            diff > 5.0,
+            "DarkroomPrint {process:?} did not visibly transform the image (MAD={diff:.2})"
+        );
+        outputs.push(out.frame);
+
+        // Verify alpha == 0 preservation through full render pipeline and direct effect stack
+        let out_alpha = render_frame(&alpha_src, &cfg, None).unwrap();
+        let mut direct_alpha = alpha_src.clone();
+        apply_effect_stack(&mut direct_alpha, &cfg.effect_stack);
+
+        for (idx, ((s_px, r_px), d_px)) in alpha_src
+            .rgba
+            .chunks_exact(4)
+            .zip(out_alpha.frame.rgba.chunks_exact(4))
+            .zip(direct_alpha.rgba.chunks_exact(4))
+            .enumerate()
+        {
+            if s_px[3] == 0 {
+                assert_eq!(
+                    r_px[3], 0,
+                    "render_frame leaked alpha on transparent pixel {idx} for {process:?}"
+                );
+                assert_eq!(
+                    d_px[3], 0,
+                    "apply_effect_stack leaked alpha on transparent pixel {idx} for {process:?}"
+                );
+            }
+        }
+    }
+
+    // All 5 DarkroomPrint processes must produce mutually distinct outputs
+    for i in 0..outputs.len() {
+        for j in (i + 1)..outputs.len() {
+            let pair_diff = mean_abs_rgb_diff(&outputs[i], &outputs[j]);
+            assert!(
+                pair_diff > 2.0,
+                "Processes {:?} and {:?} produced insufficiently distinct outputs (MAD={pair_diff:.2})",
+                processes[i],
+                processes[j]
+            );
+        }
+    }
+
+    // Verify build_effect_layer works for "darkroom_print" and all aliases
+    let expected_aliases = [
+        ("darkroom_print", DarkroomProcess::Cyanotype),
+        ("darkroom", DarkroomProcess::Cyanotype),
+        ("cyanotype", DarkroomProcess::Cyanotype),
+        ("lith", DarkroomProcess::LithPrint),
+        ("lith_print", DarkroomProcess::LithPrint),
+        ("gum_bichromate", DarkroomProcess::GumBichromate),
+        ("gum", DarkroomProcess::GumBichromate),
+        ("sepia", DarkroomProcess::SepiaTone),
+        ("selenium", DarkroomProcess::SeleniumTone),
+    ];
+    for (alias, expected_proc) in expected_aliases {
+        let layer = build_effect_layer(alias, format!("id_{alias}"), None)
+            .unwrap_or_else(|e| panic!("build_effect_layer failed for '{alias}': {e}"));
+        match layer.params {
+            EffectParams::DarkroomPrint { process, .. } => {
+                assert_eq!(
+                    process, expected_proc,
+                    "Alias '{alias}' mapped to {process:?}, expected {expected_proc:?}"
+                );
+            }
+            other => panic!("Alias '{alias}' built wrong variant: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn optical_and_selective_color_fx_behavior() {
+    // 1. Vignette: darkens corners vs center, custom warm color shifts corners toward warm hue
+    let (vw, vh) = (96u32, 72u32);
+    let uniform = ImageFrame::new(
+        vw,
+        vh,
+        vec![220u8; (vw * vh * 4) as usize]
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| if i % 4 == 3 { 255 } else { v })
+            .collect(),
+    )
+    .unwrap();
+
+    let mut vig_dark = uniform.clone();
+    apply_effect_stack(
+        &mut vig_dark,
+        &[make_layer(
+            "vig_dark",
+            EffectParams::Vignette {
+                amount: 0.9,
+                midpoint: 0.45,
+                roundness: 0.3,
+                feather: 0.35,
+                color: None,
+            },
+        )],
+    );
+    let center_idx = (((vh / 2) * vw + (vw / 2)) * 4) as usize;
+    let corner_idx = 0usize;
+    let center_luma = vig_dark.rgba[center_idx] as i32
+        + vig_dark.rgba[center_idx + 1] as i32
+        + vig_dark.rgba[center_idx + 2] as i32;
+    let corner_luma = vig_dark.rgba[corner_idx] as i32
+        + vig_dark.rgba[corner_idx + 1] as i32
+        + vig_dark.rgba[corner_idx + 2] as i32;
+    assert!(
+        center_luma > corner_luma + 150,
+        "Vignette should darken corners significantly relative to center: center={center_luma}, corner={corner_luma}"
+    );
+
+    let mut vig_warm = uniform.clone();
+    apply_effect_stack(
+        &mut vig_warm,
+        &[make_layer(
+            "vig_warm",
+            EffectParams::Vignette {
+                amount: 0.95,
+                midpoint: 0.45,
+                roundness: 0.3,
+                feather: 0.35,
+                color: Some([180, 40, 20]),
+            },
+        )],
+    );
+    let cr = vig_warm.rgba[corner_idx];
+    let cg = vig_warm.rgba[corner_idx + 1];
+    let cb = vig_warm.rgba[corner_idx + 2];
+    assert!(
+        cr > cg + 60 && cr > cb + 70,
+        "Warm custom vignette color should shift corners toward warm red/orange: got [{cr}, {cg}, {cb}]"
+    );
+
+    // 2. LensDistortion: barrel, pincushion, fisheye, and lateral chromatic dispersion
+    let mut checker = ImageFrame::new(96, 72, vec![0u8; 96 * 72 * 4]).unwrap();
+    for y in 0..72u32 {
+        for x in 0..96u32 {
+            let i = ((y * 96 + x) * 4) as usize;
+            let on = ((x / 8) + (y / 8)) % 2 == 0;
+            let val = if on { 235 } else { 25 };
+            checker.rgba[i] = val;
+            checker.rgba[i + 1] = val;
+            checker.rgba[i + 2] = val;
+            checker.rgba[i + 3] = 255;
+        }
+    }
+    let lens_cases = [
+        EffectParams::LensDistortion {
+            strength: -0.45,
+            fisheye: 0.0,
+            zoom: 1.0,
+            chromatic: 0.0,
+        },
+        EffectParams::LensDistortion {
+            strength: 0.45,
+            fisheye: 0.0,
+            zoom: 1.0,
+            chromatic: 0.0,
+        },
+        EffectParams::LensDistortion {
+            strength: 0.0,
+            fisheye: 0.7,
+            zoom: 1.0,
+            chromatic: 0.0,
+        },
+        EffectParams::LensDistortion {
+            strength: -0.25,
+            fisheye: 0.0,
+            zoom: 1.0,
+            chromatic: 0.5,
+        },
+    ];
+    let mut lens_outs = Vec::new();
+    for (idx, params) in lens_cases.iter().enumerate() {
+        let mut out_a = checker.clone();
+        let mut out_b = checker.clone();
+        apply_effect_stack(&mut out_a, &[make_layer(&format!("lens_{idx}"), params.clone())]);
+        apply_effect_stack(&mut out_b, &[make_layer(&format!("lens_{idx}"), params.clone())]);
+        assert_eq!(out_a.rgba, out_b.rgba, "LensDistortion case {idx} must be deterministic");
+        assert!(
+            mean_abs_rgb_diff(&checker, &out_a) > 3.0,
+            "LensDistortion case {idx} did not transform pixels"
+        );
+        lens_outs.push(out_a);
+    }
+    for i in 0..lens_outs.len() {
+        for j in (i + 1)..lens_outs.len() {
+            assert!(
+                mean_abs_rgb_diff(&lens_outs[i], &lens_outs[j]) > 2.0,
+                "LensDistortion cases {i} and {j} were not distinct"
+            );
+        }
+    }
+    // Verify lateral chromatic dispersion actually separates R and B on neutral grayscale input
+    let chromatic_out = &lens_outs[3];
+    let has_chroma_fringe = chromatic_out
+        .rgba
+        .chunks_exact(4)
+        .any(|px| (px[0] as i32 - px[2] as i32).abs() > 25);
+    assert!(
+        has_chroma_fringe,
+        "Lateral chromatic=0.5 should induce R/B color fringing along high-contrast edges"
+    );
+
+    // 3. MotionBlur: Linear, RadialZoom, and RadialSpin blur sharp edges and differ from each other
+    let mut sharp = ImageFrame::new(96, 72, vec![0u8; 96 * 72 * 4]).unwrap();
+    for y in 0..72u32 {
+        for x in 0..96u32 {
+            let i = ((y * 96 + x) * 4) as usize;
+            let lit = ((x as i32 - 48).abs() <= 4) || ((y as i32 - 36).abs() <= 4);
+            let v = if lit { 250 } else { 10 };
+            sharp.rgba[i] = v;
+            sharp.rgba[i + 1] = v;
+            sharp.rgba[i + 2] = v;
+            sharp.rgba[i + 3] = 255;
+        }
+    }
+    let mut blur_outs = Vec::new();
+    for mode in [
+        MotionBlurMode::Linear,
+        MotionBlurMode::RadialZoom,
+        MotionBlurMode::RadialSpin,
+    ] {
+        let mut frame = sharp.clone();
+        apply_effect_stack(
+            &mut frame,
+            &[make_layer(
+                "mblur",
+                EffectParams::MotionBlur {
+                    mode,
+                    amount: 0.7,
+                    angle: 25.0,
+                    center_x: 0.5,
+                    center_y: 0.5,
+                    samples: 16,
+                },
+            )],
+        );
+        let diff = mean_abs_rgb_diff(&sharp, &frame);
+        assert!(
+            diff > 3.0,
+            "MotionBlur {mode:?} failed to blur sharp edges (MAD={diff:.2})"
+        );
+        blur_outs.push(frame);
+    }
+    for i in 0..blur_outs.len() {
+        for j in (i + 1)..blur_outs.len() {
+            assert!(
+                mean_abs_rgb_diff(&blur_outs[i], &blur_outs[j]) > 2.0,
+                "MotionBlur modes {i} and {j} did not produce distinct blur signatures"
+            );
+        }
+    }
+
+    // 4. SelectiveColor: red [230, 35, 40], blue [30, 70, 225], neutral gray [140, 140, 140]
+    let (sw, sh) = (90u32, 30u32);
+    let mut tri = ImageFrame::new(sw, sh, vec![0u8; (sw * sh * 4) as usize]).unwrap();
+    for y in 0..sh {
+        for x in 0..sw {
+            let i = ((y * sw + x) * 4) as usize;
+            let rgb = if x < 30 {
+                [230, 35, 40]
+            } else if x < 60 {
+                [30, 70, 225]
+            } else {
+                [140, 140, 140]
+            };
+            tri.rgba[i] = rgb[0];
+            tri.rgba[i + 1] = rgb[1];
+            tri.rgba[i + 2] = rgb[2];
+            tri.rgba[i + 3] = 255;
+        }
+    }
+    let red_sample = ((15 * sw + 15) * 4) as usize;
+    let blue_sample = ((15 * sw + 45) * 4) as usize;
+    let gray_sample = ((15 * sw + 75) * 4) as usize;
+
+    let mut sel_keep_red = tri.clone();
+    apply_effect_stack(
+        &mut sel_keep_red,
+        &[make_layer(
+            "sel_red",
+            EffectParams::SelectiveColor {
+                target_color: [230, 35, 40],
+                tolerance: 0.25,
+                softness: 0.12,
+                desaturate_bg: 1.0,
+                boost_target: 0.0,
+                invert: false,
+            },
+        )],
+    );
+    let r_minus_b_red =
+        sel_keep_red.rgba[red_sample] as i32 - sel_keep_red.rgba[red_sample + 2] as i32;
+    let r_minus_b_blue_abs =
+        (sel_keep_red.rgba[blue_sample] as i32 - sel_keep_red.rgba[blue_sample + 2] as i32).abs();
+    let gray_spread = (sel_keep_red.rgba[gray_sample] as i32
+        - sel_keep_red.rgba[gray_sample + 2] as i32)
+    .abs();
+    assert!(
+        r_minus_b_red > 120,
+        "Selected red region should stay saturated (R - B = {r_minus_b_red})"
+    );
+    assert!(
+        r_minus_b_blue_abs < 15,
+        "Non-selected blue region should be desaturated (|R - B| = {r_minus_b_blue_abs})"
+    );
+    assert!(
+        gray_spread < 5,
+        "Neutral gray region should stay neutral (|R - B| = {gray_spread})"
+    );
+
+    let mut sel_inverted = tri.clone();
+    apply_effect_stack(
+        &mut sel_inverted,
+        &[make_layer(
+            "sel_inv",
+            EffectParams::SelectiveColor {
+                target_color: [230, 35, 40],
+                tolerance: 0.25,
+                softness: 0.12,
+                desaturate_bg: 1.0,
+                boost_target: 0.0,
+                invert: true,
+            },
+        )],
+    );
+    let inv_red_diff =
+        (sel_inverted.rgba[red_sample] as i32 - sel_inverted.rgba[red_sample + 2] as i32).abs();
+    let inv_blue_diff =
+        sel_inverted.rgba[blue_sample + 2] as i32 - sel_inverted.rgba[blue_sample] as i32;
+    assert!(
+        inv_red_diff < 15,
+        "Inverted SelectiveColor should desaturate target red region (|R - B| = {inv_red_diff})"
+    );
+    assert!(
+        inv_blue_diff > 120,
+        "Inverted SelectiveColor should retain blue region saturation (B - R = {inv_blue_diff})"
+    );
+
+    // 5. build_effect_layer works for all new optical FX kinds and aliases
+    for (kind, check) in [
+        ("vignette", "Vignette"),
+        ("lens_distortion", "LensDistortion"),
+        ("fisheye", "LensDistortion"),
+        ("motion_blur", "MotionBlur"),
+        ("radial_blur", "MotionBlur"),
+        ("spin_blur", "MotionBlur"),
+        ("selective_color", "SelectiveColor"),
+        ("color_splash", "SelectiveColor"),
+    ] {
+        let layer = build_effect_layer(kind, format!("build_{kind}"), None)
+            .unwrap_or_else(|e| panic!("build_effect_layer failed for '{kind}': {e}"));
+        let matches_variant = matches!(
+            (&layer.params, check),
+            (EffectParams::Vignette { .. }, "Vignette")
+                | (EffectParams::LensDistortion { .. }, "LensDistortion")
+                | (EffectParams::MotionBlur { .. }, "MotionBlur")
+                | (EffectParams::SelectiveColor { .. }, "SelectiveColor")
+        );
+        assert!(matches_variant, "'{kind}' produced unexpected variant: {:?}", layer.params);
+        if kind == "radial_blur" {
+            assert!(matches!(
+                layer.params,
+                EffectParams::MotionBlur {
+                    mode: MotionBlurMode::RadialZoom,
+                    ..
+                }
+            ));
+        } else if kind == "spin_blur" {
+            assert!(matches!(
+                layer.params,
+                EffectParams::MotionBlur {
+                    mode: MotionBlurMode::RadialSpin,
+                    ..
+                }
+            ));
+        }
+    }
+}
+
+#[test]
+fn darkroom_and_optical_fx_wysiwyg_and_modulators() {
+    let full_src = make_rich_test_source(2400, 1350);
+
+    let fx_cases = [
+        (
+            "DarkroomPrint",
+            EffectParams::DarkroomPrint {
+                process: DarkroomProcess::LithPrint,
+                exposure: 0.0,
+                contrast: 0.35,
+                chemistry: 0.65,
+                paper_tooth: 0.45,
+                warmth: 0.1,
+                seed: 42,
+            },
+        ),
+        (
+            "Vignette",
+            EffectParams::Vignette {
+                amount: 0.75,
+                midpoint: 0.5,
+                roundness: 0.35,
+                feather: 0.45,
+                color: None,
+            },
+        ),
+        (
+            "LensDistortion",
+            EffectParams::LensDistortion {
+                strength: -0.35,
+                fisheye: 0.25,
+                zoom: 1.05,
+                chromatic: 0.35,
+            },
+        ),
+        (
+            "MotionBlur",
+            EffectParams::MotionBlur {
+                mode: MotionBlurMode::RadialZoom,
+                amount: 0.55,
+                angle: 0.0,
+                center_x: 0.5,
+                center_y: 0.5,
+                samples: 14,
+            },
+        ),
+        (
+            "SelectiveColor",
+            EffectParams::SelectiveColor {
+                target_color: [230, 50, 60],
+                tolerance: 0.35,
+                softness: 0.2,
+                desaturate_bg: 0.9,
+                boost_target: 0.2,
+                invert: false,
+            },
+        ),
+    ];
+
+    for (name, params) in &fx_cases {
+        let cfg = with_effect_config(params.clone());
+        let pause = render_frame(&full_src, &cfg, Some(1600)).unwrap();
+        let full = render_frame(&full_src, &cfg, None).unwrap();
+        let p_thumb = resize_frame_if_needed(&pause.frame, 160);
+        let f_thumb = resize_frame_if_needed(&full.frame, 160);
+        let mad = mean_abs_rgb_diff(&p_thumb, &f_thumb);
+        assert!(
+            mad < 10.0,
+            "WYSIWYG parity drift too high for {name} (1600px vs 2400px): MAD={mad:.2}"
+        );
+    }
+
+    // LFO modulation across timeline frames for all 5 new FX
+    let mut mod_cfg = base_fx_config();
+    mod_cfg.effect_stack = fx_cases
+        .iter()
+        .enumerate()
+        .map(|(idx, (_, params))| make_layer(&format!("mod_fx_{idx}"), params.clone()))
+        .collect();
+    mod_cfg.timeline.modulators = (0..fx_cases.len())
+        .map(|layer_index| Modulator {
+            id: format!("lfo_{layer_index}"),
+            enabled: true,
+            source: ModulatorSource::Lfo {
+                waveform: LfoWaveform::Sine,
+                sync: LfoSync::LoopCycles,
+                rate: 1.0,
+                bpm: 120.0,
+                phase: 0.0,
+            },
+            target: ModulatorTarget::EffectParam {
+                layer_index,
+                param: EffectModParam::Primary,
+            },
+            depth: 0.5,
+            bias: 0.0,
+        })
+        .collect();
+
+    let mut cfg_f0 = mod_cfg.clone();
+    let mut cfg_f6 = mod_cfg.clone();
+    apply_modulators_to_config(&mut cfg_f0, 0, None);
+    apply_modulators_to_config(&mut cfg_f6, 6, None);
+
+    for idx in 0..fx_cases.len() {
+        let v0 = serde_json::to_value(&cfg_f0.effect_stack[idx].params).unwrap();
+        let v6 = serde_json::to_value(&cfg_f6.effect_stack[idx].params).unwrap();
+        assert_ne!(
+            v0, v6,
+            "LFO modulator should mutate {} between frame 0 and frame 6",
+            fx_cases[idx].0
         );
     }
 }

@@ -1,6 +1,7 @@
 use chromoth_core::{
-    apply_config_patch, build_effect_layer, engine_schema_json, AlgorithmId, AnalogSynthMode,
-    CmykScreenMode, EffectParams, EngineTrackSource, LenticularMode, MosaicStyle, PipelineConfig,
+    apply_config_patch, build_effect_layer, engine_schema_json, validate_pipeline_config,
+    AlgorithmId, AnalogSynthMode, CmykScreenMode, DarkroomProcess, EffectLayer, EffectParams,
+    EngineTrackSource, LenticularMode, MotionBlurMode, MosaicStyle, PipelineConfig,
     PlotterAlgorithm, RenderMode, ScanAxis, ScanColorMode, SignalFaultMode,
 };
 use serde_json::json;
@@ -56,7 +57,7 @@ fn schema_exposes_full_agent_capabilities() {
     assert_eq!(schema["algorithms"].as_array().unwrap().len(), 67);
     assert_eq!(schema["asciiCharsets"].as_array().unwrap().len(), 48);
     assert_eq!(schema["temporalPatterns"].as_array().unwrap().len(), 9);
-    assert_eq!(schema["effectKinds"].as_array().unwrap().len(), 49);
+    assert_eq!(schema["effectKinds"].as_array().unwrap().len(), 54);
     assert_eq!(schema["generatorKinds"].as_array().unwrap().len(), 6);
     assert_eq!(schema["builtinPalettes"].as_array().unwrap().len(), 24);
     assert_eq!(schema["filmStockLooks"].as_array().unwrap().len(), 7);
@@ -114,4 +115,83 @@ fn v040_schema_enums_and_effect_kinds_roundtrip_serde() {
     let batch_fmt: chromoth_core::BatchOutputFormat =
         serde_json::from_value(json!({ "format": "svg_mosaic" })).unwrap();
     assert_eq!(batch_fmt, chromoth_core::BatchOutputFormat::SvgMosaic);
+    assert_eq!(schema["darkroomProcesses"].as_array().unwrap().len(), 5);
+    assert_eq!(schema["motionBlurModes"].as_array().unwrap().len(), 3);
+
+    let effect_kinds: Vec<&str> = schema["effectKinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for expected in [
+        "darkroom_print",
+        "vignette",
+        "lens_distortion",
+        "motion_blur",
+        "selective_color",
+    ] {
+        assert!(
+            effect_kinds.contains(&expected),
+            "Missing '{expected}' in schema effectKinds"
+        );
+    }
+}
+
+#[test]
+fn darkroom_and_optical_fx_nan_validation() {
+    let nan_effects = [
+        EffectParams::DarkroomPrint {
+            process: DarkroomProcess::Cyanotype,
+            exposure: f32::NAN,
+            contrast: 0.2,
+            chemistry: 0.5,
+            paper_tooth: 0.4,
+            warmth: 0.0,
+            seed: 1,
+        },
+        EffectParams::Vignette {
+            amount: f32::NAN,
+            midpoint: 0.5,
+            roundness: 0.3,
+            feather: 0.4,
+            color: None,
+        },
+        EffectParams::LensDistortion {
+            strength: f32::NAN,
+            fisheye: 0.2,
+            zoom: 1.0,
+            chromatic: 0.2,
+        },
+        EffectParams::MotionBlur {
+            mode: MotionBlurMode::Linear,
+            amount: f32::NAN,
+            angle: 0.0,
+            center_x: 0.5,
+            center_y: 0.5,
+            samples: 8,
+        },
+        EffectParams::SelectiveColor {
+            target_color: [230, 35, 40],
+            tolerance: f32::NAN,
+            softness: 0.15,
+            desaturate_bg: 1.0,
+            boost_target: 0.0,
+            invert: false,
+        },
+    ];
+
+    for (idx, bad_fx) in nan_effects.into_iter().enumerate() {
+        let mut cfg = PipelineConfig::default();
+        cfg.effect_stack = vec![EffectLayer {
+            id: format!("nan_fx_{idx}"),
+            enabled: true,
+            mix: 1.0,
+            params: bad_fx,
+        }];
+        assert!(
+            validate_pipeline_config(&cfg).is_err(),
+            "validate_pipeline_config should reject f32::NAN in new effect case {idx}"
+        );
+    }
 }

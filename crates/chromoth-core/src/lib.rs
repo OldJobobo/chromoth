@@ -5,6 +5,7 @@ pub mod ascii;
 pub mod batch;
 pub mod cinema_fx;
 pub mod control;
+pub mod darkroom_photo_fx;
 pub mod effects;
 pub mod engines;
 pub mod generators;

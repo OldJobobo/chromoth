@@ -522,6 +522,17 @@ pub enum ScanAxis {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum DarkroomProcess {
+    #[default]
+    Cyanotype,
+    LithPrint,
+    GumBichromate,
+    SepiaTone,
+    SeleniumTone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ScanColorMode {
     #[default]
     Source,
@@ -540,6 +551,15 @@ pub enum SignalFaultMode {
     RfGhost,
     ColourLockBands,
     PictureWall,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionBlurMode {
+    #[default]
+    Linear,
+    RadialZoom,
+    RadialSpin,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1263,6 +1283,85 @@ pub enum EffectParams {
         invert_mask: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         settings: Option<Box<EngineLayerSettings>>,
+    },
+    /// Alternative darkroom & historical photographic printing processes:
+    /// Cyanotype, Lith Print, Gum Bichromate, Sepia Tone, and Selenium Tone.
+    #[serde(rename_all = "camelCase")]
+    DarkroomPrint {
+        #[serde(default)]
+        process: DarkroomProcess,
+        /// Exposure offset (-1.0..=1.0).
+        exposure: f32,
+        /// Process contrast & characteristic curve steepness (-0.5..=1.0).
+        contrast: f32,
+        /// Chemistry strength / infectious bloom / split-toning balance (0.0..=1.0).
+        chemistry: f32,
+        /// Sensitizer brush texture & cotton paper tooth breakthrough (0.0..=1.0).
+        paper_tooth: f32,
+        /// Color temperature / chemical hue shift (-1.0..=1.0).
+        warmth: f32,
+        /// Deterministic sensitizer brush layout seed.
+        seed: u32,
+    },
+    /// Standalone optical edge vignette with configurable midpoint, roundness, feather, and tint color.
+    #[serde(rename_all = "camelCase")]
+    Vignette {
+        /// Vignette falloff intensity (0.0..=1.0).
+        amount: f32,
+        /// Radial midpoint (0.1..=0.95).
+        midpoint: f32,
+        /// Frame-ellipse (0.0) to pure circle (1.0) geometry blend.
+        roundness: f32,
+        /// Falloff softness around midpoint (0.05..=1.0).
+        feather: f32,
+        /// Optional vignette RGB tint color (None = pure black optical falloff).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<[u8; 3]>,
+    },
+    /// Optical Brown-Conrady barrel/pincushion & equidistant fisheye distortion with lateral chromatic dispersion.
+    #[serde(rename_all = "camelCase")]
+    LensDistortion {
+        /// Radial distortion (-1.0 = barrel bulge, 0.0 = neutral, +1.0 = pincushion).
+        strength: f32,
+        /// Equidistant hemispherical fisheye projection blend (0.0..=1.0).
+        fisheye: f32,
+        /// Optical framing zoom factor (0.5..=2.0).
+        zoom: f32,
+        /// Lateral R/B chromatic dispersion along radial edges (0.0..=1.0).
+        chromatic: f32,
+    },
+    /// Directional linear, radial zoom, or rotational spin motion blur.
+    #[serde(rename_all = "camelCase")]
+    MotionBlur {
+        #[serde(default)]
+        mode: MotionBlurMode,
+        /// Blur travel intensity (0.0..=1.0).
+        amount: f32,
+        /// Linear motion angle in degrees (0.0..=360.0).
+        angle: f32,
+        /// Normalized radial focal center X (0.0..=1.0).
+        center_x: f32,
+        /// Normalized radial focal center Y (0.0..=1.0).
+        center_y: f32,
+        /// Number of centered integration taps (4..=32).
+        samples: u32,
+    },
+    /// HSV hue-targeted color splash / selective color isolation or inversion.
+    #[serde(rename_all = "camelCase")]
+    SelectiveColor {
+        /// Target RGB hue/color to isolate.
+        target_color: [u8; 3],
+        /// Hue/chroma match radius (0.03..=0.8).
+        tolerance: f32,
+        /// Transition feather softness (0.02..=0.6).
+        softness: f32,
+        /// Background desaturation strength (0.0..=1.0).
+        desaturate_bg: f32,
+        /// Selected color saturation / vibrance boost (-0.5..=1.0).
+        boost_target: f32,
+        /// Invert selection (keep background colored and desaturate target color).
+        #[serde(default)]
+        invert: bool,
     },
 }
 

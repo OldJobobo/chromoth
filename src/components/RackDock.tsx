@@ -32,6 +32,7 @@ import type {
   CompositorMask,
   CvModelId,
   CvModelInfo,
+  DarkroomProcess,
   DiffractionMode,
   DirectConfig,
   DisplacementMode,
@@ -53,6 +54,7 @@ import type {
   LenticularMode,
   MosaicConfig,
   MosaicStyle,
+  MotionBlurMode,
   NoirAtmosphereMode,
   Palette,
   PaperFoldLayout,
@@ -7687,6 +7689,408 @@ function FxRackModuleBody({
                 }}
               />
             )}
+          </div>
+        </>
+      );
+    }
+
+    case "darkroom_print": {
+      const processes: { id: DarkroomProcess; label: string }[] = [
+        { id: "cyanotype", label: "CYANO" },
+        { id: "lith_print", label: "LITH" },
+        { id: "gum_bichromate", label: "GUM" },
+        { id: "sepia_tone", label: "SEPIA" },
+        { id: "selenium_tone", label: "SELEN" },
+      ];
+      return (
+        <>
+          <div className="rk-seg-row">
+            {processes.map((dp) => (
+              <button
+                key={dp.id}
+                className={`rk-seg-btn ${params.process === dp.id ? "is-coral" : ""}`}
+                onClick={() => onChange({ ...params, process: dp.id })}
+              >
+                {dp.label}
+              </button>
+            ))}
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob
+              accent="coral"
+              label="EXP"
+              value={params.exposure}
+              min={-1}
+              max={1}
+              step={0.02}
+              defaultValue={0}
+              size={42}
+              display={`${params.exposure >= 0 ? "+" : ""}${params.exposure.toFixed(2)}`}
+              onChange={(exposure) => onChange({ ...params, exposure })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="CONT"
+              value={params.contrast}
+              min={-0.5}
+              max={1}
+              step={0.02}
+              defaultValue={0.25}
+              size={42}
+              display={`${params.contrast >= 0 ? "+" : ""}${Math.round(params.contrast * 100)}%`}
+              onChange={(contrast) => onChange({ ...params, contrast })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="CHEM"
+              value={params.chemistry}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.55}
+              size={42}
+              display={`${Math.round(params.chemistry * 100)}%`}
+              onChange={(chemistry) => onChange({ ...params, chemistry })}
+            />
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob
+              accent="coral"
+              label="TOOTH"
+              value={params.paperTooth}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.45}
+              size={42}
+              display={`${Math.round(params.paperTooth * 100)}%`}
+              onChange={(paperTooth) => onChange({ ...params, paperTooth })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="WARM"
+              value={params.warmth}
+              min={-1}
+              max={1}
+              step={0.02}
+              defaultValue={0}
+              size={42}
+              display={`${params.warmth >= 0 ? "+" : ""}${Math.round(params.warmth * 100)}%`}
+              onChange={(warmth) => onChange({ ...params, warmth })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="SEED"
+              value={params.seed}
+              min={1}
+              max={999}
+              step={1}
+              defaultValue={42}
+              size={42}
+              display={`#${Math.round(params.seed)}`}
+              onChange={(seed) => onChange({ ...params, seed: Math.round(seed) })}
+            />
+          </div>
+        </>
+      );
+    }
+
+    case "vignette": {
+      return (
+        <>
+          <div className="rk-knob-row">
+            <RotaryKnob
+              accent="coral"
+              label="AMT"
+              value={params.amount}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.55}
+              size={44}
+              display={`${Math.round(params.amount * 100)}%`}
+              onChange={(amount) => onChange({ ...params, amount })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="MID"
+              value={params.midpoint}
+              min={0.1}
+              max={0.95}
+              step={0.01}
+              defaultValue={0.52}
+              size={44}
+              display={`${Math.round(params.midpoint * 100)}%`}
+              onChange={(midpoint) => onChange({ ...params, midpoint })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="RND"
+              value={params.roundness}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.35}
+              size={44}
+              display={`${Math.round(params.roundness * 100)}%`}
+              onChange={(roundness) => onChange({ ...params, roundness })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="FTHR"
+              value={params.feather}
+              min={0.05}
+              max={1}
+              step={0.02}
+              defaultValue={0.45}
+              size={44}
+              display={`${Math.round(params.feather * 100)}%`}
+              onChange={(feather) => onChange({ ...params, feather })}
+            />
+          </div>
+          <div className="rk-seg-row">
+            <button
+              className={`rk-seg-btn ${!params.color ? "is-coral" : ""}`}
+              onClick={() => onChange({ ...params, color: null })}
+            >
+              BLACK
+            </button>
+            <button
+              className={`rk-seg-btn ${params.color ? "is-coral" : ""}`}
+              onClick={() =>
+                onChange({ ...params, color: params.color ?? [24, 16, 36] })
+              }
+            >
+              TINT
+            </button>
+            {params.color && (
+              <input
+                type="color"
+                className="rk-color-well"
+                value={rgbToHex(params.color)}
+                onChange={(e) => {
+                  const rgb = hexToRgb(e.target.value);
+                  if (rgb) onChange({ ...params, color: rgb });
+                }}
+              />
+            )}
+          </div>
+        </>
+      );
+    }
+
+    case "lens_distortion": {
+      return (
+        <div className="rk-knob-row">
+          <RotaryKnob
+            accent="coral"
+            label="DIST"
+            value={params.strength}
+            min={-1}
+            max={1}
+            step={0.02}
+            defaultValue={-0.35}
+            size={44}
+            display={`${params.strength >= 0 ? "+" : ""}${Math.round(params.strength * 100)}%`}
+            onChange={(strength) => onChange({ ...params, strength })}
+          />
+          <RotaryKnob
+            accent="coral"
+            label="FISH"
+            value={params.fisheye}
+            min={0}
+            max={1}
+            step={0.02}
+            defaultValue={0.2}
+            size={44}
+            display={`${Math.round(params.fisheye * 100)}%`}
+            onChange={(fisheye) => onChange({ ...params, fisheye })}
+          />
+          <RotaryKnob
+            accent="coral"
+            label="ZOOM"
+            value={params.zoom}
+            min={0.5}
+            max={2}
+            step={0.02}
+            defaultValue={1.0}
+            size={44}
+            display={`${params.zoom.toFixed(2)}×`}
+            onChange={(zoom) => onChange({ ...params, zoom })}
+          />
+          <RotaryKnob
+            accent="coral"
+            label="CA"
+            value={params.chromatic}
+            min={0}
+            max={1}
+            step={0.02}
+            defaultValue={0.25}
+            size={44}
+            display={`${Math.round(params.chromatic * 100)}%`}
+            onChange={(chromatic) => onChange({ ...params, chromatic })}
+          />
+        </div>
+      );
+    }
+
+    case "motion_blur": {
+      const blurModes: { id: MotionBlurMode; label: string }[] = [
+        { id: "linear", label: "LINEAR" },
+        { id: "radial_zoom", label: "ZOOM" },
+        { id: "radial_spin", label: "SPIN" },
+      ];
+      return (
+        <>
+          <div className="rk-seg-row">
+            {blurModes.map((bm) => (
+              <button
+                key={bm.id}
+                className={`rk-seg-btn ${params.mode === bm.id ? "is-coral" : ""}`}
+                onClick={() => onChange({ ...params, mode: bm.id })}
+              >
+                {bm.label}
+              </button>
+            ))}
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob
+              accent="coral"
+              label="AMT"
+              value={params.amount}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.45}
+              size={42}
+              display={`${Math.round(params.amount * 100)}%`}
+              onChange={(amount) => onChange({ ...params, amount })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="ANG"
+              value={params.angle}
+              min={0}
+              max={360}
+              step={2}
+              defaultValue={0}
+              size={42}
+              display={`${Math.round(params.angle)}°`}
+              onChange={(angle) => onChange({ ...params, angle })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="CX"
+              value={params.centerX}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.5}
+              size={42}
+              display={`${Math.round(params.centerX * 100)}%`}
+              onChange={(centerX) => onChange({ ...params, centerX })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="CY"
+              value={params.centerY}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.5}
+              size={42}
+              display={`${Math.round(params.centerY * 100)}%`}
+              onChange={(centerY) => onChange({ ...params, centerY })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="TAPS"
+              value={params.samples}
+              min={4}
+              max={32}
+              step={1}
+              defaultValue={14}
+              size={42}
+              display={`${Math.round(params.samples)}`}
+              onChange={(samples) => onChange({ ...params, samples: Math.round(samples) })}
+            />
+          </div>
+        </>
+      );
+    }
+
+    case "selective_color": {
+      return (
+        <>
+          <div className="rk-seg-row">
+            <label className="rk-inline-color" title="Target color to isolate">
+              <span>TARGET</span>
+              <input
+                type="color"
+                className="rk-color-well"
+                value={rgbToHex(params.targetColor)}
+                onChange={(e) => {
+                  const rgb = hexToRgb(e.target.value);
+                  if (rgb) onChange({ ...params, targetColor: rgb });
+                }}
+              />
+            </label>
+            <button
+              className={`rk-seg-btn ${params.invert ? "is-coral" : ""}`}
+              onClick={() => onChange({ ...params, invert: !params.invert })}
+            >
+              INVERT
+            </button>
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob
+              accent="coral"
+              label="TOL"
+              value={params.tolerance}
+              min={0.03}
+              max={0.8}
+              step={0.01}
+              defaultValue={0.32}
+              size={44}
+              display={`${Math.round(params.tolerance * 100)}%`}
+              onChange={(tolerance) => onChange({ ...params, tolerance })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="SOFT"
+              value={params.softness}
+              min={0.02}
+              max={0.6}
+              step={0.01}
+              defaultValue={0.18}
+              size={44}
+              display={`${Math.round(params.softness * 100)}%`}
+              onChange={(softness) => onChange({ ...params, softness })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="DESAT"
+              value={params.desaturateBg}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.92}
+              size={44}
+              display={`${Math.round(params.desaturateBg * 100)}%`}
+              onChange={(desaturateBg) => onChange({ ...params, desaturateBg })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="BOOST"
+              value={params.boostTarget}
+              min={-0.5}
+              max={1}
+              step={0.02}
+              defaultValue={0.22}
+              size={44}
+              display={`${params.boostTarget >= 0 ? "+" : ""}${Math.round(params.boostTarget * 100)}%`}
+              onChange={(boostTarget) => onChange({ ...params, boostTarget })}
+            />
           </div>
         </>
       );

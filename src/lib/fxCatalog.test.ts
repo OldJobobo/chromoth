@@ -52,10 +52,10 @@ describe("fxCatalog", () => {
     }
   });
 
-  it("contains all 49 unique EffectKinds with metadata", () => {
-    expect(FX_CATALOG).toHaveLength(49);
+  it("contains all 54 unique EffectKinds with metadata", () => {
+    expect(FX_CATALOG).toHaveLength(54);
     const kinds = new Set(FX_CATALOG.map((item) => item.kind));
-    expect(kinds.size).toBe(49);
+    expect(kinds.size).toBe(54);
 
     for (const item of FX_CATALOG) {
       expect(getFxMeta(item.kind)).toEqual(item);
@@ -82,12 +82,24 @@ describe("fxCatalog", () => {
     expect(filterFxCatalog("risograph", "all").items[0]?.kind).toBe("ink_bleed");
     expect(filterFxCatalog("kintsugi", "all").items[0]?.kind).toBe("heat_fracture");
     expect(filterFxCatalog("vhs", "all").items[0]?.kind).toBe("ntsc_vhs");
+    expect(filterFxCatalog("cyanotype", "all").items[0]?.kind).toBe("darkroom_print");
+    expect(filterFxCatalog("vignette", "all").items[0]?.kind).toBe("vignette");
+    expect(filterFxCatalog("fisheye", "all").items[0]?.kind).toBe("lens_distortion");
+    expect(filterFxCatalog("sin city", "all").items[0]?.kind).toBe("selective_color");
   });
 
   it("requires all whitespace tokens to match (multi-token AND)", () => {
     const venetianRain = filterFxCatalog("venetian rain", "all");
     expect(venetianRain.usedAllCategoryFallback).toBe(false);
     expect(venetianRain.items.map((i) => i.kind)).toEqual(["noir_atmosphere"]);
+
+    const motionBlur = filterFxCatalog("motion blur", "all");
+    expect(motionBlur.usedAllCategoryFallback).toBe(false);
+    expect(motionBlur.items.map((i) => i.kind)).toEqual(["motion_blur"]);
+
+    const radialBlur = filterFxCatalog("radial blur", "all");
+    expect(radialBlur.usedAllCategoryFallback).toBe(false);
+    expect(radialBlur.items.map((i) => i.kind)).toEqual(["motion_blur"]);
 
     const glassWarp = filterFxCatalog("glass warp", "all");
     expect(glassWarp.items[0]?.kind).toBe("displacement");
