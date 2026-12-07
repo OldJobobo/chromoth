@@ -1254,6 +1254,7 @@ pub fn run_gpu_generator(
             StrataLayout::AgateCavity => 5,
         },
         GeneratorKind::KineticType => return Err("KineticType runs on CPU".into()),
+        GeneratorKind::Lichtenberg => return Err("Lichtenberg runs on CPU".into()),
     };
     let ctx = chromoth_gpu::GpuContext::try_get()?;
     let mut batch = chromoth_gpu::GpuBatch::begin_empty(ctx, width, height)?;

@@ -12,6 +12,7 @@ pub mod generators;
 pub mod gpu_bridge;
 pub mod hud;
 pub mod hw_video;
+pub mod lichtenberg;
 pub mod modulators;
 pub mod oil_slick_fx;
 pub mod onnx_cv;

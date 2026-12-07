@@ -906,5 +906,19 @@ fn modulate_effect_params(params: &mut EffectParams, slot: EffectModParam, delta
             EffectModParam::Speed => *speed = (*speed + delta * 1.5).clamp(0.0, 4.0),
             _ => *iridescence = (*iridescence + delta * 0.6).clamp(0.0, 1.0),
         },
+        EffectParams::Lichtenberg {
+            branching,
+            thickness,
+            growth,
+            glow,
+            speed,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *glow = (*glow + delta * 0.8).clamp(0.0, 1.5),
+            EffectModParam::Scale => *branching = (*branching + delta * 0.6).clamp(0.1, 1.0),
+            EffectModParam::Angle => *thickness = (*thickness + delta * 2.5).clamp(0.5, 6.0),
+            EffectModParam::Speed => *speed = (*speed + delta * 1.5).clamp(0.0, 4.0),
+            _ => *growth = (*growth + delta * 0.6).clamp(0.05, 1.0),
+        },
     }
 }

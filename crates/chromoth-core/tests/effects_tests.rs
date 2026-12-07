@@ -2,7 +2,7 @@ use chromoth_core::{
     adjust::resize_frame_if_needed, apply_modulators_to_config, build_effect_layer,
     compute_spatial_scale, effects::apply_effect_stack, generate_sample_image, render_frame,
     render_frame_at_time, snap_config_to_seamless_loop, AlgorithmId, DarkroomProcess,
-    EffectLayer, EffectModParam, EffectParams, ImageFrame, LfoSync, LfoWaveform, Modulator,
+    EffectLayer, EffectModParam, EffectParams, ImageFrame, LfoSync, LfoWaveform, LichtenbergLayout, LichtenbergStyle, Modulator,
     ModulatorSource, ModulatorTarget, MotionBlurMode, PipelineConfig, PixelSortAxis,
     PixelSortKey, RenderMode, TintBlendMode, CANONICAL_REF_DIM,
 };
@@ -1127,3 +1127,283 @@ fn oil_slick_control_modulators_and_loop_snap() {
         ref other => panic!("Unexpected effect variant: {other:?}"),
     }
 }
+
+fn count_modified_pixels(base: &ImageFrame, modified: &ImageFrame) -> usize {
+    assert_eq!(base.width, modified.width);
+    assert_eq!(base.height, modified.height);
+    base.rgba
+        .chunks_exact(4)
+        .zip(modified.rgba.chunks_exact(4))
+        .filter(|(a, b)| a[0] != b[0] || a[1] != b[1] || a[2] != b[2])
+        .count()
+}
+
+#[test]
+fn lichtenberg_fx_styles_growth_guide_and_row_regression() {
+    let w = 160u32;
+    let h = 120u32;
+    let uniform_gray = ImageFrame::new(w, h, [48u8, 48, 48, 255].repeat((w * h) as usize)).unwrap();
+
+    // 1. Image-guided Post-FX across all 3 LichtenbergStyle variants on uniform dark gray
+    let styles = [
+        LichtenbergStyle::PlasmaArc,
+        LichtenbergStyle::WoodBurn,
+        LichtenbergStyle::InkCrack,
+    ];
+    let mut style_outputs = Vec::with_capacity(styles.len());
+
+    for style in styles {
+        let mut frame = uniform_gray.clone();
+        let layer = make_layer(
+            "fx_lich",
+            EffectParams::Lichtenberg {
+                style,
+                layout: LichtenbergLayout::Radial,
+                branching: 0.7,
+                thickness: 2.0,
+                growth: 1.0,
+                image_guide: 0.0,
+                glow: 0.85,
+                speed: 1.0,
+                color: None,
+                seed: 77,
+            },
+        );
+        apply_effect_stack(&mut frame, &[layer]);
+        assert_ne!(
+            frame.rgba, uniform_gray.rgba,
+            "Lichtenberg FX {style:?} must modify uniform gray frame"
+        );
+        style_outputs.push(frame);
+    }
+
+    for i in 0..style_outputs.len() {
+        for j in (i + 1)..style_outputs.len() {
+            let diff = mean_abs_rgb_diff(&style_outputs[i], &style_outputs[j]);
+            assert!(
+                diff > 0.5,
+                "Styles {:?} and {:?} must be mutually distinct (MAD={diff:.2})",
+                styles[i],
+                styles[j]
+            );
+        }
+    }
+
+    // 2. Growth monotonicity: growth=0.25 vs growth=1.0
+    let mut f_g25 = uniform_gray.clone();
+    apply_effect_stack(
+        &mut f_g25,
+        &[make_layer(
+            "fx_g25",
+            EffectParams::Lichtenberg {
+                style: LichtenbergStyle::PlasmaArc,
+                layout: LichtenbergLayout::Radial,
+                branching: 0.75,
+                thickness: 2.0,
+                growth: 0.25,
+                image_guide: 0.0,
+                glow: 0.7,
+                speed: 1.0,
+                color: None,
+                seed: 42,
+            },
+        )],
+    );
+    let mut f_g100 = uniform_gray.clone();
+    apply_effect_stack(
+        &mut f_g100,
+        &[make_layer(
+            "fx_g100",
+            EffectParams::Lichtenberg {
+                style: LichtenbergStyle::PlasmaArc,
+                layout: LichtenbergLayout::Radial,
+                branching: 0.75,
+                thickness: 2.0,
+                growth: 1.0,
+                image_guide: 0.0,
+                glow: 0.7,
+                speed: 1.0,
+                color: None,
+                seed: 42,
+            },
+        )],
+    );
+    let mod_25 = count_modified_pixels(&uniform_gray, &f_g25);
+    let mod_100 = count_modified_pixels(&uniform_gray, &f_g100);
+    assert!(mod_25 > 0, "growth=0.25 should still draw partial discharge");
+    assert!(
+        mod_100 > mod_25,
+        "growth=1.0 ({mod_100} px) must modify strictly more pixels than growth=0.25 ({mod_25} px)"
+    );
+
+    // 3. image_guide: 1.0 vs 0.0 differs on a frame with a bright high-contrast half/circle
+    let mut contrast_rgba = vec![20u8; (w * h * 4) as usize];
+    for i in (3..contrast_rgba.len()).step_by(4) {
+        contrast_rgba[i] = 255;
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let dx = x as f32 - 115.0;
+            let dy = y as f32 - 36.0;
+            if x > (w / 2) && (dx * dx + dy * dy).sqrt() < 28.0 {
+                let idx = ((y * w + x) * 4) as usize;
+                contrast_rgba[idx] = 245;
+                contrast_rgba[idx + 1] = 245;
+                contrast_rgba[idx + 2] = 245;
+            }
+        }
+    }
+    let contrast_src = ImageFrame::new(w, h, contrast_rgba).unwrap();
+
+    let mut guide_0 = contrast_src.clone();
+    apply_effect_stack(
+        &mut guide_0,
+        &[build_effect_layer(
+            "lichtenberg",
+            "fx_ig0".into(),
+            Some(&json!({ "imageGuide": 0.0, "seed": 19 })),
+        )
+        .unwrap()],
+    );
+    let mut guide_1 = contrast_src.clone();
+    apply_effect_stack(
+        &mut guide_1,
+        &[build_effect_layer(
+            "lichtenberg",
+            "fx_ig1".into(),
+            Some(&json!({ "imageGuide": 1.0, "seed": 19 })),
+        )
+        .unwrap()],
+    );
+    assert_ne!(
+        guide_0.rgba, guide_1.rgba,
+        "image_guide=1.0 vs 0.0 should steer discharge differently on high-contrast targets"
+    );
+
+    // 4. Row-index regression: bright red top row y=0 must never leak into lower gray rows inside grid cells
+    let mut striped_rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let idx = ((y * w + x) * 4) as usize;
+            if y < 4 {
+                striped_rgba[idx] = 255;
+                striped_rgba[idx + 1] = 0;
+                striped_rgba[idx + 2] = 0;
+            } else {
+                striped_rgba[idx] = 120;
+                striped_rgba[idx + 1] = 120;
+                striped_rgba[idx + 2] = 120;
+            }
+            striped_rgba[idx + 3] = 255;
+        }
+    }
+    let mut striped_out = ImageFrame::new(w, h, striped_rgba).unwrap();
+    apply_effect_stack(
+        &mut striped_out,
+        &[build_effect_layer(
+            "wood_burn",
+            "fx_burn_row".into(),
+            Some(&json!({ "glow": 1.2, "seed": 42 })),
+        )
+        .unwrap()],
+    );
+    for y in (h / 3)..(h - 8) {
+        for x in 0..w {
+            let idx = ((y * w + x) * 4) as usize;
+            let r = striped_out.rgba[idx] as i32;
+            let b = striped_out.rgba[idx + 2] as i32;
+            assert!(
+                r <= 125 && (r - b).abs() < 60,
+                "WoodBurn leaked row-0 red into ({x},{y}): rgb=({}, {}, {})",
+                striped_out.rgba[idx],
+                striped_out.rgba[idx + 1],
+                striped_out.rgba[idx + 2]
+            );
+        }
+    }
+}
+
+#[test]
+fn lichtenberg_control_modulators_and_loop_snap() {
+    // 1. Aliases in build_effect_layer
+    for kind in ["lichtenberg", "lightning"] {
+        let layer = build_effect_layer(kind, "fx_l".into(), None).unwrap();
+        assert!(
+            matches!(
+                layer.params,
+                EffectParams::Lichtenberg {
+                    style: LichtenbergStyle::PlasmaArc,
+                    ..
+                }
+            ),
+            "Expected PlasmaArc Lichtenberg for alias '{kind}'"
+        );
+    }
+
+    let wood = build_effect_layer("wood_burn", "fx_wb".into(), None).unwrap();
+    assert!(
+        matches!(
+            wood.params,
+            EffectParams::Lichtenberg {
+                style: LichtenbergStyle::WoodBurn,
+                ..
+            }
+        ),
+        "Expected WoodBurn style for 'wood_burn'"
+    );
+
+    // 2. Modulators targeting Lichtenberg Scale / branching
+    let mut mod_cfg = PipelineConfig::default();
+    mod_cfg.timeline.total_frames = 24;
+    mod_cfg.effect_stack = vec![build_effect_layer("lichtenberg", "fx_0".into(), None).unwrap()];
+    mod_cfg.timeline.modulators = vec![Modulator {
+        id: "mod_lich".into(),
+        enabled: true,
+        source: ModulatorSource::Lfo {
+            waveform: LfoWaveform::Sine,
+            sync: LfoSync::LoopCycles,
+            rate: 1.0,
+            bpm: 120.0,
+            phase: 0.25,
+        },
+        target: ModulatorTarget::EffectParam {
+            layer_index: 0,
+            param: EffectModParam::Scale,
+        },
+        depth: 0.5,
+        bias: 0.0,
+    }];
+
+    let mut modulated = mod_cfg.clone();
+    apply_modulators_to_config(&mut modulated, 0, None);
+
+    match (&mod_cfg.effect_stack[0].params, &modulated.effect_stack[0].params) {
+        (
+            EffectParams::Lichtenberg { branching: b0, .. },
+            EffectParams::Lichtenberg { branching: b1, .. },
+        ) => assert!(
+            (b1 - b0).abs() > 0.1,
+            "Lichtenberg branching should be modulated"
+        ),
+        other => panic!("Unexpected Lichtenberg variants: {other:?}"),
+    }
+
+    // 3. snap_config_to_seamless_loop snaps fractional speed 1.4 -> 1.0 on Lichtenberg
+    let mut snap_cfg = PipelineConfig::default();
+    snap_cfg.timeline.total_frames = 24;
+    snap_cfg.effect_stack = vec![
+        build_effect_layer("lichtenberg", "s_0".into(), Some(&json!({ "speed": 1.4 }))).unwrap(),
+    ];
+    let changes = snap_config_to_seamless_loop(&mut snap_cfg);
+    assert!(changes >= 1, "Expected at least 1 snapped speed, got {changes}");
+    match snap_cfg.effect_stack[0].params {
+        EffectParams::Lichtenberg { speed, .. } => {
+            assert!(
+                (speed - 1.0).abs() < 1e-5,
+                "Expected snapped speed 1.0, got {speed}"
+            );
+        }
+        ref other => panic!("Unexpected effect variant: {other:?}"),
+    }
+}
+

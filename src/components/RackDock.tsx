@@ -55,6 +55,8 @@ import type {
   MosaicConfig,
   MosaicStyle,
   MotionBlurMode,
+  LichtenbergLayout,
+  LichtenbergStyle,
   NoirAtmosphereMode,
   Palette,
   PaperFoldLayout,
@@ -791,7 +793,7 @@ function RackDockImpl({
 
           <div className="rk-mod-body">
               <div className="rk-seg-pair">
-                <div className="rk-seg-row">
+                <div className="rk-seg-row rk-gen-kind-grid">
                   {(
                     [
                       { id: "kinetic_type", label: "TYPE" },
@@ -800,6 +802,7 @@ function RackDockImpl({
                       { id: "optical_moire", label: "MOIRE" },
                       { id: "combed_marbling", label: "MARBLE" },
                       { id: "contour_strata", label: "STRATA" },
+                      { id: "lichtenberg", label: "BOLT" },
                     ] as { id: GeneratorKind; label: string }[]
                   ).map((k) => (
                     <button
@@ -840,6 +843,36 @@ function RackDockImpl({
                           }
                         >
                           {sl.label}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                {config.generator.kind === "lichtenberg" && (
+                  <>
+                    <span className="rk-seg-sep" />
+                    <div className="rk-seg-row">
+                      {(
+                        [
+                          { id: "radial", label: "RADIAL" },
+                          { id: "bipolar", label: "BIPOLAR" },
+                          { id: "cascade", label: "CASCADE" },
+                        ] as { id: LichtenbergLayout; label: string }[]
+                      ).map((ll) => (
+                        <button
+                          key={ll.id}
+                          className={`rk-seg-btn ${
+                            (config.generator.lichtenbergLayout ?? "radial") === ll.id ? "is-acid" : ""
+                          }`}
+                          onClick={() =>
+                            onChangeConfig((p) => ({
+                              ...p,
+                              generator: { ...p.generator, lichtenbergLayout: ll.id },
+                            }))
+                          }
+                        >
+                          {ll.label}
                         </button>
                       ))}
                     </div>
@@ -8200,6 +8233,153 @@ function FxRackModuleBody({
         </>
       );
     }
+
+    case "lichtenberg": {
+      const styles: { id: LichtenbergStyle; label: string }[] = [
+        { id: "plasma_arc", label: "PLASMA" },
+        { id: "wood_burn", label: "BURN" },
+        { id: "ink_crack", label: "INK" },
+      ];
+      const layouts: { id: LichtenbergLayout; label: string }[] = [
+        { id: "radial", label: "RADIAL" },
+        { id: "bipolar", label: "BIPOLAR" },
+        { id: "cascade", label: "CASCADE" },
+      ];
+      return (
+        <>
+          <div className="rk-seg-row">
+            {styles.map((st) => (
+              <button
+                key={st.id}
+                className={`rk-seg-btn ${params.style === st.id ? "is-coral" : ""}`}
+                onClick={() => onChange({ ...params, style: st.id })}
+              >
+                {st.label}
+              </button>
+            ))}
+          </div>
+          <div className="rk-seg-row">
+            {layouts.map((ly) => (
+              <button
+                key={ly.id}
+                className={`rk-seg-btn ${params.layout === ly.id ? "is-coral" : ""}`}
+                onClick={() => onChange({ ...params, layout: ly.id })}
+              >
+                {ly.label}
+              </button>
+            ))}
+          </div>
+          <div className="rk-seg-row">
+            <label className="rk-inline-color" title="Optional arc/burn color override">
+              <span>COLOR</span>
+              <input
+                type="color"
+                className="rk-color-well"
+                value={rgbToHex(params.color ?? [140, 210, 255])}
+                onChange={(e) => {
+                  const rgb = hexToRgb(e.target.value);
+                  if (rgb) onChange({ ...params, color: rgb });
+                }}
+              />
+            </label>
+            {params.color && (
+              <button
+                className="rk-seg-btn"
+                onClick={() => onChange({ ...params, color: null })}
+                title="Clear custom arc color"
+              >
+                CLEAR
+              </button>
+            )}
+            <button
+              className="rk-seg-btn"
+              onClick={() =>
+                onChange({ ...params, seed: (Math.round(params.seed) % 999) + 1 })
+              }
+              title="Cycle discharge seed"
+            >
+              <Dices size={10} />
+              #{Math.round(params.seed)}
+            </button>
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob
+              accent="coral"
+              label="BRANCH"
+              value={params.branching}
+              min={0.1}
+              max={1.0}
+              step={0.02}
+              defaultValue={0.65}
+              size={42}
+              display={`${Math.round(params.branching * 100)}%`}
+              onChange={(branching) => onChange({ ...params, branching })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="WIDTH"
+              value={params.thickness}
+              min={0.5}
+              max={6.0}
+              step={0.1}
+              defaultValue={1.8}
+              size={42}
+              display={`${params.thickness.toFixed(1)}px`}
+              onChange={(thickness) => onChange({ ...params, thickness })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="GROWTH"
+              value={params.growth}
+              min={0.05}
+              max={1.0}
+              step={0.02}
+              defaultValue={1.0}
+              size={42}
+              display={`${Math.round(params.growth * 100)}%`}
+              onChange={(growth) => onChange({ ...params, growth })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="GUIDE"
+              value={params.imageGuide}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.55}
+              size={42}
+              display={`${Math.round(params.imageGuide * 100)}%`}
+              onChange={(imageGuide) => onChange({ ...params, imageGuide })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="GLOW"
+              value={params.glow}
+              min={0}
+              max={1.5}
+              step={0.02}
+              defaultValue={0.85}
+              size={42}
+              display={`${Math.round(params.glow * 100)}%`}
+              onChange={(glow) => onChange({ ...params, glow })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="SPD"
+              value={params.speed}
+              min={0}
+              max={4}
+              step={0.25}
+              defaultValue={1.0}
+              size={42}
+              display={`${params.speed.toFixed(2)}×`}
+              onChange={(speed) => onChange({ ...params, speed })}
+            />
+          </div>
+        </>
+      );
+    }
+
   }
 }
 

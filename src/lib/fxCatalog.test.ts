@@ -52,10 +52,10 @@ describe("fxCatalog", () => {
     }
   });
 
-  it("contains all 55 unique EffectKinds with metadata", () => {
-    expect(FX_CATALOG).toHaveLength(55);
+  it("contains all 56 unique EffectKinds with metadata", () => {
+    expect(FX_CATALOG).toHaveLength(56);
     const kinds = new Set(FX_CATALOG.map((item) => item.kind));
-    expect(kinds.size).toBe(55);
+    expect(kinds.size).toBe(56);
 
     for (const item of FX_CATALOG) {
       expect(getFxMeta(item.kind)).toEqual(item);
@@ -88,6 +88,8 @@ describe("fxCatalog", () => {
     expect(filterFxCatalog("sin city", "all").items[0]?.kind).toBe("selective_color");
     expect(filterFxCatalog("oil", "all").items[0]?.kind).toBe("oil_slick");
     expect(filterFxCatalog("iridescent", "all").items[0]?.kind).toBe("oil_slick");
+    expect(filterFxCatalog("lightning", "all").items[0]?.kind).toBe("lichtenberg");
+    expect(filterFxCatalog("pyrography", "all").items[0]?.kind).toBe("lichtenberg");
   });
 
   it("requires all whitespace tokens to match (multi-token AND)", () => {

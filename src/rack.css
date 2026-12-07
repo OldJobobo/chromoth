@@ -1429,6 +1429,15 @@ body.is-knob-dragging * {
   align-items: center;
 }
 
+.rk-gen-kind-grid {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.rk-gen-kind-grid > .rk-seg-btn {
+  flex: 1 0 22%;
+}
+
 .rk-seg-btn {
   flex: 1;
   height: 21px;

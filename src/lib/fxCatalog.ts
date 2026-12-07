@@ -286,6 +286,14 @@ const FX_CATALOG_BY_KIND: Record<EffectKind, Omit<FxCatalogItem, "kind">> = {
     groupBadge: "OPTICS",
     keywords: ["iridescent", "soap", "rainbow", "hydrocarbon", "thin-film", "interference", "slick", "oil"],
   },
+  lichtenberg: {
+    label: "Lichtenberg (Lightning / Burn)",
+    shortLabel: "LICHTEN",
+    title: "FX · LICHTENBERG",
+    category: "optics",
+    groupBadge: "FX",
+    keywords: ["lightning", "bolt", "electricity", "wood burn", "pyrography", "fracture", "plasma", "arc"],
+  },
   thermal: {
     label: "Thermal / FLIR",
     shortLabel: "THERMAL",
@@ -603,6 +611,7 @@ const CATALOG_ORDER: EffectKind[] = [
   "blob_track",
   "displacement",
   "oil_slick",
+  "lichtenberg",
   "thermal",
   "low_poly",
   "ntsc_vhs",

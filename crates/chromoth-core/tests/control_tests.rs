@@ -1,6 +1,6 @@
 use chromoth_core::{
     apply_config_patch, build_effect_layer, engine_schema_json, validate_pipeline_config,
-    AlgorithmId, AnalogSynthMode, CmykScreenMode, DarkroomProcess, EffectLayer, EffectParams,
+    AlgorithmId, AnalogSynthMode, CmykScreenMode, DarkroomProcess, EffectLayer, EffectParams, LichtenbergLayout, LichtenbergStyle,
     EngineTrackSource, LenticularMode, MotionBlurMode, MosaicStyle, PipelineConfig,
     PlotterAlgorithm, RenderMode, ScanAxis, ScanColorMode, SignalFaultMode,
 };
@@ -57,8 +57,8 @@ fn schema_exposes_full_agent_capabilities() {
     assert_eq!(schema["algorithms"].as_array().unwrap().len(), 67);
     assert_eq!(schema["asciiCharsets"].as_array().unwrap().len(), 48);
     assert_eq!(schema["temporalPatterns"].as_array().unwrap().len(), 9);
-    assert_eq!(schema["effectKinds"].as_array().unwrap().len(), 55);
-    assert_eq!(schema["generatorKinds"].as_array().unwrap().len(), 6);
+    assert_eq!(schema["effectKinds"].as_array().unwrap().len(), 56);
+    assert_eq!(schema["generatorKinds"].as_array().unwrap().len(), 7);
     assert_eq!(schema["builtinPalettes"].as_array().unwrap().len(), 24);
     assert_eq!(schema["filmStockLooks"].as_array().unwrap().len(), 7);
     assert_eq!(schema["filmGateFormats"].as_array().unwrap().len(), 6);
@@ -117,6 +117,8 @@ fn v040_schema_enums_and_effect_kinds_roundtrip_serde() {
     assert_eq!(batch_fmt, chromoth_core::BatchOutputFormat::SvgMosaic);
     assert_eq!(schema["darkroomProcesses"].as_array().unwrap().len(), 5);
     assert_eq!(schema["motionBlurModes"].as_array().unwrap().len(), 3);
+    assert_eq!(schema["lichtenbergStyles"].as_array().unwrap().len(), 3);
+    assert_eq!(schema["lichtenbergLayouts"].as_array().unwrap().len(), 3);
 
     let effect_kinds: Vec<&str> = schema["effectKinds"]
         .as_array()
@@ -139,6 +141,21 @@ fn v040_schema_enums_and_effect_kinds_roundtrip_serde() {
     assert!(
         effect_kinds.contains(&"oil_slick"),
         "Missing 'oil_slick' in schema effectKinds"
+    );
+    assert!(
+        effect_kinds.contains(&"lichtenberg"),
+        "Missing 'lichtenberg' in schema effectKinds"
+    );
+
+    let gen_kinds: Vec<&str> = schema["generatorKinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        gen_kinds.contains(&"lichtenberg"),
+        "Schema generatorKinds missing 'lichtenberg'"
     );
 }
 
@@ -221,5 +238,31 @@ fn oil_slick_nan_validation() {
     assert!(
         validate_pipeline_config(&cfg).is_err(),
         "validate_pipeline_config should reject f32::NAN in EffectParams::OilSlick"
+    );
+}
+
+#[test]
+fn lichtenberg_nan_validation() {
+    let mut cfg = PipelineConfig::default();
+    cfg.effect_stack = vec![EffectLayer {
+        id: "nan_lichtenberg".into(),
+        enabled: true,
+        mix: 1.0,
+        params: EffectParams::Lichtenberg {
+            style: LichtenbergStyle::PlasmaArc,
+            layout: LichtenbergLayout::Radial,
+            branching: 0.65,
+            thickness: f32::NAN,
+            growth: 1.0,
+            image_guide: 0.5,
+            glow: 0.8,
+            speed: 1.0,
+            color: None,
+            seed: 42,
+        },
+    }];
+    assert!(
+        validate_pipeline_config(&cfg).is_err(),
+        "validate_pipeline_config should reject f32::NAN in EffectParams::Lichtenberg"
     );
 }

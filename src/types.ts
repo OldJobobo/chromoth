@@ -143,7 +143,11 @@ export type GeneratorKind =
   | "simplex_noise"
   | "optical_moire"
   | "combed_marbling"
-  | "contour_strata";
+  | "contour_strata"
+  | "lichtenberg";
+
+export type LichtenbergStyle = "plasma_arc" | "wood_burn" | "ink_crack";
+export type LichtenbergLayout = "radial" | "bipolar" | "cascade";
 
 export type KineticTypeLayout =
   | "wave"
@@ -848,6 +852,19 @@ export type EffectParams =
       wetContrast: number;
       speed: number;
       seed: number;
+    }
+  | {
+      kind: "lichtenberg";
+      style: LichtenbergStyle;
+      layout: LichtenbergLayout;
+      branching: number;
+      thickness: number;
+      growth: number;
+      imageGuide: number;
+      glow: number;
+      speed: number;
+      color?: RgbTriple | null;
+      seed: number;
     };
 
 export interface EngineLayerSettings {
@@ -1199,6 +1216,7 @@ export interface GeneratorConfig {
   kind: GeneratorKind;
   layout: KineticTypeLayout;
   strataLayout?: StrataLayout;
+  lichtenbergLayout?: LichtenbergLayout;
   text: string;
   subtext: string;
   scale: number;

@@ -522,6 +522,15 @@ pub enum ScanAxis {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum LichtenbergStyle {
+    #[default]
+    PlasmaArc,
+    WoodBurn,
+    InkCrack,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DarkroomProcess {
     #[default]
     Cyanotype,
@@ -560,6 +569,15 @@ pub enum MotionBlurMode {
     Linear,
     RadialZoom,
     RadialSpin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LichtenbergLayout {
+    #[default]
+    Radial,
+    Bipolar,
+    Cascade,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1381,6 +1399,31 @@ pub enum EffectParams {
         /// Seamless loop advection speed (0.0..=4.0).
         speed: f32,
         /// Deterministic fluid swirl seed.
+        seed: u32,
+    },
+    /// High-voltage dielectric breakdown Lichtenberg figures (plasma arc, pyrography burn, or crisp ink veins).
+    #[serde(rename_all = "camelCase")]
+    Lichtenberg {
+        #[serde(default)]
+        style: LichtenbergStyle,
+        #[serde(default)]
+        layout: LichtenbergLayout,
+        /// Dendritic bifurcation richness & twig count (0.1..=1.0).
+        branching: f32,
+        /// Primary leader trunk width in canonical pixels (0.5..=6.0).
+        thickness: f32,
+        /// Progressive strike expansion from electrode root to twigs (0.05..=1.0).
+        growth: f32,
+        /// Image edge & highlight attraction guidance (0.0..=1.0).
+        image_guide: f32,
+        /// Corona bloom or scorch halo spread (0.0..=1.5).
+        glow: f32,
+        /// Seamless discharge pulse animation speed (0.0..=4.0).
+        speed: f32,
+        /// Optional RGB discharge/scorch/ink tint override.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<[u8; 3]>,
+        /// Deterministic discharge tree seed.
         seed: u32,
     },
 }
@@ -2474,6 +2517,7 @@ pub enum GeneratorKind {
     OpticalMoire,
     CombedMarbling,
     ContourStrata,
+    Lichtenberg,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -2507,6 +2551,9 @@ pub struct GeneratorConfig {
     /// Layout mode when `kind == GeneratorKind::ContourStrata` (`damascus` vs `agate_cavity`).
     #[serde(default)]
     pub strata_layout: StrataLayout,
+    /// Electrode geometry when `kind == GeneratorKind::Lichtenberg` (`radial`, `bipolar`, `cascade`).
+    #[serde(default)]
+    pub lichtenberg_layout: LichtenbergLayout,
     /// Primary headline text for Kinetic Type mode.
     pub text: String,
     /// Optional secondary line / poster caption.
@@ -2536,6 +2583,7 @@ impl Default for GeneratorConfig {
             kind: GeneratorKind::KineticType,
             layout: KineticTypeLayout::Wave,
             strata_layout: StrataLayout::Damascus,
+            lichtenberg_layout: LichtenbergLayout::Radial,
             text: "CHROMOTH".into(),
             subtext: "SIGNAL LAB 04".into(),
             scale: 1.0,

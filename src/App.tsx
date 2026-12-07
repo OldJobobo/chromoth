@@ -619,6 +619,20 @@ function createDefaultEffectParams(kind: EffectKind): EffectParams {
         speed: 1.0,
         seed: 42,
       };
+    case "lichtenberg":
+      return {
+        kind: "lichtenberg",
+        style: "plasma_arc",
+        layout: "radial",
+        branching: 0.65,
+        thickness: 1.8,
+        growth: 1.0,
+        imageGuide: 0.55,
+        glow: 0.85,
+        speed: 1.0,
+        color: null,
+        seed: 42,
+      };
   }
 }
 
@@ -724,6 +738,7 @@ const FALLBACK_CONFIG: PipelineConfig = {
     enabled: false,
     kind: "kinetic_type",
     layout: "wave",
+    lichtenbergLayout: "radial",
     text: "CHROMOTH",
     subtext: "SIGNAL LAB 04",
     scale: 1.0,

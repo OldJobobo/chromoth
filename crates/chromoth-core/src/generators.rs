@@ -38,6 +38,9 @@ pub fn render_generator_frame(
         GeneratorKind::OpticalMoire => render_optical_moire(w, h, cfg, t),
         GeneratorKind::CombedMarbling => render_combed_marbling(w, h, cfg, t),
         GeneratorKind::ContourStrata => render_contour_strata(w, h, cfg, t),
+        GeneratorKind::Lichtenberg => {
+            crate::lichtenberg::render_lichtenberg_generator(w, h, cfg, t)
+        }
     };
 
     ImageFrame {
