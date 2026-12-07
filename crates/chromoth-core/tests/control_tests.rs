@@ -68,6 +68,7 @@ fn schema_exposes_full_agent_capabilities() {
     assert_eq!(schema["renderModes"].as_array().unwrap().len(), 9);
     assert_eq!(schema["plotterAlgorithms"].as_array().unwrap().len(), 5);
     assert_eq!(schema["builtinPresets"].as_array().unwrap().len(), 55);
+    assert_eq!(schema["cropMarkStyles"].as_array().unwrap().len(), 3);
 }
 
 #[test]

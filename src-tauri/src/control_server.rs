@@ -12,12 +12,12 @@ const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 use chromoth_core::{
     algorithm_registry, apply_config_patch, ascii_charsets, build_effect_layer,
     decode_image_bytes, encode_png_bytes, engine_schema_json, export_frame_to_svg,
-    export_image_to_path, export_plotter_to_svg_with_context,
-    export_riso_plates_to_svg_with_context,
+    export_image_to_path_with_marks, export_plotter_to_svg_with_context,
+    export_riso_plates_to_svg_with_print_marks,
     extract_palette, generate_sample_image, import_palette_bytes, load_project_file,
     render_ascii_text, save_project_bytes, validate_pipeline_config, write_bytes_atomic,
-    ControlRequest, ControlResponse, ExportFormat, Palette, PaletteExtractionMethod,
-    PipelineConfig, RenderMode, SvgExportMode,
+    ControlRequest, ControlResponse, CropMarkStyle, ExportFormat, Palette,
+    PaletteExtractionMethod, PipelineConfig, PrintMarksConfig, RenderMode, SvgExportMode,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -862,6 +862,19 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                 .get("registrationMarks")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
+            let crop_marks_opt: Option<CropMarkStyle> = match args.get("cropMarks") {
+                Some(v) if !v.is_null() => match serde_json::from_value(v.clone()) {
+                    Ok(cm) => Some(cm),
+                    Err(e) => return ControlResponse::failure(format!("Invalid cropMarks: {e}")),
+                },
+                _ => None,
+            };
+            let bleed_mm = args.get("bleedMm").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            let dpi = args.get("dpi").and_then(|v| v.as_f64()).unwrap_or(300.0) as f32;
+            let show_trim_box = args.get("showTrimBox").and_then(|v| v.as_bool()).unwrap_or(false);
+            if !bleed_mm.is_finite() || !dpi.is_finite() {
+                return ControlResponse::failure("bleedMm and dpi must be finite numbers");
+            }
 
             let res = tokio::task::spawn_blocking(move || match fmt_owned.as_str() {
                 "txt" | "ascii-txt" | "ascii_txt" => {
@@ -872,13 +885,25 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                 }
                 "svg-riso" | "svg_riso" | "svg-riso-plates" | "svg_riso_plates" => {
                     let source = inputs.frame_for(fidx)?;
-                    let svg = export_riso_plates_to_svg_with_context(
+                    let marks = PrintMarksConfig {
+                        crop_marks: crop_marks_opt.unwrap_or(if reg_marks {
+                            CropMarkStyle::Standard
+                        } else {
+                            CropMarkStyle::None
+                        }),
+                        bleed_mm,
+                        dpi,
+                        registration_marks: reg_marks,
+                        show_trim_box,
+                        paper_color: None,
+                    };
+                    let svg = export_riso_plates_to_svg_with_print_marks(
                         source,
                         &config,
                         &user_palettes,
                         fidx,
                         inputs.audio_envs.as_deref(),
-                        reg_marks,
+                        &marks,
                         1,
                     )
                     .map_err(|e| e.to_string())?;
@@ -1011,19 +1036,38 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                         "png" => ExportFormat::Png,
                         _ => unreachable!(),
                     };
-                    let written = if fmt_owned == "png" && factor <= 1 {
-                        let png = encode_png_bytes(&rendered.frame).map_err(|e| e.to_string())?;
-                        write_bytes_atomic(&out_pb, &png).map_err(|e| e.to_string())?;
-                        png.len() as u64
-                    } else {
-                        export_image_to_path(&rendered.frame, &out_pb, exp_fmt, factor)
-                            .map_err(|e| e.to_string())?
+                    let raster_marks = PrintMarksConfig {
+                        crop_marks: crop_marks_opt.unwrap_or(CropMarkStyle::None),
+                        bleed_mm,
+                        dpi,
+                        registration_marks: reg_marks,
+                        show_trim_box,
+                        paper_color: None,
                     };
+                    let (written, final_w, final_h) =
+                        if fmt_owned == "png" && factor <= 1 && !raster_marks.is_active() {
+                            let png = encode_png_bytes(&rendered.frame).map_err(|e| e.to_string())?;
+                            write_bytes_atomic(&out_pb, &png).map_err(|e| e.to_string())?;
+                            (png.len() as u64, rendered.frame.width, rendered.frame.height)
+                        } else {
+                            export_image_to_path_with_marks(
+                                &rendered.frame,
+                                &out_pb,
+                                exp_fmt,
+                                factor,
+                                if raster_marks.is_active() {
+                                    Some(&raster_marks)
+                                } else {
+                                    None
+                                },
+                            )
+                            .map_err(|e| e.to_string())?
+                        };
                     Ok(json!({
                         "path": out_pb,
                         "bytesWritten": written,
-                        "width": rendered.frame.width * factor,
-                        "height": rendered.frame.height * factor,
+                        "width": final_w,
+                        "height": final_h,
                         "renderMs": rendered.render_ms,
                     }))
                 }

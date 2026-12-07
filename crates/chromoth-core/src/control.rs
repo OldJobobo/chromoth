@@ -798,6 +798,7 @@ pub fn engine_schema_json() -> Value {
         obj.insert("noirAtmosphereModes".into(), serde_json::json!(["venetian_blinds", "searchlight", "light_pillars", "rain_lens", "light_leak"]));
         obj.insert("heatFractureModes".into(), serde_json::json!(["schlieren_haze", "shattered_glass", "kintsugi_gold"]));
         obj.insert("displayOpticsModes".into(), serde_json::json!(["fiber_optic", "trinitron_grille", "oled_pentile", "e_ink_stipple", "dichroic_glass"]));
+        obj.insert("cropMarkStyles".into(), serde_json::json!(["none", "standard", "japanese_tonbo"]));
         obj.insert("temporalPatterns".into(), serde_json::json!([
             "blue_noise_shift",
             "bayer_phase_offset",

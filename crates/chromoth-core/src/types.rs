@@ -542,6 +542,60 @@ pub enum SignalFaultMode {
     PictureWall,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CropMarkStyle {
+    #[default]
+    None,
+    Standard,
+    JapaneseTonbo,
+}
+
+fn default_print_dpi() -> f32 {
+    300.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrintMarksConfig {
+    #[serde(default)]
+    pub crop_marks: CropMarkStyle,
+    /// Bleed margin outside trim box in millimeters (0.0..=15.0).
+    #[serde(default)]
+    pub bleed_mm: f32,
+    /// Print resolution used to convert bleed/marks millimeters into pixels (72.0..=1200.0).
+    #[serde(default = "default_print_dpi")]
+    pub dpi: f32,
+    /// Include 4-edge registration crosshairs (or center tonbo in Japanese mode) when crop marks are active.
+    #[serde(default = "default_true")]
+    pub registration_marks: bool,
+    /// Draw a subtle hairline trim-box guide along the cut boundary.
+    #[serde(default)]
+    pub show_trim_box: bool,
+    /// Optional slug sheet paper background RGB for raster exports (defaults to pure white).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper_color: Option<[u8; 3]>,
+}
+
+impl Default for PrintMarksConfig {
+    fn default() -> Self {
+        Self {
+            crop_marks: CropMarkStyle::None,
+            bleed_mm: 0.0,
+            dpi: 300.0,
+            registration_marks: true,
+            show_trim_box: false,
+            paper_color: None,
+        }
+    }
+}
+
+impl PrintMarksConfig {
+    pub fn is_active(&self) -> bool {
+        self.crop_marks != CropMarkStyle::None || self.bleed_mm > 0.0 || self.show_trim_box
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EffectParams {

@@ -39,6 +39,7 @@ export interface SignalChainBarProps {
   agentAction: string | null;
   controlSocket: string;
   busyAction: string | null;
+  printMarksEnabled?: boolean;
   lastAnimExport: LastAnimExport | null;
   animExportProgress: AnimationExportProgress | null;
   onFocusModule: (moduleKey: string) => void;
@@ -264,6 +265,7 @@ function SignalChainBarImpl({
   agentAction,
   controlSocket,
   busyAction,
+  printMarksEnabled = false,
   lastAnimExport,
   animExportProgress,
   onFocusModule,
@@ -788,6 +790,22 @@ function SignalChainBarImpl({
               >
                 <ImageIcon size={13} />
                 <span>Export PNG (Current Frame)…</span>
+                {printMarksEnabled && (
+                  <span
+                    style={{
+                      fontSize: 9,
+                      fontWeight: 700,
+                      letterSpacing: "0.06em",
+                      padding: "1px 4px",
+                      borderRadius: 3,
+                      background: "var(--accent-dim)",
+                      border: "1px solid var(--accent-border)",
+                      color: "var(--accent)",
+                    }}
+                  >
+                    MARKS
+                  </span>
+                )}
                 <kbd>PNG</kbd>
               </button>
               <button
@@ -798,7 +816,7 @@ function SignalChainBarImpl({
                 }}
               >
                 <Download size={13} />
-                <span>Image &amp; Vector Studio (PNG / JPG / WebP / SVG)…</span>
+                <span>Export Studio (PNG / SVG / Print Marks)…</span>
                 <kbd>Ctrl+E</kbd>
               </button>
               <button
@@ -882,6 +900,22 @@ function SignalChainBarImpl({
               >
                 <FileCode2 size={13} />
                 <span>SVG Risograph Spot Plates…</span>
+                {printMarksEnabled && (
+                  <span
+                    style={{
+                      fontSize: 9,
+                      fontWeight: 700,
+                      letterSpacing: "0.06em",
+                      padding: "1px 4px",
+                      borderRadius: 3,
+                      background: "var(--accent-dim)",
+                      border: "1px solid var(--accent-border)",
+                      color: "var(--accent)",
+                    }}
+                  >
+                    MARKS
+                  </span>
+                )}
                 <kbd>RISO</kbd>
               </button>
               <button

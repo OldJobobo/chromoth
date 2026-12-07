@@ -9,18 +9,19 @@ use chromoth_core::{
     build_rawvideo_mp4_ffmpeg_command, builtin_palettes, builtin_presets,
     config_needs_sequential_frames, cv_models_status, decode_image_bytes,
     default_control_socket_path, download_cv_model, effective_loop_blend, encode_png_bytes,
-    engine_schema_json, export_frame_to_svg, export_image_to_path, export_palette_bytes,
-    export_plotter_to_svg_with_palettes, export_riso_plates_to_svg_with_palettes, extract_palette,
-    generate_sample_image, get_compute_backend, import_palette_bytes, import_preset_bytes,
-    load_project_file, ping_pong_sequence, probe_gpu_backend, probe_hw_h264_encoder,
-    read_regular_file_bounded, render_ascii_text, render_frame_at_time, render_frame_deterministic,
-    render_frame_profiled, render_frame_with_context, render_generator_frame,
-    run_batch_processing, save_project_bytes, seamless_blend_weight, set_compute_backend,
-    snap_config_to_seamless_loop, validate_pipeline_config, write_bytes_atomic, BatchOutputFormat,
-    BatchResizeMode, ComputeBackend, ControlRequest, ControlResponse, CvModelId, ExportFormat,
-    HwEncodeMode, ImageFrame, LoopMode, Palette, PaletteExtractionMethod, PaletteFileFormat,
-    PipelineConfig, QuantizeMode, RenderMode, SvgExportMode, VideoFrameContext,
-    MAX_PRESET_FILE_BYTES,
+    engine_schema_json, export_frame_to_svg, export_image_to_path,
+    export_image_to_path_with_marks, export_palette_bytes, export_plotter_to_svg_with_palettes,
+    export_riso_plates_to_svg_with_palettes, export_riso_plates_to_svg_with_print_marks,
+    extract_palette, generate_sample_image, get_compute_backend, import_palette_bytes,
+    import_preset_bytes, load_project_file, ping_pong_sequence, probe_gpu_backend,
+    probe_hw_h264_encoder, read_regular_file_bounded, render_ascii_text, render_frame_at_time,
+    render_frame_deterministic, render_frame_profiled, render_frame_with_context,
+    render_generator_frame, run_batch_processing, save_project_bytes, seamless_blend_weight,
+    set_compute_backend, snap_config_to_seamless_loop, validate_pipeline_config,
+    write_bytes_atomic, BatchOutputFormat, BatchResizeMode, ComputeBackend, ControlRequest,
+    ControlResponse, CropMarkStyle, CvModelId, ExportFormat, HwEncodeMode, ImageFrame, LoopMode,
+    Palette, PaletteExtractionMethod, PaletteFileFormat, PipelineConfig, PrintMarksConfig,
+    QuantizeMode, RenderMode, SvgExportMode, VideoFrameContext, MAX_PRESET_FILE_BYTES,
 };
 
 const MAX_CLI_ANIM_FRAMES: u32 = 18_000;
@@ -529,6 +530,18 @@ enum Commands {
         upscale: u32,
         #[arg(long, default_value_t = 0)]
         frame: u32,
+        /// Crop mark style for raster & svg-riso: none | standard | japanese_tonbo
+        #[arg(long)]
+        crop_marks: Option<String>,
+        /// Physical bleed allowance in millimeters (0.0..=15.0)
+        #[arg(long)]
+        bleed_mm: Option<f32>,
+        /// Print resolution DPI used for bleed/marks (72..=1200)
+        #[arg(long)]
+        dpi: Option<f32>,
+        /// Draw hairline trim-box guide on raster / svg-riso sheets
+        #[arg(long)]
+        trim_box: bool,
         #[arg(long)]
         json: bool,
     },
@@ -944,6 +957,10 @@ fn run(cli: Cli) -> Result<(), String> {
             format,
             upscale,
             frame,
+            crop_marks,
+            bleed_mm,
+            dpi,
+            trim_box,
             json: as_json,
         } => cmd_render(RenderArgs {
             input,
@@ -965,6 +982,10 @@ fn run(cli: Cli) -> Result<(), String> {
             format,
             upscale,
             frame,
+            crop_marks,
+            bleed_mm,
+            dpi,
+            trim_box,
             as_json,
         }),
         Commands::ExtractPalette {
@@ -1263,6 +1284,10 @@ struct RenderArgs {
     format: Option<String>,
     upscale: u32,
     frame: u32,
+    crop_marks: Option<String>,
+    bleed_mm: Option<f32>,
+    dpi: Option<f32>,
+    trim_box: bool,
     as_json: bool,
 }
 
@@ -1479,6 +1504,22 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
     }
     validate_pipeline_config(&cfg).map_err(|e| e.to_string())?;
 
+    let parsed_crop_marks: Option<CropMarkStyle> = match args.crop_marks.as_deref() {
+        Some(raw) => Some(
+            serde_json::from_value(Value::String(raw.trim().to_ascii_lowercase()))
+                .map_err(|_| format!("Invalid --crop-marks '{raw}' (expected none, standard, or japanese_tonbo)"))?,
+        ),
+        None => None,
+    };
+    let bleed_mm = args.bleed_mm.unwrap_or(0.0);
+    if !bleed_mm.is_finite() {
+        return Err(format!("Invalid --bleed-mm '{bleed_mm}' (must be finite)"));
+    }
+    let dpi = args.dpi.unwrap_or(300.0);
+    if !dpi.is_finite() {
+        return Err(format!("Invalid --dpi '{dpi}' (must be finite)"));
+    }
+
     let fmt_str = args
         .format
         .as_deref()
@@ -1510,12 +1551,22 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
             }
         }
         "svg-riso" | "svg_riso" | "svg-riso-plates" | "svg_riso_plates" => {
-            let svg = export_riso_plates_to_svg_with_palettes(
+            let crop_marks = parsed_crop_marks.unwrap_or(CropMarkStyle::Standard);
+            let marks = PrintMarksConfig {
+                crop_marks,
+                bleed_mm,
+                dpi,
+                registration_marks: crop_marks != CropMarkStyle::None || parsed_crop_marks.is_none(),
+                show_trim_box: args.trim_box,
+                paper_color: None,
+            };
+            let svg = export_riso_plates_to_svg_with_print_marks(
                 &source,
                 &cfg,
                 &extra_palettes,
                 args.frame,
-                true,
+                None,
+                &marks,
                 1,
             )
             .map_err(|e| e.to_string())?;
@@ -1713,16 +1764,34 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
             )
             .map_err(|e| e.to_string())?;
             let fmt = infer_export_format(&args.output, Some(&fmt_str))?;
-            let written = export_image_to_path(&out.frame, &args.output, fmt, args.upscale)
-                .map_err(|e| e.to_string())?;
+            let raster_marks = PrintMarksConfig {
+                crop_marks: parsed_crop_marks.unwrap_or(CropMarkStyle::None),
+                bleed_mm,
+                dpi,
+                registration_marks: true,
+                show_trim_box: args.trim_box,
+                paper_color: None,
+            };
+            let (written, final_w, final_h) = export_image_to_path_with_marks(
+                &out.frame,
+                &args.output,
+                fmt,
+                args.upscale,
+                if raster_marks.is_active() {
+                    Some(&raster_marks)
+                } else {
+                    None
+                },
+            )
+            .map_err(|e| e.to_string())?;
             if args.as_json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&json!({
                         "output": args.output,
                         "bytesWritten": written,
-                        "width": out.frame.width * args.upscale.clamp(1, 8),
-                        "height": out.frame.height * args.upscale.clamp(1, 8),
+                        "width": final_w,
+                        "height": final_h,
                         "gridWidth": out.grid_width,
                         "gridHeight": out.grid_height,
                         "renderMs": out.render_ms,
@@ -1733,8 +1802,8 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
                 println!(
                     "Rendered {} ({}x{}, {} bytes, {:.1} ms)",
                     args.output.display(),
-                    out.frame.width * args.upscale.clamp(1, 8),
-                    out.frame.height * args.upscale.clamp(1, 8),
+                    final_w,
+                    final_h,
                     written,
                     out.render_ms
                 );

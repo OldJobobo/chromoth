@@ -1,9 +1,12 @@
 use chromoth_core::{
-    apply_config_patch, build_effect_layer, builtin_presets, engine_schema_json,
-    export_riso_plates_to_svg, generate_sample_image, load_project_bytes, render_frame,
-    render_frame_at_time, riso_ink_catalog, save_project_bytes, CompositorBlend, CompositorConfig,
-    CompositorMask, EffectLayer, EffectParams, PipelineConfig, RenderMode, RisoPaperStock,
-    RisoScreenMode, RisoSeparationMode,
+    apply_config_patch, apply_print_marks_to_frame, build_effect_layer, builtin_presets,
+    compute_print_sheet_layout, decode_image_bytes, engine_schema_json,
+    export_image_to_path_with_marks, export_riso_plates_to_svg,
+    export_riso_plates_to_svg_with_print_marks, generate_sample_image, load_project_bytes,
+    render_frame, render_frame_at_time, riso_ink_catalog, save_project_bytes, CompositorBlend,
+    CompositorConfig, CompositorMask, CropMarkStyle, EffectLayer, EffectParams, ExportFormat,
+    ImageFrame, PipelineConfig, PrintMarksConfig, RenderMode, RisoPaperStock, RisoScreenMode,
+    RisoSeparationMode,
 };
 use serde_json::json;
 
@@ -491,4 +494,180 @@ fn print_boil_and_riso_drum_drift_animate_and_loop_over_48_frames() {
     assert_eq!(f0.frame.rgba, f1.frame.rgba);
     assert_ne!(f0.frame.rgba, f2.frame.rgba);
     assert_eq!(f0.frame.rgba, f48.frame.rgba);
+}
+
+#[test]
+fn print_marks_bleed_and_japanese_tonbo_raster_and_svg() {
+    let trim_w = 120u32;
+    let trim_h = 80u32;
+
+    // 1. compute_print_sheet_layout exact math at 300 DPI, 3mm bleed
+    for style in [CropMarkStyle::Standard, CropMarkStyle::JapaneseTonbo] {
+        let marks = PrintMarksConfig {
+            crop_marks: style,
+            bleed_mm: 3.0,
+            dpi: 300.0,
+            registration_marks: true,
+            show_trim_box: true,
+            paper_color: None,
+        };
+        let layout = compute_print_sheet_layout(trim_w, trim_h, &marks);
+        assert_eq!(layout.bleed_px, 35);
+        assert_eq!(layout.slug_px, 118);
+        assert_eq!(layout.total_w, trim_w as usize + 2 * (35 + 118));
+        assert_eq!(layout.total_h, trim_h as usize + 2 * (35 + 118));
+        assert_eq!(layout.trim_x0, 35 + 118);
+        assert_eq!(layout.trim_y0, 35 + 118);
+    }
+
+    // 2. Raster apply_print_marks_to_frame + export_image_to_path_with_marks
+    // Use distinct solid border colors so edge mirroring into bleed is unmistakable
+    let mut artwork = ImageFrame::new(trim_w, trim_h, vec![0u8; (trim_w * trim_h * 4) as usize]).unwrap();
+    for y in 0..trim_h {
+        for x in 0..trim_w {
+            let i = ((y * trim_w + x) * 4) as usize;
+            let rgb = if x < 16 {
+                [215, 45, 55]
+            } else if x >= trim_w - 16 {
+                [35, 110, 220]
+            } else {
+                [235, 210, 90]
+            };
+            artwork.rgba[i] = rgb[0];
+            artwork.rgba[i + 1] = rgb[1];
+            artwork.rgba[i + 2] = rgb[2];
+            artwork.rgba[i + 3] = 255;
+        }
+    }
+
+    let tonbo_marks = PrintMarksConfig {
+        crop_marks: CropMarkStyle::JapaneseTonbo,
+        bleed_mm: 3.0,
+        dpi: 300.0,
+        registration_marks: true,
+        show_trim_box: true,
+        paper_color: None,
+    };
+    let layout = compute_print_sheet_layout(trim_w, trim_h, &tonbo_marks);
+    let sheet = apply_print_marks_to_frame(&artwork, &tonbo_marks).unwrap();
+    assert_eq!(sheet.width as usize, layout.total_w);
+    assert_eq!(sheet.height as usize, layout.total_h);
+
+    // Check left bleed zone mirrors the left red border (16px wide) and yellow interior beyond 16px,
+    // and right bleed mirrors the right blue border
+    let mid_y = layout.trim_y0 + (trim_h as usize) / 2;
+    let left_bleed_near = layout.trim_x0 - 4; // mirrors to x=3 (red border)
+    let left_bleed_far = layout.trim_x0 - 20; // mirrors to x=19 (yellow interior)
+    let right_bleed_near = layout.trim_x0 + trim_w as usize + 4; // mirrors to x=trim_w-5 (blue border)
+    let lb_i = (mid_y * sheet.width as usize + left_bleed_near) * 4;
+    let lbf_i = (mid_y * sheet.width as usize + left_bleed_far) * 4;
+    let rb_i = (mid_y * sheet.width as usize + right_bleed_near) * 4;
+    assert_eq!(
+        &sheet.rgba[lb_i..lb_i + 3],
+        &[215, 45, 55],
+        "Near left bleed zone should mirror left edge color"
+    );
+    assert_eq!(
+        &sheet.rgba[lbf_i..lbf_i + 3],
+        &[235, 210, 90],
+        "Outer left bleed zone should mirror interior color beyond border width"
+    );
+    assert_eq!(
+        &sheet.rgba[rb_i..rb_i + 3],
+        &[35, 110, 220],
+        "Near right bleed zone should mirror right edge color"
+    );
+
+    // Check dark crop marks exist in the slug margin (outside the bleed box)
+    let mut dark_slug_pixels = 0usize;
+    for y in 0..sheet.height as usize {
+        for x in 0..sheet.width as usize {
+            let in_bleed = x >= layout.bleed_x0
+                && x < layout.bleed_x0 + layout.bleed_w
+                && y >= layout.bleed_y0
+                && y < layout.bleed_y0 + layout.bleed_h;
+            if !in_bleed {
+                let i = (y * sheet.width as usize + x) * 4;
+                if sheet.rgba[i] < 40 && sheet.rgba[i + 1] < 40 && sheet.rgba[i + 2] < 40 {
+                    dark_slug_pixels += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        dark_slug_pixels > 200,
+        "Expected dark tonbo/registration marks in slug margin, found {dark_slug_pixels}"
+    );
+
+    // Export PNG with print marks and verify decoded dimensions match sheet
+    let tmp_png = std::env::temp_dir().join(format!(
+        "chromoth_print_marks_{}.png",
+        std::process::id()
+    ));
+    let (bytes_written, final_w, final_h) =
+        export_image_to_path_with_marks(&artwork, &tmp_png, ExportFormat::Png, 1, Some(&tonbo_marks))
+            .unwrap();
+    assert!(bytes_written > 0);
+    assert_eq!(final_w as usize, layout.total_w);
+    assert_eq!(final_h as usize, layout.total_h);
+    let png_bytes = std::fs::read(&tmp_png).unwrap();
+    let _ = std::fs::remove_file(&tmp_png);
+    let decoded = decode_image_bytes(&png_bytes).unwrap();
+    assert_eq!(decoded.width, final_w);
+    assert_eq!(decoded.height, final_h);
+
+    // 3. SVG Risograph export with JapaneseTonbo + Standard + legacy compatibility
+    let riso_src = generate_sample_image(80, 60);
+    let mut riso_cfg = PipelineConfig::default();
+    riso_cfg.mode = RenderMode::Risograph;
+
+    let svg_tonbo = export_riso_plates_to_svg_with_print_marks(
+        &riso_src,
+        &riso_cfg,
+        &[],
+        0,
+        None,
+        &tonbo_marks,
+        2,
+    )
+    .unwrap();
+    assert!(svg_tonbo.layer_count >= 1);
+    assert!(svg_tonbo.svg.contains(r#"data-bleed-mm="3.00""#));
+    assert!(svg_tonbo.svg.contains(r#"data-dpi="300""#));
+    assert!(svg_tonbo.svg.contains(r#"data-trim-box="#));
+    assert!(svg_tonbo.svg.contains(r#"data-style="japanese_tonbo""#));
+    assert!(svg_tonbo.svg.contains(r#"<g id="crop_marks""#));
+    assert!(svg_tonbo.svg.contains(r#"<g id="registration_marks""#));
+    assert!(svg_tonbo.svg.contains(r#"<g id="trim_box""#));
+    assert!(svg_tonbo.svg.contains(r#"<g id="drum_"#));
+
+    let std_marks = PrintMarksConfig {
+        crop_marks: CropMarkStyle::Standard,
+        bleed_mm: 5.0,
+        dpi: 150.0,
+        registration_marks: true,
+        show_trim_box: false,
+        paper_color: None,
+    };
+    let std_layout = compute_print_sheet_layout(riso_src.width, riso_src.height, &std_marks);
+    let svg_std = export_riso_plates_to_svg_with_print_marks(
+        &riso_src,
+        &riso_cfg,
+        &[],
+        0,
+        None,
+        &std_marks,
+        2,
+    )
+    .unwrap();
+    assert!(svg_std
+        .svg
+        .contains(&format!(r#"width="{}" height="{}""#, std_layout.total_w, std_layout.total_h)));
+    assert!(svg_std.svg.contains(r#"data-bleed-mm="5.00""#));
+    assert!(svg_std.svg.contains(r#"data-dpi="150""#));
+    assert!(svg_std.svg.contains(r#"data-style="standard""#));
+
+    // Legacy export_riso_plates_to_svg compatibility
+    let legacy_svg = export_riso_plates_to_svg(&riso_src, &riso_cfg, true, 2).unwrap();
+    assert!(legacy_svg.svg.contains(r#"<g id="registration_marks""#));
 }

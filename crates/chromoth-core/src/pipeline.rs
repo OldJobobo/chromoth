@@ -909,14 +909,34 @@ pub fn export_image_to_path(
     format: ExportFormat,
     upscale_factor: u32,
 ) -> Result<u64, DitherError> {
+    export_image_to_path_with_marks(frame, path, format, upscale_factor, None)
+        .map(|(bytes, _, _)| bytes)
+}
+
+/// Exports an `ImageFrame` to disk with optional lossless upscaling and print bleed / crop marks.
+/// Returns `(bytes_written, final_width, final_height)`.
+pub fn export_image_to_path_with_marks(
+    frame: &ImageFrame,
+    path: &Path,
+    format: ExportFormat,
+    upscale_factor: u32,
+    print_marks: Option<&crate::types::PrintMarksConfig>,
+) -> Result<(u64, u32, u32), DitherError> {
     let factor = upscale_factor.clamp(1, 8);
     let (out_w, out_h) = validate_export_memory_budget(frame.width, frame.height, factor)?;
-    let export_frame = if factor > 1 {
+    let mut export_frame = if factor > 1 {
         let rgba = upscale_nearest(&frame.rgba, frame.width, frame.height, out_w, out_h, factor);
         ImageFrame::new(out_w, out_h, rgba)?
     } else {
         frame.clone()
     };
+
+    if let Some(marks) = print_marks.filter(|m| m.is_active()) {
+        export_frame = crate::print_marks::apply_print_marks_to_frame(&export_frame, marks)?;
+    }
+
+    let final_w = export_frame.width;
+    let final_h = export_frame.height;
 
     let bytes = match format {
         ExportFormat::Png => {
@@ -929,8 +949,8 @@ pub fn export_image_to_path(
             encoder
                 .write_image(
                     &export_frame.rgba,
-                    export_frame.width,
-                    export_frame.height,
+                    final_w,
+                    final_h,
                     ColorType::Rgba8.into(),
                 )
                 .map_err(|e| DitherError::EncodeError(e.to_string()))?;
@@ -938,7 +958,7 @@ pub fn export_image_to_path(
         }
         ExportFormat::Jpg { quality } => {
             // Composite over opaque black for RGB JPEG output
-            let mut rgb = Vec::with_capacity((export_frame.width * export_frame.height * 3) as usize);
+            let mut rgb = Vec::with_capacity((final_w * final_h * 3) as usize);
             for px in export_frame.rgba.chunks_exact(4) {
                 let a = px[3] as f32 / 255.0;
                 rgb.push((px[0] as f32 * a).round() as u8);
@@ -948,22 +968,13 @@ pub fn export_image_to_path(
             let mut buf = Vec::new();
             let mut encoder = JpegEncoder::new_with_quality(&mut buf, quality.clamp(1, 100));
             encoder
-                .encode(
-                    &rgb,
-                    export_frame.width,
-                    export_frame.height,
-                    ColorType::Rgb8.into(),
-                )
+                .encode(&rgb, final_w, final_h, ColorType::Rgb8.into())
                 .map_err(|e| DitherError::EncodeError(e.to_string()))?;
             buf
         }
         ExportFormat::Webp => {
-            let img = image::RgbaImage::from_raw(
-                export_frame.width,
-                export_frame.height,
-                export_frame.rgba,
-            )
-            .ok_or_else(|| DitherError::EncodeError("Invalid RGBA buffer".into()))?;
+            let img = image::RgbaImage::from_raw(final_w, final_h, export_frame.rgba)
+                .ok_or_else(|| DitherError::EncodeError("Invalid RGBA buffer".into()))?;
             let mut cursor = Cursor::new(Vec::new());
             img.write_to(&mut cursor, ImageFormat::WebP)
                 .map_err(|e| DitherError::EncodeError(e.to_string()))?;
@@ -971,5 +982,6 @@ pub fn export_image_to_path(
         }
     };
 
-    write_bytes_atomic(path, &bytes)
+    let bytes_written = write_bytes_atomic(path, &bytes)?;
+    Ok((bytes_written, final_w, final_h))
 }
