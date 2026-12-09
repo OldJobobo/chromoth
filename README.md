@@ -16,7 +16,32 @@ Designed around a tactile hardware-rack workflow with a pure `#000000` canvas, h
 
 ---
 
-## Output Showcase
+## `v0.4.0` Output Showcase
+
+Rendered directly with `chromoth --backend gpu` using the new Analog Video Synth, CMYK Offset Press, Geometric Mosaic, Stackable Engine Layers, and Surface & Optical Shader Pack:
+
+| **Rutt-Etra 3D Scope (`SYN`)** | **CMYK Offset Rosette (`CMYK`)** | **Stacked Engine Layer (`SYN × PLOT`)** |
+| :---: | :---: | :---: |
+| ![Rutt-Etra 3D Scope](docs/assets/v040-rutt-etra.webp) | ![CMYK Offset Rosette](docs/assets/v040-cmyk-rosette.webp) | ![Stacked Engine Layer](docs/assets/v040-hybrid-engine.webp) |
+| **Filmed PVM CRT (`CRT`)** | **Delaunay Vector Mosaic (`MOS · SVG`)** | **Fluted Glass + Caustics (`OPTICS`)** |
+| ![Filmed PVM CRT](docs/assets/v040-filmed-pvm.webp) | ![Delaunay Vector Mosaic](docs/assets/v040-delaunay-mosaic.webp) | ![Fluted Glass + Caustics](docs/assets/v040-fluted-caustics.webp) |
+
+### Vulkan `wgpu` GPU vs. Rayon CPU (`chromoth bench`)
+
+Measured on an **AMD Radeon RX 6600 XT (RADV)** with deterministic CPU fallback when no Vulkan adapter is present:
+
+| Preset | Resolution | CPU (`ms` / FPS) | Vulkan GPU (`ms` / FPS) | Speedup |
+| --- | :---: | :---: | :---: | :---: |
+| **Rutt-Etra 3D Cyan Scope** | `1080p` | `276.9 ms` (3.6 fps) | **`18.0 ms` (55.5 fps)** | **15.4×** |
+| **Overdriven Analog Studio Chain** | `1080p` | `174.4 ms` (5.7 fps) | **`13.9 ms` (71.8 fps)** | **12.5×** |
+| **Midnight Rain Noir 800T** | `1080p` | `241.0 ms` (4.1 fps) | **`27.4 ms` (36.5 fps)** | **8.8×** |
+| **Rutt-Etra 3D Cyan Scope** | `4K` | `1112.2 ms` (0.9 fps) | **`75.9 ms` (13.2 fps)** | **14.7×** |
+| **Overdriven Analog Studio Chain** | `4K` | `719.9 ms` (1.4 fps) | **`49.4 ms` (20.3 fps)** | **14.6×** |
+| **Filmed PVM CRT + Degauss** | `4K` | `488.3 ms` (2.0 fps) | **`56.2 ms` (17.8 fps)** | **8.7×** |
+
+---
+
+## Classic Print, Plotter & Dither Showcase
 
 All six renders below were generated directly from a single source artwork using the `chromoth` CLI engine:
 
