@@ -25,7 +25,15 @@ export function ExportModal({
   onExportAsciiTxt,
 }: ExportModalProps) {
   const [kind, setKind] = useState<
-    "png" | "jpg" | "webp" | "svg_black" | "svg_color" | "svg_riso" | "svg_plotter" | "ascii_txt"
+    | "png"
+    | "jpg"
+    | "webp"
+    | "svg_black"
+    | "svg_color"
+    | "svg_riso"
+    | "svg_plotter"
+    | "svg_mosaic"
+    | "ascii_txt"
   >("png");
   const [jpgQuality, setJpgQuality] = useState(92);
   const [upscale, setUpscale] = useState(1);
@@ -37,7 +45,8 @@ export function ExportModal({
     kind === "svg_black" ||
     kind === "svg_color" ||
     kind === "svg_riso" ||
-    kind === "svg_plotter";
+    kind === "svg_plotter" ||
+    kind === "svg_mosaic";
   const isText = kind === "ascii_txt";
 
   const mountedRef = useRef(true);
@@ -65,6 +74,8 @@ export function ExportModal({
       onExportSvg({ mode: "riso_plates", registrationMarks: risoRegMarks });
     } else if (kind === "svg_plotter") {
       onExportSvg({ mode: "plotter_strokes" });
+    } else if (kind === "svg_mosaic") {
+      onExportSvg({ mode: "mosaic_polygons" });
     } else {
       const format: ExportFormat =
         kind === "jpg" ? { format: "jpg", quality: jpgQuality } : { format: kind };
@@ -127,7 +138,7 @@ export function ExportModal({
           <div className="control-label-line">
             <span>Output Format</span>
           </div>
-          <div className="upscale-grid" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
+          <div className="upscale-grid" style={{ gridTemplateColumns: "repeat(3, 1fr)" }}>
             {(
               [
                 ["png", "PNG"],
@@ -138,6 +149,7 @@ export function ExportModal({
                 ["svg_color", "SVG Color"],
                 ["svg_riso", "SVG Riso"],
                 ["svg_plotter", "SVG Plot"],
+                ["svg_mosaic", "SVG Mosaic"],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -217,6 +229,12 @@ export function ExportModal({
         {kind === "svg_plotter" && (
           <div className="algo-desc">
             Exports true stroke-based vector primitives (<code>&lt;path fill="none" stroke="..."/&gt;</code> and <code>&lt;circle/&gt;</code>) sorted by nearest-neighbor travel distance for AxiDraw &amp; pen plotters.
+          </div>
+        )}
+
+        {kind === "svg_mosaic" && (
+          <div className="algo-desc">
+            Exports clean vector polygon facets (<code>Voronoi</code>, <code>Delaunay</code>, <code>Stained Glass</code>, or <code>Isometric</code> 3D prisms) with active Mosaic grout &amp; Palette Bank colors.
           </div>
         )}
 

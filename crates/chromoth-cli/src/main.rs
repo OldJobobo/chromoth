@@ -6,18 +6,20 @@ use std::time::Instant;
 use clap::{Parser, Subcommand};
 use chromoth_core::{
     algorithm_registry, apply_config_patch, ascii_charsets, blend_frames_rgba, build_effect_layer,
-    builtin_palettes, builtin_presets, config_needs_sequential_frames, cv_models_status,
-    decode_image_bytes, default_control_socket_path, download_cv_model, effective_loop_blend,
-    engine_schema_json, export_frame_to_svg,
-    export_image_to_path, export_palette_bytes, export_plotter_to_svg_with_palettes,
-    export_riso_plates_to_svg_with_palettes, extract_palette, generate_sample_image,
-    import_palette_bytes, import_preset_bytes, load_project_file, ping_pong_sequence,
+    build_rawvideo_mp4_ffmpeg_command, builtin_palettes, builtin_presets,
+    config_needs_sequential_frames, cv_models_status, decode_image_bytes,
+    default_control_socket_path, download_cv_model, effective_loop_blend, encode_png_bytes,
+    engine_schema_json, export_frame_to_svg, export_image_to_path, export_palette_bytes,
+    export_plotter_to_svg_with_palettes, export_riso_plates_to_svg_with_palettes, extract_palette,
+    generate_sample_image, get_compute_backend, import_palette_bytes, import_preset_bytes,
+    load_project_file, ping_pong_sequence, probe_gpu_backend, probe_hw_h264_encoder,
     read_regular_file_bounded, render_ascii_text, render_frame_at_time, render_frame_deterministic,
-    render_frame_with_context, render_generator_frame, run_batch_processing, save_project_bytes,
-    seamless_blend_weight, snap_config_to_seamless_loop, validate_pipeline_config,
-    write_bytes_atomic, BatchOutputFormat, BatchResizeMode, ControlRequest, ControlResponse,
-    CvModelId, ExportFormat, ImageFrame, LoopMode, Palette, PaletteExtractionMethod,
-    PaletteFileFormat, PipelineConfig, QuantizeMode, RenderMode, SvgExportMode, VideoFrameContext,
+    render_frame_profiled, render_frame_with_context, render_generator_frame,
+    run_batch_processing, save_project_bytes, seamless_blend_weight, set_compute_backend,
+    snap_config_to_seamless_loop, validate_pipeline_config, write_bytes_atomic, BatchOutputFormat,
+    BatchResizeMode, ComputeBackend, ControlRequest, ControlResponse, CvModelId, ExportFormat,
+    HwEncodeMode, ImageFrame, LoopMode, Palette, PaletteExtractionMethod, PaletteFileFormat,
+    PipelineConfig, QuantizeMode, RenderMode, SvgExportMode, VideoFrameContext,
     MAX_PRESET_FILE_BYTES,
 };
 
@@ -452,6 +454,10 @@ struct Cli {
     #[arg(long, global = true)]
     socket: Option<PathBuf>,
 
+    /// Compute backend preference: auto | gpu | cpu
+    #[arg(long, global = true, default_value = "auto")]
+    backend: String,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -490,7 +496,7 @@ enum Commands {
         /// RFC 7396 JSON merge patch applied onto PipelineConfig
         #[arg(long)]
         patch: Option<String>,
-        /// Render mode: dither | ascii | shape_shifter
+        /// Render mode: direct | dither | analog_synth | cmyk_press | mosaic | ascii | shape_shifter | risograph | plotter
         #[arg(long)]
         mode: Option<String>,
         #[arg(long)]
@@ -516,7 +522,7 @@ enum Commands {
         /// Append one or more post-FX layers by kind (e.g. --effect epsilon_glow --effect chromatic_aberration)
         #[arg(long = "effect")]
         effects: Vec<String>,
-        /// Output format: png | jpg | webp | svg-black | svg-color | txt (inferred from extension if omitted)
+        /// Output format: png | jpg | webp | svg-black | svg-color | svg-riso | svg-plotter | svg-mosaic | txt (inferred from extension if omitted)
         #[arg(long)]
         format: Option<String>,
         #[arg(long, default_value_t = 1)]
@@ -560,7 +566,7 @@ enum Commands {
         palette: Option<String>,
         #[arg(long)]
         depth: Option<u32>,
-        /// png | jpg | webp | svg-black | svg-color | svg-riso | svg-plotter | txt
+        /// png | jpg | webp | svg-black | svg-color | svg-riso | svg-plotter | svg-mosaic | txt
         #[arg(long, default_value = "png")]
         format: String,
         #[arg(long)]
@@ -613,6 +619,9 @@ enum Commands {
         /// x264 preset (medium | slow | slower | veryslow)
         #[arg(long, default_value = "veryslow")]
         x264_preset: String,
+        /// Hardware H.264 encode preference (auto | off)
+        #[arg(long, default_value = "auto")]
+        hw_encode: String,
         /// Loop mode: normal | seamless_crossfade | ping_pong
         #[arg(long)]
         loop_mode: Option<String>,
@@ -642,6 +651,44 @@ enum Commands {
     Live {
         #[command(subcommand)]
         action: LiveAction,
+    },
+
+    /// Benchmark per-stage render latency across resolutions and canonical presets
+    Bench {
+        /// Comma-separated resolution tiers (720p, 1080p, 4k, or WxH)
+        #[arg(long, default_value = "720p,1080p,4k")]
+        sizes: String,
+        /// Optional comma-separated preset IDs (defaults to 6 canonical presets)
+        #[arg(long)]
+        presets: Option<String>,
+        /// Measured iterations per (size, preset)
+        #[arg(long, default_value_t = 3)]
+        iterations: u32,
+        /// Warmup iterations excluded from averages
+        #[arg(long, default_value_t = 1)]
+        warmup: u32,
+        /// Measure fast lossless PNG encode time per frame alongside rendering
+        #[arg(long)]
+        include_encode: bool,
+        /// Optional JSON output path for saving benchmark baseline reports
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Optional baseline JSON report path to compare against and print speedup multipliers
+        #[arg(long)]
+        compare: Option<PathBuf>,
+        /// Print machine-readable JSON report to stdout
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Display engine, GPU Vulkan adapter, and hardware video encode telemetry
+    Info {
+        /// Focus output on GPU adapter & compute backend capabilities
+        #[arg(long)]
+        gpu: bool,
+        /// Print machine-readable JSON
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -739,7 +786,7 @@ enum LiveAction {
         #[arg(long)]
         max_dim: Option<u32>,
     },
-    /// Export the current live desktop state (png, jpg, webp, svg-black, svg-color, txt)
+    /// Export the current live desktop state (png, jpg, webp, svg-black, svg-color, svg-riso, svg-plotter, svg-mosaic, txt)
     Export {
         #[arg(short, long)]
         output: PathBuf,
@@ -794,6 +841,8 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<(), String> {
+    let backend = ComputeBackend::parse_str(&cli.backend)?;
+    set_compute_backend(backend);
     let sock_path = cli.socket.unwrap_or_else(default_control_socket_path);
 
     match cli.command {
@@ -967,6 +1016,7 @@ fn run(cli: Cli) -> Result<(), String> {
             scale_flags,
             crf,
             x264_preset,
+            hw_encode,
             loop_mode,
             loop_blend,
             snap_loop,
@@ -989,6 +1039,7 @@ fn run(cli: Cli) -> Result<(), String> {
             scale_flags,
             crf,
             x264_preset,
+            hw_encode: HwEncodeMode::parse_str(&hw_encode)?,
             loop_mode,
             loop_blend,
             snap_loop,
@@ -1080,6 +1131,26 @@ fn run(cli: Cli) -> Result<(), String> {
             }
         },
         Commands::Live { action } => cmd_live(&sock_path, action),
+        Commands::Bench {
+            sizes,
+            presets,
+            iterations,
+            warmup,
+            include_encode,
+            output,
+            compare,
+            json: as_json,
+        } => cmd_bench(
+            &sizes,
+            presets.as_deref(),
+            iterations,
+            warmup,
+            include_encode,
+            output.as_deref(),
+            compare.as_deref(),
+            as_json,
+        ),
+        Commands::Info { gpu, json: as_json } => cmd_info(gpu, as_json),
     }
 }
 
@@ -1361,7 +1432,7 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
 
     if let Some(m) = args.mode {
         cfg.mode = serde_json::from_value(Value::String(m))
-            .map_err(|_| "Invalid --mode (expected dither, ascii, shape_shifter, risograph, or plotter)")?;
+            .map_err(|_| "Invalid --mode (expected direct, dither, analog_synth, cmyk_press, mosaic, ascii, shape_shifter, risograph, or plotter)")?;
     }
     if let Some(a) = args.algorithm {
         cfg.algorithm.id = serde_json::from_value(Value::String(a.clone()))
@@ -1496,7 +1567,60 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
                 );
             }
         }
+        "svg-mosaic" | "svg_mosaic" | "svg-mosaic-polygons" | "svg_mosaic_polygons" => {
+            let svg = chromoth_core::export_mosaic_to_svg(&source, &cfg, &extra_palettes)
+                .map_err(|e| e.to_string())?;
+            write_bytes_atomic(&args.output, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
+            if args.as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "output": args.output,
+                        "format": "svg-mosaic",
+                        "bytesWritten": svg.svg.len(),
+                        "layerCount": svg.layer_count,
+                        "contourCount": svg.contour_count,
+                    }))
+                    .map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "Wrote Mosaic SVG {} ({} layers, {} polygons, {} bytes)",
+                    args.output.display(),
+                    svg.layer_count,
+                    svg.contour_count,
+                    svg.svg.len(),
+                );
+            }
+        }
         "svg" | "svg-black" | "svg_black" | "svg-color" | "svg_color" => {
+            if cfg.mode == RenderMode::Mosaic {
+                let svg = chromoth_core::export_mosaic_to_svg(&source, &cfg, &extra_palettes)
+                    .map_err(|e| e.to_string())?;
+                write_bytes_atomic(&args.output, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
+                if args.as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "output": args.output,
+                            "format": "svg-mosaic",
+                            "bytesWritten": svg.svg.len(),
+                            "layerCount": svg.layer_count,
+                            "contourCount": svg.contour_count,
+                        }))
+                        .map_err(|e| e.to_string())?
+                    );
+                } else {
+                    println!(
+                        "Wrote Mosaic SVG {} ({} layers, {} polygons, {} bytes)",
+                        args.output.display(),
+                        svg.layer_count,
+                        svg.contour_count,
+                        svg.svg.len(),
+                    );
+                }
+                return Ok(());
+            }
             if cfg.mode == RenderMode::Plotter {
                 let svg = export_plotter_to_svg_with_palettes(
                     &source,
@@ -1618,7 +1742,7 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
         }
         other => {
             return Err(format!(
-                "Unsupported output format '{other}' (expected png, jpg, webp, svg, svg-black, svg-color, svg-riso, svg-plotter, or txt)"
+                "Unsupported output format '{other}' (expected png, jpg, webp, svg, svg-black, svg-color, svg-riso, svg-plotter, svg-mosaic, or txt)"
             ));
         }
     }
@@ -1642,6 +1766,7 @@ struct RenderLoopArgs {
     scale_flags: String,
     crf: u32,
     x264_preset: String,
+    hw_encode: HwEncodeMode,
     loop_mode: Option<String>,
     loop_blend: Option<u32>,
     snap_loop: bool,
@@ -1899,46 +2024,24 @@ fn cmd_render_loop(args: RenderLoopArgs) -> Result<(), String> {
 
     let size_arg = format!("{render_w}x{render_h}");
     let fps_str = format!("{fps:.3}");
-    let crf_str = args.crf.to_string();
     let x264_params = format!(
         "keyint={out_frame_count}:min-keyint={out_frame_count}:scenecut=0:bframes=8:ref=6:aq-mode=2"
     );
 
     let staged_video = StagedTempFile::new(&args.output)?;
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args([
-        "-y",
-        "-v",
-        "error",
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "rgba",
-        "-s",
-        &size_arg,
-        "-r",
+    let (mut cmd, active_encoder) = build_rawvideo_mp4_ffmpeg_command(
+        render_w,
+        render_h,
+        target_w,
+        target_h,
         &fps_str,
-        "-i",
-        "-",
-        "-an",
-        "-vf",
         &vf,
-        "-c:v",
-        "libx264",
-        "-profile:v",
-        "high",
-        "-crf",
-        &crf_str,
-        "-preset",
+        args.crf,
         &args.x264_preset,
-        "-x264-params",
-        &x264_params,
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-    ])
-    .arg(staged_video.temp_path());
+        Some(&x264_params),
+        args.hw_encode,
+        staged_video.temp_path(),
+    );
 
     let mut child = cmd
         .stdin(Stdio::piped())
@@ -2193,13 +2296,15 @@ fn cmd_render_loop(args: RenderLoopArgs) -> Result<(), String> {
                 "frames": out_frame_count,
                 "fps": fps,
                 "crf": args.crf,
+                "encoder": active_encoder.codec_name(),
+                "hardwareEncode": active_encoder.is_hardware(),
                 "elapsedMs": elapsed_ms,
             }))
             .unwrap()
         );
     } else {
         println!(
-            "Rendered loop {} ({}x{} -> {}x{}, {}f encoded / {}f source @ {}fps, {:.1} KiB, {:.1} s)",
+            "Rendered loop {} ({}x{} -> {}x{}, {}f encoded / {}f source @ {}fps, {}, {:.1} KiB, {:.1} s)",
             args.output.display(),
             render_w,
             render_h,
@@ -2208,6 +2313,7 @@ fn cmd_render_loop(args: RenderLoopArgs) -> Result<(), String> {
             out_frame_count,
             total_frames,
             fps,
+            active_encoder.codec_name(),
             video_bytes as f64 / 1024.0,
             elapsed_ms / 1000.0,
         );
@@ -2337,10 +2443,13 @@ fn cmd_batch(
         "svg-plotter" | "svg_plotter" | "svg-strokes" | "svg_strokes" => {
             BatchOutputFormat::SvgPlotter
         }
+        "svg-mosaic" | "svg_mosaic" | "svg-mosaic-polygons" | "svg_mosaic_polygons" => {
+            BatchOutputFormat::SvgMosaic
+        }
         "txt" | "ascii-txt" | "ascii_txt" => BatchOutputFormat::AsciiTxt,
         other => {
             return Err(format!(
-                "Unsupported batch format '{other}' (expected png, jpg, webp, svg-black, svg-color, svg-riso, svg-plotter, or txt)"
+                "Unsupported batch format '{other}' (expected png, jpg, webp, svg-black, svg-color, svg-riso, svg-plotter, svg-mosaic, or txt)"
             ));
         }
     };
@@ -2591,6 +2700,330 @@ fn send_unix_request(sock_path: &Path, req: &ControlRequest) -> Result<ControlRe
 #[cfg(not(unix))]
 fn send_unix_request(_sock_path: &Path, _req: &ControlRequest) -> Result<ControlResponse, String> {
     Err("Live Unix socket control is currently supported on Linux/macOS".into())
+}
+
+const DEFAULT_BENCH_PRESETS: &[&str] = &[
+    "builtin_cinestill_anamorphic",
+    "builtin_rain_noir_lens",
+    "builtin_kintsugi_gold_press",
+    "builtin_trinitron_macro_dichroic",
+    "builtin_brutalist_cv_hud",
+    "builtin_mac_1bit",
+];
+
+fn parse_bench_size(token: &str) -> Result<(String, u32, u32), String> {
+    let t = token.trim().to_ascii_lowercase();
+    match t.as_str() {
+        "720p" => Ok(("720p".into(), 1280, 720)),
+        "1080p" => Ok(("1080p".into(), 1920, 1080)),
+        "4k" | "2160p" => Ok(("4k".into(), 3840, 2160)),
+        _ => {
+            let (ws, hs) = t
+                .split_once('x')
+                .ok_or_else(|| format!("Invalid bench size '{token}' (expected 720p, 1080p, 4k, or WxH)"))?;
+            let w: u32 = ws
+                .parse()
+                .map_err(|_| format!("Invalid width in bench size '{token}'"))?;
+            let h: u32 = hs
+                .parse()
+                .map_err(|_| format!("Invalid height in bench size '{token}'"))?;
+            if w < 64 || h < 64 || w > 8192 || h > 8192 {
+                return Err(format!("Bench size '{token}' out of range (64..=8192)"));
+            }
+            Ok((format!("{w}x{h}"), w, h))
+        }
+    }
+}
+
+fn cmd_info(gpu_only: bool, as_json: bool) -> Result<(), String> {
+    let gpu = probe_gpu_backend();
+    let hw_video = probe_hw_h264_encoder();
+    if as_json {
+        let payload = if gpu_only {
+            serde_json::to_value(&gpu).map_err(|e| e.to_string())?
+        } else {
+            json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "backendPreference": get_compute_backend().as_str(),
+                "gpu": gpu,
+                "hwVideo": hw_video,
+            })
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+        );
+        return Ok(());
+    }
+    println!("Chromoth v{}", env!("CARGO_PKG_VERSION"));
+    println!("Compute Preference: {}", gpu.active_preference.as_str());
+    println!(
+        "GPU Adapter:        {} ({})",
+        if gpu.available { &gpu.name } else { "Unavailable (CPU fallback)" },
+        if gpu.available {
+            format!("{} / {}, max_tex={}px", gpu.backend, gpu.driver, gpu.max_texture_dimension_2d)
+        } else {
+            gpu.error.clone().unwrap_or_else(|| "cpu".into())
+        }
+    );
+    if !gpu_only {
+        println!(
+            "HW Video Encode:    {} ({})",
+            hw_video.encoder.codec_name(),
+            hw_video.label
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_bench(
+    sizes_arg: &str,
+    presets_arg: Option<&str>,
+    iterations: u32,
+    warmup: u32,
+    include_encode: bool,
+    output_path: Option<&Path>,
+    compare_path: Option<&Path>,
+    as_json: bool,
+) -> Result<(), String> {
+    let iters = iterations.max(1);
+    let sizes: Vec<(String, u32, u32)> = sizes_arg
+        .split(',')
+        .filter(|s| !s.trim().is_empty())
+        .map(parse_bench_size)
+        .collect::<Result<_, _>>()?;
+    if sizes.is_empty() {
+        return Err("At least one benchmark size is required".into());
+    }
+
+    let all_presets = builtin_presets();
+    let preset_ids: Vec<String> = match presets_arg {
+        Some(raw) => raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        None => DEFAULT_BENCH_PRESETS.iter().map(|s| (*s).to_string()).collect(),
+    };
+    if preset_ids.is_empty() {
+        return Err("At least one preset ID is required".into());
+    }
+
+    let mut selected = Vec::with_capacity(preset_ids.len());
+    for pid in &preset_ids {
+        let p = all_presets
+            .iter()
+            .find(|p| p.id == *pid)
+            .ok_or_else(|| format!("Unknown built-in preset '{pid}'"))?;
+        selected.push(p);
+    }
+
+    let mut rows = Vec::new();
+    for (label, w, h) in &sizes {
+        let source = generate_sample_image(*w, *h);
+        for preset in &selected {
+            for _ in 0..warmup {
+                let _ = render_frame_profiled(&source, &preset.config, &[], 0, None, None)
+                    .map_err(|e| e.to_string())?;
+            }
+
+            let mut sum_prepare = 0.0;
+            let mut sum_adjust = 0.0;
+            let mut sum_mode = 0.0;
+            let mut sum_effects = 0.0;
+            let mut sum_comp = 0.0;
+            let mut sum_total = 0.0;
+            let mut sum_encode = 0.0;
+            let mut primary_mode = String::new();
+            let mut layer_sums: Vec<(usize, String, String, f64)> = Vec::new();
+
+            for _ in 0..iters {
+                let (out, prof) =
+                    render_frame_profiled(&source, &preset.config, &[], 0, None, None)
+                        .map_err(|e| e.to_string())?;
+                sum_prepare += prof.prepare_ms;
+                sum_adjust += prof.pre_adjust_ms;
+                sum_mode += prof.primary_mode_ms;
+                sum_effects += prof.effects_total_ms;
+                sum_comp += prof.compositor_ms;
+                sum_total += prof.total_ms;
+                primary_mode = prof.primary_mode;
+
+                if layer_sums.is_empty() {
+                    for l in &prof.effect_layers {
+                        layer_sums.push((
+                            l.layer_index,
+                            l.effect.clone(),
+                            l.backend.clone(),
+                            l.elapsed_ms,
+                        ));
+                    }
+                } else {
+                    for (acc, l) in layer_sums.iter_mut().zip(prof.effect_layers.iter()) {
+                        acc.3 += l.elapsed_ms;
+                    }
+                }
+
+                if include_encode {
+                    let t_enc = Instant::now();
+                    let _ = encode_png_bytes(&out.frame).map_err(|e| e.to_string())?;
+                    sum_encode += t_enc.elapsed().as_secs_f64() * 1000.0;
+                }
+            }
+
+            let n = iters as f64;
+            let avg_total = sum_total / n;
+            let avg_encode = if include_encode {
+                Some(sum_encode / n)
+            } else {
+                None
+            };
+            let effect_breakdown: Vec<serde_json::Value> = layer_sums
+                .into_iter()
+                .map(|(idx, effect, backend, sum_ms)| {
+                    json!({
+                        "layerIndex": idx,
+                        "effect": effect,
+                        "backend": backend,
+                        "elapsedMs": (sum_ms / n * 100.0).round() / 100.0,
+                    })
+                })
+                .collect();
+
+            let row_backend = if effect_breakdown
+                .iter()
+                .any(|e| e.get("backend").and_then(|v| v.as_str()) == Some("gpu"))
+            {
+                "gpu"
+            } else {
+                "cpu"
+            };
+            rows.push(json!({
+                "size": label,
+                "width": w,
+                "height": h,
+                "presetId": preset.id,
+                "presetName": preset.name,
+                "backend": row_backend,
+                "iterations": iters,
+                "prepareMs": (sum_prepare / n * 100.0).round() / 100.0,
+                "preAdjustMs": (sum_adjust / n * 100.0).round() / 100.0,
+                "primaryMode": primary_mode,
+                "primaryModeMs": (sum_mode / n * 100.0).round() / 100.0,
+                "effectsTotalMs": (sum_effects / n * 100.0).round() / 100.0,
+                "compositorMs": (sum_comp / n * 100.0).round() / 100.0,
+                "totalMs": (avg_total * 100.0).round() / 100.0,
+                "fps": if avg_total > 0.0 { (1000.0 / avg_total * 10.0).round() / 10.0 } else { 0.0 },
+                "pngEncodeMs": avg_encode.map(|ms| (ms * 100.0).round() / 100.0),
+                "effectLayers": effect_breakdown,
+            }));
+        }
+    }
+
+    let gpu_info = probe_gpu_backend();
+    let backend_label = match get_compute_backend() {
+        ComputeBackend::Cpu => "cpu",
+        _ if gpu_info.available => "gpu",
+        _ => "cpu",
+    };
+
+    // Optional baseline comparison map keyed by (size, presetId) -> (totalMs, effectsTotalMs)
+    let mut baseline_map: std::collections::HashMap<(String, String), (f64, f64)> =
+        std::collections::HashMap::new();
+    if let Some(cmp_path) = compare_path {
+        let raw = std::fs::read_to_string(cmp_path)
+            .map_err(|e| format!("Failed to read baseline '{}': {e}", cmp_path.display()))?;
+        let val: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid baseline JSON '{}': {e}", cmp_path.display()))?;
+        if let Some(arr) = val.get("results").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let (Some(sz), Some(pid), Some(tot)) = (
+                    item.get("size").and_then(|v| v.as_str()),
+                    item.get("presetId").and_then(|v| v.as_str()),
+                    item.get("totalMs").and_then(|v| v.as_f64()),
+                ) {
+                    let fx = item
+                        .get("effectsTotalMs")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    baseline_map.insert((sz.to_string(), pid.to_string()), (tot, fx));
+                }
+            }
+        }
+    }
+
+    let report = json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "backend": backend_label,
+        "gpu": gpu_info,
+        "iterations": iters,
+        "warmup": warmup,
+        "includeEncode": include_encode,
+        "results": rows,
+    });
+
+    if let Some(out_path) = output_path {
+        let bytes = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
+        write_bytes_atomic(out_path, &bytes).map_err(|e| e.to_string())?;
+    }
+
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        let has_cmp = !baseline_map.is_empty();
+        println!(
+            "{:<7} {:<34} {:>8} {:>8} {:>9} {:>9} {:>7}{}{}",
+            "SIZE",
+            "PRESET",
+            "PREP ms",
+            "MODE ms",
+            "FX ms",
+            "TOTAL ms",
+            "FPS",
+            if include_encode { "  PNG ms" } else { "" },
+            if has_cmp { "  BASE ms  SPEEDUP" } else { "" },
+        );
+        let width_line = 87 + if include_encode { 8 } else { 0 } + if has_cmp { 18 } else { 0 };
+        println!("{}", "-".repeat(width_line));
+        for r in report["results"].as_array().unwrap() {
+            let sz = r["size"].as_str().unwrap_or("");
+            let pid = r["presetId"].as_str().unwrap_or("");
+            let tot = r["totalMs"].as_f64().unwrap_or(0.0);
+            let png_col = if include_encode {
+                format!("  {:>6.1}", r["pngEncodeMs"].as_f64().unwrap_or(0.0))
+            } else {
+                String::new()
+            };
+            let cmp_col = if has_cmp {
+                if let Some(&(base_tot, _)) = baseline_map.get(&(sz.to_string(), pid.to_string())) {
+                    let mult = if tot > 0.01 { base_tot / tot } else { 0.0 };
+                    format!("  {:>7.1}  {:>6.2}x", base_tot, mult)
+                } else {
+                    "      n/a      n/a".to_string()
+                }
+            } else {
+                String::new()
+            };
+            println!(
+                "{:<7} {:<34} {:>8.1} {:>8.1} {:>9.1} {:>9.1} {:>7.1}{}{}",
+                sz,
+                pid,
+                r["prepareMs"].as_f64().unwrap_or(0.0) + r["preAdjustMs"].as_f64().unwrap_or(0.0),
+                r["primaryModeMs"].as_f64().unwrap_or(0.0),
+                r["effectsTotalMs"].as_f64().unwrap_or(0.0),
+                tot,
+                r["fps"].as_f64().unwrap_or(0.0),
+                png_col,
+                cmp_col,
+            );
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]

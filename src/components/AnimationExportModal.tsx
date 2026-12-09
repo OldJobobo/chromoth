@@ -1,13 +1,16 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Check, Film, FolderOpen, X, Zap } from "lucide-react";
 import type {
   AnimationExportFormat,
+  HwEncodeMode,
+  HwVideoProbe,
   LastAnimExport,
   LoopMode,
   PipelineConfig,
   SourceInfo,
 } from "../types";
 import { effectiveLoopFrameCount } from "../lib/loopUtils";
+import { getHwVideoProbe } from "../lib/tauriBridge";
 import { useModalDismiss } from "../lib/useDismissableLayer";
 
 interface AnimationExportModalProps {
@@ -23,7 +26,8 @@ interface AnimationExportModalProps {
     fps: number,
     startFrame: number,
     endFrame: number,
-    directPath?: string
+    directPath?: string,
+    hwEncode?: HwEncodeMode
   ) => void;
 }
 
@@ -98,6 +102,20 @@ export function AnimationExportModal({
   const [fps, setFps] = useState<number>(() => Number(config.timeline.fps.toFixed(3)));
   const [startFrame, setStartFrame] = useState<number>(config.timeline.trimStart);
   const [endFrame, setEndFrame] = useState<number>(config.timeline.trimEnd);
+  const [hwEncode, setHwEncode] = useState<HwEncodeMode>("auto");
+  const [hwProbe, setHwProbe] = useState<HwVideoProbe | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    getHwVideoProbe()
+      .then((p) => {
+        if (alive) setHwProbe(p);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const loopMode: LoopMode = config.timeline.loopMode ?? "normal";
   const loopBlendFrames: number = config.timeline.loopBlendFrames ?? 16;
@@ -307,6 +325,37 @@ export function AnimationExportModal({
           )}
         </div>
 
+        {format === "mp4" && (
+          <div className="control-row">
+            <div className="control-label-line">
+              <span>H.264 Encoder</span>
+              <span className="control-value">
+                {hwEncode === "off"
+                  ? "CPU libx264 (archival)"
+                  : hwProbe?.hardwareAvailable
+                  ? hwProbe.label
+                  : "Auto (CPU libx264 fallback)"}
+              </span>
+            </div>
+            <div className="upscale-grid" style={{ gridTemplateColumns: "repeat(2, 1fr)" }}>
+              <button
+                type="button"
+                className={`mode-pill ${hwEncode === "auto" ? "active" : ""}`}
+                onClick={() => setHwEncode("auto")}
+              >
+                Auto Hardware
+              </button>
+              <button
+                type="button"
+                className={`mode-pill ${hwEncode === "off" ? "active" : ""}`}
+                onClick={() => setHwEncode("off")}
+              >
+                Software x264
+              </button>
+            </div>
+          </div>
+        )}
+
         {quickPath && (
           <div className="exp-dest-bar" title={quickPath}>
             <span className="exp-dest-lbl">TARGET</span>
@@ -332,7 +381,7 @@ export function AnimationExportModal({
                 type="button"
                 className="btn"
                 disabled={isExporting}
-                onClick={() => onExport(format, fps, startFrame, endFrame)}
+                onClick={() => onExport(format, fps, startFrame, endFrame, undefined, hwEncode)}
                 title="Pick a different output filename or folder"
               >
                 <FolderOpen size={13} />
@@ -342,7 +391,7 @@ export function AnimationExportModal({
                 type="button"
                 className="btn btn-primary"
                 disabled={isExporting}
-                onClick={() => onExport(format, fps, startFrame, endFrame, quickPath)}
+                onClick={() => onExport(format, fps, startFrame, endFrame, quickPath, hwEncode)}
                 title={`Overwrite ${quickPath} directly (no file dialog)`}
               >
                 <Zap size={13} />
@@ -354,7 +403,7 @@ export function AnimationExportModal({
               type="button"
               className="btn btn-primary"
               disabled={isExporting}
-              onClick={() => onExport(format, fps, startFrame, endFrame)}
+              onClick={() => onExport(format, fps, startFrame, endFrame, undefined, hwEncode)}
             >
               <FolderOpen size={13} />
               <span>Choose Destination &amp; Export {formatShortLabel(format)}</span>

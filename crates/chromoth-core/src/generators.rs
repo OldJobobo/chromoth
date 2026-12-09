@@ -18,6 +18,19 @@ pub fn render_generator_frame(
     let total = total_frames.max(1) as f32;
     let t = ((frame_index % total_frames.max(1)) as f32 / total) * std::f32::consts::TAU;
 
+    #[cfg(feature = "gpu")]
+    if cfg.kind != GeneratorKind::KineticType
+        && crate::gpu_bridge::should_use_gpu_for_size(w as u32, h as u32)
+    {
+        if let Ok(rgba) = crate::gpu_bridge::run_gpu_generator(w as u32, h as u32, cfg, t) {
+            return ImageFrame {
+                width: w as u32,
+                height: h as u32,
+                rgba,
+            };
+        }
+    }
+
     let rgba = match cfg.kind {
         GeneratorKind::KineticType => render_kinetic_type(w, h, cfg, t),
         GeneratorKind::MeshGradient => render_mesh_gradient(w, h, cfg, t),

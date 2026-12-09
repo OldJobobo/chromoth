@@ -85,7 +85,7 @@ pub fn algorithm_registry() -> Vec<AlgorithmDescriptor> {
         desc(AlgorithmId::CmykHalftone, "CMYK Halftone", AlgorithmCategory::Special, "Authentic 4-channel angled subtractive CMYK rosette halftone plate (15°/75°/0°/45°).", true, false, false, true, false, false, true),
         desc(AlgorithmId::MonoHalftoneCircle, "Halftone Circle", AlgorithmCategory::Special, "Rotatable circular print halftone screen with area-accurate dot growth.", true, false, false, true, false, false, true),
         desc(AlgorithmId::HalftoneEllipse, "Halftone Ellipse", AlgorithmCategory::Special, "Elliptical offset print screen transitioning smoothly through 50% midtones.", true, false, false, true, false, false, true),
-        desc(AlgorithmId::HalftoneLineScreen, "Halftone Line Screen", AlgorithmCategory::Special, "Rotatable continuous linear halftone engraving screen.", true, false, false, true, false, false, true),
+        desc(AlgorithmId::HalftoneLineScreen, "Halftone Line Screen", AlgorithmCategory::Special, "Rotatable anti-aliased shape-bent copperplate engraving line screen.", true, false, false, true, true, false, true),
         desc(AlgorithmId::HalftoneSquare, "Halftone Square", AlgorithmCategory::Special, "Sharp rotatable square-dot mosaic halftone screen.", true, false, false, true, false, false, true),
         desc(AlgorithmId::ConcentricRings, "Concentric Rings", AlgorithmCategory::Special, "Radial bullseye engraving rings expanding from canvas center.", true, false, false, true, false, false, false),
         desc(AlgorithmId::SpiralHalftone, "Spiral Halftone", AlgorithmCategory::Special, "Archimedean continuous spiral line engraving inspired by vintage banknotes.", true, false, false, true, false, true, false),
@@ -189,7 +189,17 @@ pub fn dispatch_algorithm(
         | AlgorithmId::Bayer4x4
         | AlgorithmId::Bayer8x8
         | AlgorithmId::Bayer16x16
-        | AlgorithmId::Beehive => ordered::run_ordered(pixels, width, height, cfg, sampler),
+        | AlgorithmId::Beehive => {
+            #[cfg(feature = "gpu")]
+            if crate::gpu_bridge::should_use_gpu_for_size(width, height) {
+                if let Ok(out) = crate::gpu_bridge::run_gpu_parallel_dither(
+                    pixels, width, height, cfg, sampler,
+                ) {
+                    return out;
+                }
+            }
+            ordered::run_ordered(pixels, width, height, cfg, sampler)
+        }
         AlgorithmId::Crosshatch
         | AlgorithmId::DiagonalHatch
         | AlgorithmId::HorizontalLines
@@ -197,7 +207,17 @@ pub fn dispatch_algorithm(
         | AlgorithmId::HalftoneDots
         | AlgorithmId::DiamondGrid
         | AlgorithmId::Stipple
-        | AlgorithmId::BlueNoise => pattern::run_pattern(pixels, width, height, cfg, sampler),
+        | AlgorithmId::BlueNoise => {
+            #[cfg(feature = "gpu")]
+            if crate::gpu_bridge::should_use_gpu_for_size(width, height) {
+                if let Ok(out) = crate::gpu_bridge::run_gpu_parallel_dither(
+                    pixels, width, height, cfg, sampler,
+                ) {
+                    return out;
+                }
+            }
+            pattern::run_pattern(pixels, width, height, cfg, sampler)
+        }
         AlgorithmId::UniformModulationX
         | AlgorithmId::UniformModulationY
         | AlgorithmId::ModulationLines

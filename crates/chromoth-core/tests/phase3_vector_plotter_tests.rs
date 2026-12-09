@@ -179,7 +179,7 @@ fn phase3_presets_and_schema_are_valid() {
         .any(|m| m == "plotter"));
     assert_eq!(
         schema["plotterAlgorithms"].as_array().unwrap().len(),
-        4
+        5
     );
     assert_eq!(
         schema["shapeDistributions"].as_array().unwrap().len(),

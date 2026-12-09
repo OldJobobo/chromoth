@@ -95,8 +95,11 @@ pub(crate) fn fbm_2d(mut x: f32, mut y: f32, seed: u32) -> f32 {
 
 #[inline]
 pub(crate) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let denom = (edge1 - edge0).max(1e-6);
-    let t = ((x - edge0) / denom).clamp(0.0, 1.0);
+    let diff = edge1 - edge0;
+    if diff.abs() < 1e-6 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / diff).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 

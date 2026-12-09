@@ -2,15 +2,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::palette_io::slugify_id;
 use crate::types::{
-    AlgorithmConfig, AlgorithmId, AnamorphicFlareTint, AsciiConfig, CameraConfig, ColorConfig,
-    CompositorBlend, CompositorConfig, CompositorMask, DiffractionMode, DisplacementMode,
-    DisplayOpticsMode, DitherError, EffectLayer, EffectModParam, EffectParams, FilmGateFormat,
-    FilmStockLook, GeneratorConfig, GeneratorKind, GraphiteBrushMode, HeatFractureMode,
-    HudBoxStyle, HudDetectMode, HudFillMode, HudProfile, KineticTypeLayout, LenticularMode,
-    LfoSync, LfoWaveform, Modulator, ModulatorSource, ModulatorTarget, NoirAtmosphereMode,
-    PaperFoldLayout, PipelineConfig, PixelSortAxis, PixelSortKey, PlotterAlgorithm, PlotterConfig,
-    PreAdjustConfig, PrintWearMode, QuantizeMode, RampBehavior, RenderMode, RisoConfig,
-    RisoPaperStock, RisoPaperTexture, ShapeDistribution, ShapeShifterConfig, StrataLayout,
+    AlgorithmConfig, AlgorithmId, AnalogSynthConfig, AnalogSynthMode, AnamorphicFlareTint,
+    AsciiConfig, CameraConfig, CmykPressConfig, CmykScreenMode, ColorConfig, CompositorBlend,
+    CompositorConfig, CompositorMask, DiffractionMode, DirectConfig, DisplacementMode,
+    DisplayOpticsMode, DitherError, EffectLayer, EffectModParam, EffectParams, EngineTrackSource,
+    FilmGateFormat, FilmStockLook, GeneratorConfig, GeneratorKind, GraphiteBrushMode,
+    HeatFractureMode, HudBoxStyle, HudDetectMode, HudFillMode, HudProfile, KineticTypeLayout,
+    LenticularMode, LfoSync, LfoWaveform, Modulator, ModulatorSource, ModulatorTarget,
+    MosaicConfig, MosaicStyle, NoirAtmosphereMode, PaperFoldLayout, PipelineConfig, PixelSortAxis,
+    PixelSortKey, PlotterAlgorithm, PlotterConfig, PreAdjustConfig, PrintWearMode, QuantizeMode,
+    RampBehavior, RenderMode, RisoConfig, RisoPaperStock, RisoPaperTexture, ScanAxis,
+    ScanColorMode, ShapeDistribution, ShapeShifterConfig, SignalFaultMode, StrataLayout,
     TemporalConfig, ThermalPalette, TimelineConfig,
 };
 
@@ -148,6 +150,10 @@ pub fn builtin_presets() -> Vec<Preset> {
                 shape_shifter: ShapeShifterConfig::default(),
                 riso: RisoConfig::default(),
                 plotter: PlotterConfig::default(),
+                direct: DirectConfig::default(),
+                analog_synth: AnalogSynthConfig::default(),
+                cmyk_press: CmykPressConfig::default(),
+                mosaic: MosaicConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
                 camera: CameraConfig::default(),
@@ -188,6 +194,10 @@ pub fn builtin_presets() -> Vec<Preset> {
                 shape_shifter: ShapeShifterConfig::default(),
                 riso: RisoConfig::default(),
                 plotter: PlotterConfig::default(),
+                direct: DirectConfig::default(),
+                analog_synth: AnalogSynthConfig::default(),
+                cmyk_press: CmykPressConfig::default(),
+                mosaic: MosaicConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
                 camera: CameraConfig::default(),
@@ -254,6 +264,10 @@ pub fn builtin_presets() -> Vec<Preset> {
                 shape_shifter: ShapeShifterConfig::default(),
                 riso: RisoConfig::default(),
                 plotter: PlotterConfig::default(),
+                direct: DirectConfig::default(),
+                analog_synth: AnalogSynthConfig::default(),
+                cmyk_press: CmykPressConfig::default(),
+                mosaic: MosaicConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
                 camera: CameraConfig::default(),
@@ -295,6 +309,10 @@ pub fn builtin_presets() -> Vec<Preset> {
                 shape_shifter: ShapeShifterConfig::default(),
                 riso: RisoConfig::default(),
                 plotter: PlotterConfig::default(),
+                direct: DirectConfig::default(),
+                analog_synth: AnalogSynthConfig::default(),
+                cmyk_press: CmykPressConfig::default(),
+                mosaic: MosaicConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
                 camera: CameraConfig::default(),
@@ -335,6 +353,10 @@ pub fn builtin_presets() -> Vec<Preset> {
                 shape_shifter: ShapeShifterConfig::default(),
                 riso: RisoConfig::default(),
                 plotter: PlotterConfig::default(),
+                direct: DirectConfig::default(),
+                analog_synth: AnalogSynthConfig::default(),
+                cmyk_press: CmykPressConfig::default(),
+                mosaic: MosaicConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
                 camera: CameraConfig::default(),
@@ -375,6 +397,10 @@ pub fn builtin_presets() -> Vec<Preset> {
                 shape_shifter: ShapeShifterConfig::default(),
                 riso: RisoConfig::default(),
                 plotter: PlotterConfig::default(),
+                direct: DirectConfig::default(),
+                analog_synth: AnalogSynthConfig::default(),
+                cmyk_press: CmykPressConfig::default(),
+                mosaic: MosaicConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
                 camera: CameraConfig::default(),
@@ -414,6 +440,10 @@ pub fn builtin_presets() -> Vec<Preset> {
                 shape_shifter: ShapeShifterConfig::default(),
                 riso: RisoConfig::default(),
                 plotter: PlotterConfig::default(),
+                direct: DirectConfig::default(),
+                analog_synth: AnalogSynthConfig::default(),
+                cmyk_press: CmykPressConfig::default(),
+                mosaic: MosaicConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
                 camera: CameraConfig::default(),
@@ -453,6 +483,10 @@ pub fn builtin_presets() -> Vec<Preset> {
                 shape_shifter: ShapeShifterConfig::default(),
                 riso: RisoConfig::default(),
                 plotter: PlotterConfig::default(),
+                direct: DirectConfig::default(),
+                analog_synth: AnalogSynthConfig::default(),
+                cmyk_press: CmykPressConfig::default(),
+                mosaic: MosaicConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
                 camera: CameraConfig::default(),
@@ -493,6 +527,10 @@ pub fn builtin_presets() -> Vec<Preset> {
                 shape_shifter: ShapeShifterConfig::default(),
                 riso: RisoConfig::default(),
                 plotter: PlotterConfig::default(),
+                direct: DirectConfig::default(),
+                analog_synth: AnalogSynthConfig::default(),
+                cmyk_press: CmykPressConfig::default(),
+                mosaic: MosaicConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
                 camera: CameraConfig::default(),
@@ -531,6 +569,10 @@ pub fn builtin_presets() -> Vec<Preset> {
                 shape_shifter: ShapeShifterConfig::default(),
                 riso: RisoConfig::default(),
                 plotter: PlotterConfig::default(),
+                direct: DirectConfig::default(),
+                analog_synth: AnalogSynthConfig::default(),
+                cmyk_press: CmykPressConfig::default(),
+                mosaic: MosaicConfig::default(),
                 generator: GeneratorConfig::default(),
                 compositor: CompositorConfig::default(),
                 camera: CameraConfig::default(),
@@ -744,6 +786,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                         snow: 0.24,
                         crt_curve: 0.42,
                         step_frames: 1,
+                        carrier_comets: 0.0,
                     },
                 }],
                 ..PipelineConfig::default()
@@ -1516,10 +1559,14 @@ pub fn builtin_presets() -> Vec<Preset> {
             id: "builtin_cinestill_anamorphic".into(),
             name: "Cinestill 800T Anamorphic".into(),
             category: "Cinema Lab".into(),
-            description: "Tungsten Cinestill 800T print with physical red-orange halation, cobalt anamorphic streak flares, Pro-Mist bloom, and 2.39:1 Cinemascope gate.".into(),
+            description: "Continuous-tone tungsten Cinestill 800T print with physical red-orange halation, cobalt anamorphic streak flares, Pro-Mist bloom, and 2.39:1 Cinemascope gate.".into(),
             config: PipelineConfig {
                 version: 2,
-                mode: RenderMode::Dither,
+                mode: RenderMode::Direct,
+                direct: DirectConfig {
+                    saturation: 1.08,
+                    ..DirectConfig::default()
+                },
                 algorithm: AlgorithmConfig {
                     id: AlgorithmId::FloydSteinberg,
                     scale: 2,
@@ -1627,10 +1674,15 @@ pub fn builtin_presets() -> Vec<Preset> {
             id: "builtin_rain_noir_lens".into(),
             name: "Midnight Rain on Lens".into(),
             category: "Cinema Lab".into(),
-            description: "Refractive raindrops sliding down misty glass over Kodak 2383 cinema print with subtle handheld camera drift.".into(),
+            description: "Refractive raindrops sliding down misty glass over continuous-tone Kodak 2383 cinema print with subtle handheld camera drift.".into(),
             config: PipelineConfig {
                 version: 2,
-                mode: RenderMode::Dither,
+                mode: RenderMode::Direct,
+                direct: DirectConfig {
+                    warmth: -0.18,
+                    palette_grade: 0.24,
+                    ..DirectConfig::default()
+                },
                 camera: CameraConfig {
                     enabled: true,
                     zoom: 1.06,
@@ -1727,7 +1779,7 @@ pub fn builtin_presets() -> Vec<Preset> {
             description: "Laminated safety-glass spiderweb impact fracture with per-shard refractive displacement and Bleach Bypass cinema contrast.".into(),
             config: PipelineConfig {
                 version: 2,
-                mode: RenderMode::Dither,
+                mode: RenderMode::Direct,
                 algorithm: AlgorithmConfig {
                     id: AlgorithmId::FloydSteinberg,
                     scale: 2,
@@ -1847,6 +1899,595 @@ pub fn builtin_presets() -> Vec<Preset> {
                             pitch: 9.0,
                             intensity: 0.85,
                             angle: 0.0,
+                        },
+                    },
+                ],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        // =========================================================================
+        // v0.4.0 Analog Video Synth & Filmed-Tube Presets (8)
+        // =========================================================================
+        Preset {
+            id: "builtin_rutt_etra_cyan_scope".into(),
+            name: "Rutt-Etra Cyan Scope".into(),
+            category: "Analog Synth".into(),
+            description: "Dedicated Analog Synth Rutt-Etra 3D luminance-deflected P31 phosphor cyan scanlines filmed off a gently tilted curved CRT monitor.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::AnalogSynth,
+                analog_synth: AnalogSynthConfig {
+                    mode: AnalogSynthMode::RuttEtra,
+                    scan_axis: ScanAxis::Horizontal,
+                    scan_lines: 104,
+                    elevation: 0.92,
+                    tilt_x: -10.0,
+                    tilt_y: 18.0,
+                    beam_glow: 1.1,
+                    color_mode: ScanColorMode::PhosphorCyan,
+                    osc_mix: 0.0,
+                    ..AnalogSynthConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 8,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_crt_scope".into(),
+                    enabled: true,
+                    mix: 0.92,
+                    params: EffectParams::CrtMonitor {
+                        bulge: 0.30,
+                        tilt_x: 6.0,
+                        tilt_y: -4.0,
+                        screen_size: 0.94,
+                        phosphor: 0.62,
+                        colour_fringe: 0.38,
+                        scanline_count: 320,
+                        roll_bar: 0.28,
+                        roll_speed: 1.0,
+                    },
+                }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_vertical_scan_portrait".into(),
+            name: "Vertical Scan Portrait".into(),
+            category: "Analog Synth".into(),
+            description: "Vertical Rutt-Etra ribbon traces deflecting continuous source colors with luminous additive phosphor rim bunching.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::AnalogSynth,
+                analog_synth: AnalogSynthConfig {
+                    mode: AnalogSynthMode::RuttEtra,
+                    scan_axis: ScanAxis::Vertical,
+                    scan_lines: 112,
+                    elevation: 0.85,
+                    tilt_x: 12.0,
+                    tilt_y: 4.0,
+                    beam_glow: 1.25,
+                    color_mode: ScanColorMode::Source,
+                    osc_mix: 0.0,
+                    ..AnalogSynthConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "neon_miami".into(),
+                    depth: 12,
+                    ..ColorConfig::default()
+                },
+                effect_stack: Vec::new(),
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_rutt_etra_plotter_relief".into(),
+            name: "Rutt-Etra Plotter Relief".into(),
+            category: "Plotter".into(),
+            description: "AxiDraw-ready Rutt-Etra / Joy Division horizontal relief strokes with front-to-back hidden-line occlusion and Palette Bank pens.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Plotter,
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 6,
+                    ..ColorConfig::default()
+                },
+                plotter: PlotterConfig {
+                    algorithm: PlotterAlgorithm::ScanLines,
+                    spacing: 9.0,
+                    min_stroke: 0.8,
+                    max_stroke: 2.2,
+                    curvature: 0.72,
+                    threshold: 0.12,
+                    invert_tone: true,
+                    use_source_color: true,
+                    sync_palette: true,
+                    palette_bg: true,
+                    ..PlotterConfig::default()
+                },
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_overdriven_studio_chain".into(),
+            name: "Overdriven Studio Chain".into(),
+            category: "Analog Synth".into(),
+            description: "Continuous-tone 4-stage 1970s broadcast chain: overdriven Vidicon lag, delay-line outline, 4-gen VHS FM comets, and coarse 110-line fast-aperture bokeh re-film.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Direct,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Bayer4x4,
+                    scale: 1,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "monochrome_1bit".into(),
+                    depth: 16,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_studio_chain".into(),
+                    enabled: true,
+                    mix: 1.0,
+                    params: EffectParams::AnalogStudioChain {
+                        tube_light: 1.75,
+                        tube_lag: 0.68,
+                        delay_outline: 0.52,
+                        colourizer: 0.78,
+                        sync_palette: false,
+                        tape_copies: 4,
+                        carrier_comets: 0.72,
+                        tube_lines: 110,
+                        refilm_exposure: 8.5,
+                        lens_aperture: 0.42,
+                    },
+                }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_paik_abe_colourizer".into(),
+            name: "Paik/Abe Colourizer".into(),
+            category: "Analog Synth".into(),
+            description: "Palette-synced analog video synthesizer level-keyed colourizer with crisp delay-line polarity edge outlines.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Direct,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::BlueNoise,
+                    scale: 1,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 8,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_paik_abe".into(),
+                    enabled: true,
+                    mix: 1.0,
+                    params: EffectParams::AnalogStudioChain {
+                        tube_light: 1.4,
+                        tube_lag: 0.35,
+                        delay_outline: 0.72,
+                        colourizer: 0.92,
+                        sync_palette: true,
+                        tape_copies: 2,
+                        carrier_comets: 0.32,
+                        tube_lines: 220,
+                        refilm_exposure: 3.5,
+                        lens_aperture: 0.14,
+                    },
+                }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_filmed_pvm_off_axis".into(),
+            name: "Filmed PVM Off-Axis".into(),
+            category: "Analog Synth".into(),
+            description: "Continuous-tone broadcast studio PVM monitor filmed off-axis with convex glass bulge, radial corner misconvergence, and drifting shutter hum bar.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Direct,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Bayer8x8,
+                    scale: 1,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "neon_miami".into(),
+                    depth: 12,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_pvm".into(),
+                    enabled: true,
+                    mix: 1.0,
+                    params: EffectParams::CrtMonitor {
+                        bulge: 0.42,
+                        tilt_x: -14.0,
+                        tilt_y: 8.0,
+                        screen_size: 0.88,
+                        phosphor: 0.74,
+                        colour_fringe: 0.56,
+                        scanline_count: 240,
+                        roll_bar: 0.45,
+                        roll_speed: 1.0,
+                    },
+                }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_degauss_bass_hit".into(),
+            name: "Degauss Bass Hit".into(),
+            category: "Analog Synth".into(),
+            description: "Magnetic degauss coil wobble and rainbow shadow-mask purity rings modulated live by LFO/audio into a curved CRT tube.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Direct,
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Bayer4x4,
+                    scale: 2,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 8,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![
+                    EffectLayer {
+                        id: "fx_degauss".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::SignalFaults {
+                            mode: SignalFaultMode::Degauss,
+                            amount: 0.68,
+                            scale: 1.25,
+                            angle: 0.0,
+                            speed: 1.0,
+                            seed: 42,
+                        },
+                    },
+                    EffectLayer {
+                        id: "fx_degauss_crt".into(),
+                        enabled: true,
+                        mix: 0.92,
+                        params: EffectParams::CrtMonitor {
+                            bulge: 0.34,
+                            tilt_x: 0.0,
+                            tilt_y: 0.0,
+                            screen_size: 0.94,
+                            phosphor: 0.60,
+                            colour_fringe: 0.42,
+                            scanline_count: 270,
+                            roll_bar: 0.25,
+                            roll_speed: 1.0,
+                        },
+                    },
+                ],
+                timeline: TimelineConfig {
+                    modulators: vec![Modulator {
+                        id: "mod_degauss_pulse".into(),
+                        enabled: true,
+                        source: ModulatorSource::Lfo {
+                            waveform: LfoWaveform::Sine,
+                            sync: LfoSync::LoopCycles,
+                            rate: 1.0,
+                            bpm: 120.0,
+                            phase: 0.0,
+                        },
+                        target: ModulatorTarget::EffectParam {
+                            layer_index: 0,
+                            param: EffectModParam::Primary,
+                        },
+                        depth: 0.45,
+                        bias: 0.0,
+                    }],
+                    ..TimelineConfig::default()
+                },
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_cctv_monitor_wall".into(),
+            name: "CCTV Monitor Wall".into(),
+            category: "Analog Synth".into(),
+            description: "3×3 broadcast control-room monitor wall with per-screen calibration drift and VHS FM carrier comets.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Direct,
+                direct: DirectConfig {
+                    saturation: 0.45,
+                    ..DirectConfig::default()
+                },
+                algorithm: AlgorithmConfig {
+                    id: AlgorithmId::Bayer8x8,
+                    scale: 1,
+                    ..AlgorithmConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "monochrome_1bit".into(),
+                    depth: 8,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![
+                    EffectLayer {
+                        id: "fx_cctv_vhs".into(),
+                        enabled: true,
+                        mix: 0.85,
+                        params: EffectParams::NtscVhs {
+                            chroma_bleed: 0.48,
+                            luma_ring: 0.40,
+                            dot_crawl: 0.35,
+                            tape_jitter: 0.28,
+                            head_switch: 0.36,
+                            snow: 0.22,
+                            crt_curve: 0.0,
+                            step_frames: 1,
+                            carrier_comets: 0.68,
+                        },
+                    },
+                    EffectLayer {
+                        id: "fx_cctv_wall".into(),
+                        enabled: true,
+                        mix: 1.0,
+                        params: EffectParams::SignalFaults {
+                            mode: SignalFaultMode::PictureWall,
+                            amount: 0.72,
+                            scale: 1.15,
+                            angle: 0.0,
+                            speed: 1.0,
+                            seed: 88,
+                        },
+                    },
+                ],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        // =========================================================================
+        // v0.4.0 Multi-Engine Showcase Presets (CMYK Press, Mosaic, Hybrid Mixing)
+        // =========================================================================
+        Preset {
+            id: "builtin_cmyk_rosette_press".into(),
+            name: "CMYK Offset Rosette".into(),
+            category: "Print & Analog".into(),
+            description: "Authentic 4-plate rotated CMYK halftone rosette press with Murray-Davies dot gain, subtle mechanical misregistration, and warm cotton stock.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::CmykPress,
+                cmyk_press: CmykPressConfig {
+                    screen: CmykScreenMode::Rosette,
+                    lpi: 48.0,
+                    dot_gain: 0.30,
+                    misregistration: 1.8,
+                    key_black: 0.76,
+                    paper_stock: RisoPaperStock::WarmCream,
+                    paper_grain: 0.34,
+                    angle_offset: 0.0,
+                    sync_palette: false,
+                },
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_copperplate_engraving".into(),
+            name: "Copperplate Engraving Press".into(),
+            category: "Print & Analog".into(),
+            description: "Cross-hatched intaglio copperplate burin engraving pressed onto newsprint stock synced to the active Palette Bank.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::CmykPress,
+                color: ColorConfig {
+                    palette_id: "parchment_codex".into(),
+                    depth: 5,
+                    ..ColorConfig::default()
+                },
+                cmyk_press: CmykPressConfig {
+                    screen: CmykScreenMode::CrossEngrave,
+                    lpi: 44.0,
+                    dot_gain: 0.24,
+                    misregistration: 0.6,
+                    key_black: 0.85,
+                    paper_stock: RisoPaperStock::Newsprint,
+                    paper_grain: 0.42,
+                    angle_offset: 12.0,
+                    sync_palette: true,
+                },
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_cathedral_stained_glass".into(),
+            name: "Cathedral Stained Glass".into(),
+            category: "Mosaic".into(),
+            description: "Edge-adaptive Voronoi stained-glass panes with dark lead cames, cathedral jewel bevel refraction, and warm Pro-Mist halation.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Mosaic,
+                mosaic: MosaicConfig {
+                    style: MosaicStyle::StainedGlass,
+                    cell_size: 28.0,
+                    jitter: 0.78,
+                    edge_adapt: 0.65,
+                    grout_width: 2.2,
+                    grout_color: [14, 15, 19],
+                    bevel: 0.72,
+                    sync_palette: false,
+                    seed: 42,
+                },
+                effect_stack: vec![EffectLayer {
+                    id: "fx_glass_glow".into(),
+                    enabled: true,
+                    mix: 0.55,
+                    params: EffectParams::AnamorphicLens {
+                        flare_intensity: 0.25,
+                        flare_threshold: 0.82,
+                        flare_tint: AnamorphicFlareTint::WarmAmber,
+                        pro_mist: 0.45,
+                        tilt_shift: 0.0,
+                        focus_y: 0.5,
+                        iris_open: 1.0,
+                    },
+                }],
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_isometric_prism_mosaic".into(),
+            name: "Isometric Cube Mosaic".into(),
+            category: "Mosaic".into(),
+            description: "3D architectural isometric cube tessellation sampling live lighting across beveled top, left, and right faces.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Mosaic,
+                mosaic: MosaicConfig {
+                    style: MosaicStyle::Isometric,
+                    cell_size: 24.0,
+                    jitter: 0.0,
+                    edge_adapt: 0.0,
+                    grout_width: 1.2,
+                    grout_color: [12, 14, 18],
+                    bevel: 0.75,
+                    sync_palette: false,
+                    seed: 42,
+                },
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_delaunay_vector_poly".into(),
+            name: "Delaunay Low-Poly Vector".into(),
+            category: "Mosaic".into(),
+            description: "Edge-hugging faceted Delaunay triangulation with bevel shading — exports cleanly as geometric vector SVG polygons.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Mosaic,
+                mosaic: MosaicConfig {
+                    style: MosaicStyle::Delaunay,
+                    cell_size: 32.0,
+                    jitter: 0.74,
+                    edge_adapt: 0.72,
+                    grout_width: 0.8,
+                    grout_color: [16, 18, 24],
+                    bevel: 0.48,
+                    sync_palette: false,
+                    seed: 77,
+                },
+                ..PipelineConfig::default()
+            },
+            builtin: true,
+        },
+        Preset {
+            id: "builtin_hybrid_synth_plotter_mix".into(),
+            name: "Hybrid: Synth × Plotter Mix".into(),
+            category: "Analog Synth".into(),
+            description: "Multi-engine track mixing: Continuous Direct base layered with parallel Analog Synth Rutt-Etra trace + edge-masked Plotter ink strokes.".into(),
+            config: PipelineConfig {
+                version: 2,
+                mode: RenderMode::Direct,
+                direct: DirectConfig {
+                    exposure: -0.15,
+                    saturation: 1.12,
+                    ..DirectConfig::default()
+                },
+                analog_synth: AnalogSynthConfig {
+                    mode: AnalogSynthMode::RuttEtra,
+                    scan_axis: ScanAxis::Horizontal,
+                    scan_lines: 96,
+                    elevation: 0.85,
+                    tilt_x: -8.0,
+                    tilt_y: 14.0,
+                    beam_glow: 1.0,
+                    color_mode: ScanColorMode::PhosphorCyan,
+                    osc_mix: 0.15,
+                    ..AnalogSynthConfig::default()
+                },
+                plotter: PlotterConfig {
+                    algorithm: PlotterAlgorithm::FlowField,
+                    spacing: 8.0,
+                    min_stroke: 0.7,
+                    max_stroke: 2.0,
+                    invert_tone: true,
+                    sync_palette: true,
+                    ..PlotterConfig::default()
+                },
+                color: ColorConfig {
+                    palette_id: "cyber_rim".into(),
+                    depth: 6,
+                    ..ColorConfig::default()
+                },
+                effect_stack: vec![
+                    EffectLayer {
+                        id: "eng_synth_track".into(),
+                        enabled: true,
+                        mix: 0.82,
+                        params: EffectParams::EngineLayer {
+                            engine: RenderMode::AnalogSynth,
+                            source: EngineTrackSource::Original,
+                            blend: CompositorBlend::Screen,
+                            mask: CompositorMask::None,
+                            mask_threshold: 0.45,
+                            invert_mask: false,
+                            settings: Some(Box::new(crate::types::EngineLayerSettings {
+                                analog_synth: Some(AnalogSynthConfig {
+                                    mode: AnalogSynthMode::RuttEtra,
+                                    scan_axis: ScanAxis::Horizontal,
+                                    scan_lines: 96,
+                                    elevation: 0.85,
+                                    tilt_x: -8.0,
+                                    tilt_y: 14.0,
+                                    beam_glow: 1.0,
+                                    color_mode: ScanColorMode::PhosphorCyan,
+                                    osc_mix: 0.15,
+                                    ..AnalogSynthConfig::default()
+                                }),
+                                ..crate::types::EngineLayerSettings::default()
+                            })),
+                        },
+                    },
+                    EffectLayer {
+                        id: "eng_plotter_track".into(),
+                        enabled: true,
+                        mix: 0.65,
+                        params: EffectParams::EngineLayer {
+                            engine: RenderMode::Plotter,
+                            source: EngineTrackSource::Original,
+                            blend: CompositorBlend::Overlay,
+                            mask: CompositorMask::Edges,
+                            mask_threshold: 0.35,
+                            invert_mask: false,
+                            settings: Some(Box::new(crate::types::EngineLayerSettings {
+                                plotter: Some(PlotterConfig {
+                                    algorithm: PlotterAlgorithm::FlowField,
+                                    spacing: 8.0,
+                                    min_stroke: 0.7,
+                                    max_stroke: 2.0,
+                                    invert_tone: true,
+                                    sync_palette: true,
+                                    ..PlotterConfig::default()
+                                }),
+                                ..crate::types::EngineLayerSettings::default()
+                            })),
                         },
                     },
                 ],

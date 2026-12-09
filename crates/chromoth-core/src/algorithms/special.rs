@@ -171,7 +171,18 @@ fn run_rotated_halftone(
                 let metric = match shape {
                     HalftoneShape::Circle => (u * u + v * v).sqrt() * std::f32::consts::SQRT_2,
                     HalftoneShape::Ellipse => ((u * u * 1.65) + (v * v * 0.72)).sqrt() * 1.32,
-                    HalftoneShape::Line => v.abs() * 2.0,
+                    HalftoneShape::Line => {
+                        // Shape-bent anti-aliased engraving line screen (MIT inspired)
+                        let bend = cfg.glitch_amount.clamp(0.0, 1.0);
+                        let lum = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+                        let bent_ry = ry + bend * 0.55 * (lum - 0.5) * (rx * 0.35).cos();
+                        let v_b = bent_ry.rem_euclid(1.0) - 0.5;
+                        // Smooth anti-aliased copperplate stroke envelope
+                        let wave = 0.5 - 0.5 * (v_b * std::f32::consts::TAU).cos();
+                        let aa_w = (1.0 / period).clamp(0.04, 0.35);
+                        let linear_m = (v_b.abs() * 2.0).clamp(0.0, 1.0);
+                        linear_m * (1.0 - aa_w) + wave * aa_w
+                    }
                     HalftoneShape::Square => u.abs().max(v.abs()) * 2.0,
                 };
                 let t = metric.clamp(0.0, 1.0) - 0.5;

@@ -3,7 +3,12 @@ name = "chromoth-core"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["gpu"]
+gpu = ["dep:chromoth-gpu"]
+
 [dependencies]
+chromoth-gpu = { path = "../chromoth-gpu", optional = true }
 image.workspace = true
 rayon.workspace = true
 serde.workspace = true

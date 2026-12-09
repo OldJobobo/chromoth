@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -20,20 +20,26 @@ import {
 import type {
   AlgorithmCategory,
   AlgorithmDescriptor,
+  AnalogSynthConfig,
+  AnalogSynthMode,
   AnamorphicFlareTint,
   AsciiCharset,
   BuiltinShape,
   CameraConfig,
+  CmykPressConfig,
+  CmykScreenMode,
   CompositorBlend,
   CompositorMask,
   CvModelId,
   CvModelInfo,
   DiffractionMode,
+  DirectConfig,
   DisplacementMode,
   DisplayOpticsMode,
   EffectKind,
   EffectLayer,
   EffectParams,
+  EngineLayerSettings,
   FilmGateFormat,
   FilmStockLook,
   GeneratorKind,
@@ -45,6 +51,8 @@ import type {
   HudProfile,
   KineticTypeLayout,
   LenticularMode,
+  MosaicConfig,
+  MosaicStyle,
   NoirAtmosphereMode,
   Palette,
   PaperFoldLayout,
@@ -60,7 +68,10 @@ import type {
   RisoPaperTexture,
   RisoScreenMode,
   RisoSeparationMode,
+  ScanAxis,
+  ScanColorMode,
   ShapeDistribution,
+  SignalFaultMode,
   SlitScanMode,
   StrataLayout,
   TemporalPattern,
@@ -78,6 +89,7 @@ import {
 } from "../lib/paletteUtils";
 import { isImeComposing, useDismissablePopover } from "../lib/useDismissableLayer";
 import type { PaletteStudioTab } from "./PaletteStudioModal";
+import { getEffectLinerNote } from "../lib/effectNotes";
 import { RotaryKnob } from "./RotaryKnob";
 
 export interface RackDockProps {
@@ -90,6 +102,7 @@ export interface RackDockProps {
   activeModule: string;
   focusSeq?: number;
   currentFrame: number;
+  getCurrentFrame?: () => number;
   isPlaying: boolean;
   showTimeline: boolean;
   onFocusModule: (key: string) => void;
@@ -102,6 +115,7 @@ export interface RackDockProps {
   onExportAsciiTxt: () => void;
   onImportCustomShape: () => void;
   onAddEffect: (kind: EffectKind) => void;
+  onAddEngineLayer?: (engine: RenderMode) => void;
   onTogglePlay: () => void;
   onToggleTimeline: () => void;
   onLoadCubeLut?: () => Promise<{ name: string; cube: string } | null>;
@@ -138,6 +152,17 @@ const TEMPORAL_PATTERNS: { id: TemporalPattern; label: string }[] = [
 ];
 
 const FX_PICKER: { kind: EffectKind; label: string; group: string }[] = [
+  { kind: "engine_layer", label: "Engine Mix Track (Layer Any Engine)", group: "ENGINE" },
+  { kind: "scan_processor", label: "Scan Processor (Rutt-Etra 3D)", group: "SYNTH" },
+  { kind: "crt_monitor", label: "CRT Monitor (Filmed Tube)", group: "SYNTH" },
+  { kind: "analog_studio_chain", label: "Analog Studio Chain (Vidicon/VHS)", group: "SYNTH" },
+  { kind: "signal_faults", label: "Signal Faults (Degauss/Sync/Wall)", group: "SYNTH" },
+  { kind: "water_caustics", label: "Water Caustics", group: "SURFACE" },
+  { kind: "liquid_chrome", label: "Liquid Chrome", group: "SURFACE" },
+  { kind: "topographic_isolines", label: "Topographic Isolines", group: "SURFACE" },
+  { kind: "domain_warped_smoke", label: "Domain-Warped Smoke", group: "SURFACE" },
+  { kind: "crumpled_paper", label: "Crumpled Paper", group: "SURFACE" },
+  { kind: "dithered_posterize", label: "Dithered Posterize", group: "SURFACE" },
   { kind: "pixel_sort", label: "Pixel Sort (Masked)", group: "TIME" },
   { kind: "slit_scan", label: "Slit-Scan (Temporal)", group: "TIME" },
   { kind: "datamosh", label: "Datamosh (Optical Flow)", group: "TIME" },
@@ -229,6 +254,29 @@ const BUILTIN_SHAPES: BuiltinShape[] = [
   "skull",
 ];
 
+function engineLayerTitle(engine: RenderMode): string {
+  switch (engine) {
+    case "direct":
+      return "ENGINE · DIRECT";
+    case "dither":
+      return "ENGINE · DITHER";
+    case "analog_synth":
+      return "ENGINE · ANALOG SYNTH";
+    case "cmyk_press":
+      return "ENGINE · CMYK PRESS";
+    case "mosaic":
+      return "ENGINE · MOSAIC";
+    case "ascii":
+      return "ENGINE · ASCII";
+    case "shape_shifter":
+      return "ENGINE · SHAPE SHIFTER";
+    case "risograph":
+      return "ENGINE · RISOGRAPH";
+    case "plotter":
+      return "ENGINE · PLOTTER";
+  }
+}
+
 function fxTitle(kind: EffectKind): string {
   switch (kind) {
     case "ink_bleed":
@@ -307,10 +355,81 @@ function fxTitle(kind: EffectKind): string {
       return "FX · HEAT / FRACTURE";
     case "display_optics":
       return "FX · DISPLAY OPTICS";
+    case "water_caustics":
+      return "FX · WATER CAUSTICS";
+    case "liquid_chrome":
+      return "FX · LIQUID CHROME";
+    case "topographic_isolines":
+      return "FX · TOPO ISOLINES";
+    case "domain_warped_smoke":
+      return "FX · WARPED SMOKE";
+    case "crumpled_paper":
+      return "FX · CRUMPLED PAPER";
+    case "dithered_posterize":
+      return "FX · POSTERIZE";
+    case "scan_processor":
+      return "FX · SCAN PROCESSOR";
+    case "crt_monitor":
+      return "FX · CRT MONITOR";
+    case "analog_studio_chain":
+      return "FX · ANALOG CHAIN";
+    case "signal_faults":
+      return "FX · SIGNAL FAULTS";
+    case "engine_layer":
+      return "MIX · ENGINE TRACK";
   }
 }
 
-export function RackDock({
+const DEFAULT_DIRECT_CFG: DirectConfig = {
+  exposure: 0,
+  saturation: 1,
+  warmth: 0,
+  paletteGrade: 0,
+  preserveLuma: true,
+};
+
+const DEFAULT_ANALOG_SYNTH_CFG: AnalogSynthConfig = {
+  mode: "rutt_etra",
+  scanAxis: "horizontal",
+  scanLines: 104,
+  elevation: 0.9,
+  tiltX: -10,
+  tiltY: 16,
+  beamGlow: 1.05,
+  colorMode: "phosphor_cyan",
+  colourizer: 0.78,
+  delayOutline: 0.48,
+  tubeDrive: 1.45,
+  oscMix: 0.35,
+  oscFreq: 6,
+  syncPalette: true,
+};
+
+const DEFAULT_CMYK_PRESS_CFG: CmykPressConfig = {
+  screen: "rosette",
+  lpi: 52,
+  dotGain: 0.28,
+  misregistration: 1.4,
+  keyBlack: 0.75,
+  paperStock: "warm_cream",
+  paperGrain: 0.28,
+  angleOffset: 0,
+  syncPalette: false,
+};
+
+const DEFAULT_MOSAIC_CFG: MosaicConfig = {
+  style: "voronoi",
+  cellSize: 28,
+  jitter: 0.72,
+  edgeAdapt: 0.55,
+  groutWidth: 1.6,
+  groutColor: [14, 15, 19],
+  bevel: 0.38,
+  syncPalette: false,
+  seed: 42,
+};
+
+function RackDockImpl({
   layout,
   algorithms,
   asciiCharsets,
@@ -320,6 +439,7 @@ export function RackDock({
   activeModule,
   focusSeq = 0,
   currentFrame,
+  getCurrentFrame,
   isPlaying,
   showTimeline,
   onFocusModule,
@@ -332,6 +452,7 @@ export function RackDock({
   onExportAsciiTxt,
   onImportCustomShape,
   onAddEffect,
+  onAddEngineLayer,
   onTogglePlay,
   onToggleTimeline,
   onLoadCubeLut,
@@ -347,6 +468,7 @@ export function RackDock({
   const [asciiQuery, setAsciiQuery] = useState("");
   const [palCat, setPalCat] = useState("All");
   const [palQuery, setPalQuery] = useState("");
+  const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
 
   const dockRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -1370,10 +1492,18 @@ export function RackDock({
           }`}
           onClick={() => onFocusModule("engine")}
         >
-          <div className="rk-mod-hdr">
+          <div className="rk-mod-hdr rk-mod-hdr-engine">
             <span className="rk-mod-title">
               <span className="rk-num">02</span>
-              {config.mode === "dither"
+              {config.mode === "direct"
+                ? "DIRECT ENGINE"
+                : config.mode === "analog_synth"
+                ? "ANALOG SYNTH"
+                : config.mode === "cmyk_press"
+                ? "CMYK PRESS"
+                : config.mode === "mosaic"
+                ? "MOSAIC ENGINE"
+                : config.mode === "dither"
                 ? "DITHER ENGINE"
                 : config.mode === "ascii"
                 ? "ASCII ENGINE"
@@ -1383,18 +1513,23 @@ export function RackDock({
                 ? "PEN PLOTTER"
                 : "SHAPE SHIFTER"}
             </span>
-            <div className="rk-mode-mini">
+            <div className="rk-mode-mini is-wrap">
               {(
                 [
-                  { id: "dither", label: "DIT" },
-                  { id: "ascii", label: "ASC" },
-                  { id: "shape_shifter", label: "SHP" },
-                  { id: "risograph", label: "RISO" },
-                  { id: "plotter", label: "PLOT" },
-                ] as { id: RenderMode; label: string }[]
+                  { id: "direct", label: "DIR", title: "Direct 24-bit continuous passthrough (60-120 FPS)" },
+                  { id: "dither", label: "DIT", title: "67-algorithm Dither Engine" },
+                  { id: "analog_synth", label: "SYN", title: "Analog Video Synth (Rutt-Etra / Paik-Abe / Vidicon / Osc)" },
+                  { id: "cmyk_press", label: "CMYK", title: "Offset CMYK Rosette & Copperplate Engraving Press" },
+                  { id: "mosaic", label: "MOS", title: "Geometric Mosaic (Voronoi / Delaunay / Stained Glass / Iso 3D)" },
+                  { id: "ascii", label: "ASC", title: "ASCII Character Engine" },
+                  { id: "shape_shifter", label: "SHP", title: "Shape Shifter Raster" },
+                  { id: "risograph", label: "RISO", title: "Risograph Spot-Ink Press" },
+                  { id: "plotter", label: "PLOT", title: "AxiDraw Pen Plotter Engine" },
+                ] as { id: RenderMode; label: string; title: string }[]
               ).map((m) => (
                 <button
                   key={m.id}
+                  title={m.title}
                   className={`rk-chip-btn ${config.mode === m.id ? "is-on" : ""}`}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -1404,8 +1539,294 @@ export function RackDock({
                   {m.label}
                 </button>
               ))}
+              {onAddEngineLayer && (
+                <button
+                  type="button"
+                  title="Stack & mix another Engine Track on top (with Blend Mode, Mask & keyframeable Mix)"
+                  className="rk-chip-btn is-acid-dashed"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const nextEng: RenderMode =
+                      config.mode === "analog_synth"
+                        ? "plotter"
+                        : config.mode === "dither"
+                        ? "analog_synth"
+                        : "dither";
+                    onAddEngineLayer(nextEng);
+                  }}
+                >
+                  +MIX
+                </button>
+              )}
             </div>
           </div>
+
+          {config.mode === "direct" && (() => {
+            const d = { ...DEFAULT_DIRECT_CFG, ...(config.direct ?? {}) };
+            const setDirect = (patch: Partial<DirectConfig>) =>
+              onChangeConfig((p) => ({
+                ...p,
+                direct: { ...DEFAULT_DIRECT_CFG, ...(p.direct ?? {}), ...patch },
+              }));
+            return (
+              <div className="rk-mod-body">
+                <div className="rk-note-box" style={{ margin: "0 0 6px" }}>
+                  Continuous 24-bit passthrough — zero forced dithering. Unlocks full-color 60+ FPS Cinema Lab, Analog Synth &amp; Surface Shaders.
+                </div>
+                <div className="rk-knob-row">
+                  <RotaryKnob
+                    label="EXPOS"
+                    value={d.exposure}
+                    min={-1.5}
+                    max={1.5}
+                    step={0.05}
+                    defaultValue={0}
+                    size={44}
+                    display={`${d.exposure >= 0 ? "+" : ""}${d.exposure.toFixed(2)}`}
+                    onChange={(exposure) => setDirect({ exposure })}
+                  />
+                  <RotaryKnob
+                    label="SAT"
+                    value={d.saturation}
+                    min={0}
+                    max={2}
+                    step={0.02}
+                    defaultValue={1}
+                    size={44}
+                    display={`${Math.round(d.saturation * 100)}%`}
+                    onChange={(saturation) => setDirect({ saturation })}
+                  />
+                  <RotaryKnob
+                    label="WARM"
+                    value={d.warmth}
+                    min={-1}
+                    max={1}
+                    step={0.02}
+                    defaultValue={0}
+                    size={44}
+                    display={`${d.warmth >= 0 ? "+" : ""}${Math.round(d.warmth * 100)}`}
+                    onChange={(warmth) => setDirect({ warmth })}
+                  />
+                  <RotaryKnob
+                    label="GRADE"
+                    value={d.paletteGrade}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    defaultValue={0}
+                    size={44}
+                    display={`${Math.round(d.paletteGrade * 100)}%`}
+                    onChange={(paletteGrade) => setDirect({ paletteGrade })}
+                  />
+                </div>
+                <div className="rk-seg-row" style={{ marginTop: 6 }}>
+                  <button
+                    className={`rk-seg-btn ${d.preserveLuma ? "is-acid" : ""}`}
+                    onClick={() => setDirect({ preserveLuma: !d.preserveLuma })}
+                    title="Preserve original micro-contrast when applying smooth Palette Bank color grade"
+                  >
+                    {d.preserveLuma ? "KEEP LUMA: ON" : "KEEP LUMA: OFF"}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
+          {config.mode === "analog_synth" && (() => {
+            const s = { ...DEFAULT_ANALOG_SYNTH_CFG, ...(config.analogSynth ?? {}) };
+            const setSynth = (patch: Partial<AnalogSynthConfig>) =>
+              onChangeConfig((p) => ({
+                ...p,
+                analogSynth: { ...DEFAULT_ANALOG_SYNTH_CFG, ...(p.analogSynth ?? {}), ...patch },
+              }));
+            const modes: { id: AnalogSynthMode; label: string }[] = [
+              { id: "rutt_etra", label: "RUTT-ETRA" },
+              { id: "paik_abe", label: "PAIK/ABE" },
+              { id: "studio_chain", label: "STUDIO" },
+              { id: "oscillator", label: "OSC WAVE" },
+            ];
+            const colorModes: { id: ScanColorMode; label: string }[] = [
+              { id: "phosphor_cyan", label: "CYAN" },
+              { id: "source", label: "SRC" },
+              { id: "palette_ramp", label: "PAL" },
+            ];
+            return (
+              <div className="rk-mod-body">
+                <div className="rk-seg-row">
+                  {modes.map((m) => (
+                    <button
+                      key={m.id}
+                      className={`rk-seg-btn ${s.mode === m.id ? "is-acid" : ""}`}
+                      onClick={() => setSynth({ mode: m.id })}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+                {(s.mode === "rutt_etra" || s.mode === "oscillator") && (
+                  <>
+                    <div className="rk-seg-row is-wrap" style={{ marginTop: 4 }}>
+                      <button
+                        className={`rk-seg-btn ${s.scanAxis === "horizontal" ? "is-acid" : ""}`}
+                        onClick={() => setSynth({ scanAxis: "horizontal" })}
+                      >
+                        H-SCAN
+                      </button>
+                      <button
+                        className={`rk-seg-btn ${s.scanAxis === "vertical" ? "is-acid" : ""}`}
+                        onClick={() => setSynth({ scanAxis: "vertical" })}
+                      >
+                        V-SCAN
+                      </button>
+                      {colorModes.map((cm) => (
+                        <button
+                          key={cm.id}
+                          className={`rk-seg-btn ${s.colorMode === cm.id ? "is-coral" : ""}`}
+                          onClick={() => setSynth({ colorMode: cm.id })}
+                        >
+                          {cm.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="rk-knob-row">
+                      <RotaryKnob label="LINES" value={s.scanLines} min={24} max={240} step={4} defaultValue={104} size={42} display={`${Math.round(s.scanLines)}`} onChange={(scanLines) => setSynth({ scanLines: Math.round(scanLines) })} />
+                      <RotaryKnob label="ELEV" value={s.elevation} min={0} max={2} step={0.05} defaultValue={0.9} size={42} display={`${s.elevation.toFixed(2)}`} onChange={(elevation) => setSynth({ elevation })} />
+                      <RotaryKnob label="YAW" value={s.tiltX} min={-45} max={45} step={1} defaultValue={-10} size={42} display={`${Math.round(s.tiltX)}°`} onChange={(tiltX) => setSynth({ tiltX })} />
+                      <RotaryKnob label="PITCH" value={s.tiltY} min={-45} max={45} step={1} defaultValue={16} size={42} display={`${Math.round(s.tiltY)}°`} onChange={(tiltY) => setSynth({ tiltY })} />
+                      <RotaryKnob label="GLOW" value={s.beamGlow} min={0} max={2} step={0.05} defaultValue={1.05} size={42} display={`${Math.round(s.beamGlow * 100)}%`} onChange={(beamGlow) => setSynth({ beamGlow })} />
+                    </div>
+                  </>
+                )}
+                {(s.mode === "paik_abe" || s.mode === "studio_chain") && (
+                  <div className="rk-knob-row" style={{ marginTop: 4 }}>
+                    <RotaryKnob label="DRIVE" value={s.tubeDrive} min={0.2} max={3} step={0.05} defaultValue={1.45} size={42} display={`${s.tubeDrive.toFixed(2)}`} onChange={(tubeDrive) => setSynth({ tubeDrive })} />
+                    <RotaryKnob label="COLOUR" value={s.colourizer} min={0} max={1} step={0.02} defaultValue={0.78} size={42} display={`${Math.round(s.colourizer * 100)}%`} onChange={(colourizer) => setSynth({ colourizer })} />
+                    <RotaryKnob label="EDGE" value={s.delayOutline} min={0} max={1} step={0.02} defaultValue={0.48} size={42} display={`${Math.round(s.delayOutline * 100)}%`} onChange={(delayOutline) => setSynth({ delayOutline })} />
+                    <RotaryKnob label="LINES" value={s.scanLines} min={80} max={360} step={10} defaultValue={110} size={42} display={`${Math.round(s.scanLines)}`} onChange={(scanLines) => setSynth({ scanLines: Math.round(scanLines) })} />
+                  </div>
+                )}
+                <div className="rk-knob-row" style={{ marginTop: 2 }}>
+                  <RotaryKnob label="OSC" value={s.oscMix} min={0} max={1} step={0.02} defaultValue={0.35} size={40} display={`${Math.round(s.oscMix * 100)}%`} onChange={(oscMix) => setSynth({ oscMix })} />
+                  <RotaryKnob label="FREQ" value={s.oscFreq} min={1} max={24} step={0.5} defaultValue={6} size={40} display={`${s.oscFreq.toFixed(1)}`} onChange={(oscFreq) => setSynth({ oscFreq })} />
+                  <button
+                    className={`rk-seg-btn ${s.syncPalette ? "is-acid" : ""}`}
+                    style={{ alignSelf: "center", height: 24 }}
+                    onClick={() => setSynth({ syncPalette: !s.syncPalette })}
+                  >
+                    {s.syncPalette ? "PAL SYNC: ON" : "PAL SYNC: OFF"}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
+          {config.mode === "cmyk_press" && (() => {
+            const c = { ...DEFAULT_CMYK_PRESS_CFG, ...(config.cmykPress ?? {}) };
+            const setCmyk = (patch: Partial<CmykPressConfig>) =>
+              onChangeConfig((p) => ({
+                ...p,
+                cmykPress: { ...DEFAULT_CMYK_PRESS_CFG, ...(p.cmykPress ?? {}), ...patch },
+              }));
+            const screens: { id: CmykScreenMode; label: string }[] = [
+              { id: "rosette", label: "ROSETTE" },
+              { id: "stochastic", label: "STOCH" },
+              { id: "engraving", label: "ENGRAVE" },
+              { id: "cross_engrave", label: "CROSS" },
+            ];
+            const stocks: { id: RisoPaperStock; label: string }[] = [
+              { id: "warm_cream", label: "CREAM" },
+              { id: "pure_white", label: "WHITE" },
+              { id: "newsprint", label: "NEWS" },
+              { id: "kraft", label: "KRAFT" },
+              { id: "obsidian", label: "OBSID" },
+            ];
+            return (
+              <div className="rk-mod-body">
+                <div className="rk-seg-row">
+                  {screens.map((sc) => (
+                    <button
+                      key={sc.id}
+                      className={`rk-seg-btn ${c.screen === sc.id ? "is-acid" : ""}`}
+                      onClick={() => setCmyk({ screen: sc.id })}
+                    >
+                      {sc.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="rk-seg-row is-wrap" style={{ marginTop: 4 }}>
+                  {stocks.map((st) => (
+                    <button
+                      key={st.id}
+                      className={`rk-seg-btn ${c.paperStock === st.id ? "is-coral" : ""}`}
+                      onClick={() => setCmyk({ paperStock: st.id })}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                  <button
+                    className={`rk-seg-btn ${c.syncPalette ? "is-acid" : ""}`}
+                    onClick={() => setCmyk({ syncPalette: !c.syncPalette })}
+                    title="Use Module 03 Palette Bank inks instead of standard process CMYK"
+                  >
+                    {c.syncPalette ? "PAL INKS" : "CMYK"}
+                  </button>
+                </div>
+                <div className="rk-knob-row">
+                  <RotaryKnob label="LPI" value={c.lpi} min={16} max={140} step={2} defaultValue={52} size={42} display={`${Math.round(c.lpi)}`} onChange={(lpi) => setCmyk({ lpi })} />
+                  <RotaryKnob label="GAIN" value={c.dotGain} min={0} max={1} step={0.02} defaultValue={0.28} size={42} display={`${Math.round(c.dotGain * 100)}%`} onChange={(dotGain) => setCmyk({ dotGain })} />
+                  <RotaryKnob label="MISREG" value={c.misregistration} min={0} max={10} step={0.2} defaultValue={1.4} size={42} display={`${c.misregistration.toFixed(1)}px`} onChange={(misregistration) => setCmyk({ misregistration })} />
+                  <RotaryKnob label="KEY K" value={c.keyBlack} min={0} max={1} step={0.02} defaultValue={0.75} size={42} display={`${Math.round(c.keyBlack * 100)}%`} onChange={(keyBlack) => setCmyk({ keyBlack })} />
+                  <RotaryKnob label="GRAIN" value={c.paperGrain} min={0} max={1} step={0.02} defaultValue={0.28} size={42} display={`${Math.round(c.paperGrain * 100)}%`} onChange={(paperGrain) => setCmyk({ paperGrain })} />
+                  <RotaryKnob label="ANGLE" value={c.angleOffset} min={-45} max={45} step={1} defaultValue={0} size={42} display={`${Math.round(c.angleOffset)}°`} onChange={(angleOffset) => setCmyk({ angleOffset })} />
+                </div>
+              </div>
+            );
+          })()}
+
+          {config.mode === "mosaic" && (() => {
+            const m = { ...DEFAULT_MOSAIC_CFG, ...(config.mosaic ?? {}) };
+            const setMosaic = (patch: Partial<MosaicConfig>) =>
+              onChangeConfig((p) => ({
+                ...p,
+                mosaic: { ...DEFAULT_MOSAIC_CFG, ...(p.mosaic ?? {}), ...patch },
+              }));
+            const styles: { id: MosaicStyle; label: string }[] = [
+              { id: "voronoi", label: "VORONOI" },
+              { id: "delaunay", label: "DELAUNAY" },
+              { id: "stained_glass", label: "STAINED" },
+              { id: "isometric", label: "ISO 3D" },
+            ];
+            return (
+              <div className="rk-mod-body">
+                <div className="rk-seg-row is-wrap">
+                  {styles.map((st) => (
+                    <button
+                      key={st.id}
+                      className={`rk-seg-btn ${m.style === st.id ? "is-acid" : ""}`}
+                      onClick={() => setMosaic({ style: st.id })}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                  <button
+                    className={`rk-seg-btn ${m.syncPalette ? "is-coral" : ""}`}
+                    onClick={() => setMosaic({ syncPalette: !m.syncPalette })}
+                    title="Quantize tile colors to active Palette Bank"
+                  >
+                    {m.syncPalette ? "PAL" : "RGB"}
+                  </button>
+                </div>
+                <div className="rk-knob-row">
+                  <RotaryKnob label="CELL" value={m.cellSize} min={8} max={96} step={2} defaultValue={28} size={42} display={`${Math.round(m.cellSize)}px`} onChange={(cellSize) => setMosaic({ cellSize })} />
+                  <RotaryKnob label="JITTER" value={m.jitter} min={0} max={1} step={0.02} defaultValue={0.72} size={42} display={`${Math.round(m.jitter * 100)}%`} onChange={(jitter) => setMosaic({ jitter })} />
+                  <RotaryKnob label="EDGES" value={m.edgeAdapt} min={0} max={1} step={0.02} defaultValue={0.55} size={42} display={`${Math.round(m.edgeAdapt * 100)}%`} onChange={(edgeAdapt) => setMosaic({ edgeAdapt })} />
+                  <RotaryKnob label="GROUT" value={m.groutWidth} min={0} max={6} step={0.2} defaultValue={1.6} size={42} display={`${m.groutWidth.toFixed(1)}px`} onChange={(groutWidth) => setMosaic({ groutWidth })} />
+                  <RotaryKnob label="BEVEL" value={m.bevel} min={0} max={1} step={0.02} defaultValue={0.38} size={42} display={`${Math.round(m.bevel * 100)}%`} onChange={(bevel) => setMosaic({ bevel })} />
+                  <RotaryKnob label="SEED" value={m.seed} min={1} max={999} step={1} defaultValue={42} size={42} display={`${Math.round(m.seed)}`} onChange={(seed) => setMosaic({ seed: Math.round(seed) })} />
+                </div>
+              </div>
+            );
+          })()}
 
           {config.mode === "dither" && (
             <div className="rk-mod-body">
@@ -1509,7 +1930,7 @@ export function RackDock({
                   min={1}
                   max={24}
                   step={1}
-                  defaultValue={2}
+                  defaultValue={1}
                   size={48}
                   display={`${config.algorithm.scale}×`}
                   onChange={(scale) =>
@@ -2714,6 +3135,7 @@ export function RackDock({
                     { id: "flow_field", label: "FLOW" },
                     { id: "voronoi_stipple", label: "STIPPLE" },
                     { id: "squiggle_spiral", label: "SPIRAL" },
+                    { id: "scan_lines", label: "SCAN" },
                   ] as { id: PlotterAlgorithm; label: string }[]
                 ).map((alg) => (
                   <button
@@ -3362,16 +3784,20 @@ export function RackDock({
           </div>
         </div>
 
-        {/* ═══ MODULES 04+: DYNAMIC POST-FX STACK ═══ */}
-        {config.effectStack.map((layer, idx) => (
+        {/* ═══ MODULES 04+: DYNAMIC POST-FX & ENGINE TRACK STACK ═══ */}
+        {config.effectStack.map((layer, idx) => {
+          const isEngineLayer = layer.params.kind === "engine_layer";
+          return (
           <div
             key={layer.id}
             ref={(el) => {
               modRefs.current[layer.id] = el;
             }}
-            className={`rk-mod rk-mod-fx is-coral-top ${
-              layer.enabled ? "" : "is-bypassed"
-            } ${activeModule === layer.id ? "is-focused-coral" : ""}`}
+            className={`rk-mod ${
+              isEngineLayer
+                ? `rk-mod-engine-layer ${activeModule === layer.id ? "is-focused-acid" : ""}`
+                : `rk-mod-fx is-coral-top ${activeModule === layer.id ? "is-focused-coral" : ""}`
+            } ${layer.enabled ? "" : "is-bypassed"}`}
             onClick={() => onFocusModule(layer.id)}
           >
             <div className="rk-mod-hdr">
@@ -3385,17 +3811,34 @@ export function RackDock({
                       enabled: !l.enabled,
                     }));
                   }}
-                  title={layer.enabled ? "Bypass FX" : "Enable FX"}
+                  title={layer.enabled ? "Bypass layer" : "Enable layer"}
                 >
                   <span
-                    className={`rk-led ${layer.enabled ? "is-coral" : ""}`}
+                    className={`rk-led ${
+                      layer.enabled ? (isEngineLayer ? "is-acid" : "is-coral") : ""
+                    }`}
                   />
                 </button>
                 <span className="rk-num">{String(idx + 4).padStart(2, "0")}</span>
-                {fxTitle(layer.params.kind)}
+                {layer.params.kind === "engine_layer"
+                  ? engineLayerTitle(layer.params.engine)
+                  : fxTitle(layer.params.kind)}
               </span>
 
               <div className="rk-mod-tools">
+                {getEffectLinerNote(layer.params.kind) && (
+                  <button
+                    type="button"
+                    className={`rk-icon-btn ${openNotes[layer.id] ? "is-acid" : ""}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOpenNotes((prev) => ({ ...prev, [layer.id]: !prev[layer.id] }));
+                    }}
+                    title="Toggle physical-craft liner notes"
+                  >
+                    <span className="rk-note-q">?</span>
+                  </button>
+                )}
                 <button
                   className="rk-icon-btn"
                   disabled={idx === 0}
@@ -3431,11 +3874,20 @@ export function RackDock({
               </div>
             </div>
 
+            {openNotes[layer.id] && getEffectLinerNote(layer.params.kind) && (
+              <div
+                className="rk-note-box"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {getEffectLinerNote(layer.params.kind)}
+              </div>
+            )}
+
             <div className="rk-fx-mix-bar" onClick={(e) => e.stopPropagation()}>
               <span className="rk-fx-mix-lbl">MIX</span>
               <input
                 type="range"
-                className="rk-fx-mix-slider"
+                className={`rk-fx-mix-slider ${isEngineLayer ? "is-acid-slider" : ""}`}
                 min={0}
                 max={1}
                 step={0.01}
@@ -3462,6 +3914,10 @@ export function RackDock({
                   e.stopPropagation();
                   const mixVal = layer.mix ?? 1;
                   const maxF = Math.max(1, config.timeline.totalFrames - 1);
+                  const kfFrame = Math.max(
+                    0,
+                    currentFrame >= 0 ? currentFrame : (getCurrentFrame?.() ?? 0)
+                  );
                   onChangeConfig((prev) => {
                     const tracks = [...prev.timeline.tracks];
                     const existingIdx = tracks.findIndex(
@@ -3469,19 +3925,19 @@ export function RackDock({
                     );
                     if (existingIdx >= 0) {
                       const filtered = tracks[existingIdx].keyframes.filter(
-                        (k) => k.frame !== currentFrame
+                        (k) => k.frame !== kfFrame
                       );
                       tracks[existingIdx] = {
                         ...tracks[existingIdx],
                         keyframes: [
                           ...filtered,
-                          { frame: currentFrame, value: mixVal, easing: "ease_in_out" as const },
+                          { frame: kfFrame, value: mixVal, easing: "ease_in_out" as const },
                         ].sort((a, b) => a.frame - b.frame),
                       };
                     } else {
                       const mid =
-                        currentFrame > 2 && currentFrame < maxF - 2
-                          ? currentFrame
+                        kfFrame > 2 && kfFrame < maxF - 2
+                          ? kfFrame
                           : Math.round(maxF / 2);
                       tracks.push({
                         param: "fx_mix",
@@ -3506,6 +3962,9 @@ export function RackDock({
             <div className="rk-mod-body">
               <FxRackModuleBody
                 params={layer.params}
+                baseConfig={config}
+                algorithms={algorithms}
+                asciiCharsets={asciiCharsets}
                 onChange={(nextParams) =>
                   updateFxLayer(layer.id, (l) => ({ ...l, params: nextParams }))
                 }
@@ -3516,7 +3975,8 @@ export function RackDock({
               />
             </div>
           </div>
-        ))}
+          );
+        })}
 
         {/* ═══ OUTPUT COMPOSITOR & MASK MODULE ═══ */}
         <div
@@ -3705,7 +4165,9 @@ export function RackDock({
               TEMPORAL CLOCK
             </span>
             <span className="rk-mod-meta">
-              F{String(currentFrame + 1).padStart(2, "0")}/{config.timeline.totalFrames}
+              {currentFrame < 0
+                ? `LIVE/${config.timeline.totalFrames}`
+                : `F${String(currentFrame + 1).padStart(2, "0")}/${config.timeline.totalFrames}`}
             </span>
           </div>
 
@@ -3852,8 +4314,27 @@ export function RackDock({
   );
 }
 
+export const RackDock = memo(RackDockImpl, (prev, next) =>
+  prev.layout === next.layout &&
+  prev.algorithms === next.algorithms &&
+  prev.asciiCharsets === next.asciiCharsets &&
+  prev.risoInks === next.risoInks &&
+  prev.palettes === next.palettes &&
+  prev.config === next.config &&
+  prev.activeModule === next.activeModule &&
+  prev.focusSeq === next.focusSeq &&
+  prev.currentFrame === next.currentFrame &&
+  prev.isPlaying === next.isPlaying &&
+  prev.showTimeline === next.showTimeline &&
+  prev.cvModels === next.cvModels &&
+  prev.installingCvModel === next.installingCvModel
+);
+
 function FxRackModuleBody({
   params,
+  baseConfig,
+  algorithms = [],
+  asciiCharsets = [],
   onChange,
   onLoadCubeLut,
   cvModels = [],
@@ -3861,6 +4342,9 @@ function FxRackModuleBody({
   onInstallCvModel,
 }: {
   params: EffectParams;
+  baseConfig: PipelineConfig;
+  algorithms?: AlgorithmDescriptor[];
+  asciiCharsets?: AsciiCharset[];
   onChange: (next: EffectParams) => void;
   onLoadCubeLut?: () => Promise<{ name: string; cube: string } | null>;
   cvModels?: CvModelInfo[];
@@ -4910,6 +5394,18 @@ function FxRackModuleBody({
               size={44}
               display={`${Math.round(params.crtCurve * 100)}%`}
               onChange={(crtCurve) => onChange({ ...params, crtCurve })}
+            />
+            <RotaryKnob
+              accent="coral"
+              label="COMETS"
+              value={params.carrierComets ?? 0}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0}
+              size={44}
+              display={`${Math.round((params.carrierComets ?? 0) * 100)}%`}
+              onChange={(carrierComets) => onChange({ ...params, carrierComets })}
             />
           </div>
           <div className="rk-seg-row">
@@ -6345,6 +6841,7 @@ function FxRackModuleBody({
               [
                 { id: "lenticular", label: "LENTICULAR" },
                 { id: "fresnel", label: "FRESNEL" },
+                { id: "fluted_glass", label: "FLUTED" },
               ] as { id: LenticularMode; label: string }[]
             ).map((lm) => (
               <button
@@ -7059,6 +7556,192 @@ function FxRackModuleBody({
       );
     }
 
+    case "water_caustics":
+      return (
+        <div className="rk-knob-row">
+          <RotaryKnob accent="coral" label="AMT" value={params.intensity} min={0} max={1} step={0.02} defaultValue={0.68} size={44} display={`${Math.round(params.intensity * 100)}%`} onChange={(intensity) => onChange({ ...params, intensity })} />
+          <RotaryKnob accent="coral" label="SCALE" value={params.scale} min={0.3} max={3} step={0.05} defaultValue={1} size={44} display={`${params.scale.toFixed(2)}×`} onChange={(scale) => onChange({ ...params, scale })} />
+          <RotaryKnob accent="coral" label="PRISM" value={params.chromatic} min={0} max={1} step={0.02} defaultValue={0.45} size={44} display={`${Math.round(params.chromatic * 100)}%`} onChange={(chromatic) => onChange({ ...params, chromatic })} />
+          <RotaryKnob accent="coral" label="SPEED" value={params.speed} min={0} max={4} step={0.25} defaultValue={1} size={44} display={`${params.speed.toFixed(1)}×`} onChange={(speed) => onChange({ ...params, speed })} />
+        </div>
+      );
+
+    case "liquid_chrome":
+      return (
+        <div className="rk-knob-row">
+          <RotaryKnob accent="coral" label="AMT" value={params.amount} min={0} max={1} step={0.02} defaultValue={0.72} size={44} display={`${Math.round(params.amount * 100)}%`} onChange={(amount) => onChange({ ...params, amount })} />
+          <RotaryKnob accent="coral" label="SCALE" value={params.scale} min={0.3} max={3} step={0.05} defaultValue={1} size={44} display={`${params.scale.toFixed(2)}×`} onChange={(scale) => onChange({ ...params, scale })} />
+          <RotaryKnob accent="coral" label="SPEC" value={params.specular} min={0} max={1.5} step={0.05} defaultValue={0.85} size={44} display={`${Math.round(params.specular * 100)}%`} onChange={(specular) => onChange({ ...params, specular })} />
+          <RotaryKnob accent="coral" label="SPEED" value={params.speed} min={0} max={4} step={0.25} defaultValue={1} size={44} display={`${params.speed.toFixed(1)}×`} onChange={(speed) => onChange({ ...params, speed })} />
+        </div>
+      );
+
+    case "topographic_isolines":
+      return (
+        <div className="rk-knob-row">
+          <RotaryKnob accent="coral" label="BANDS" value={params.levels} min={4} max={32} step={1} defaultValue={12} size={44} display={`${Math.round(params.levels)}`} onChange={(levels) => onChange({ ...params, levels: Math.round(levels) })} />
+          <RotaryKnob accent="coral" label="WIDTH" value={params.lineWidth} min={0.4} max={3.5} step={0.05} defaultValue={1.25} size={44} display={`${params.lineWidth.toFixed(2)}`} onChange={(lineWidth) => onChange({ ...params, lineWidth })} />
+          <RotaryKnob accent="coral" label="WARP" value={params.elevationWarp} min={0} max={1} step={0.02} defaultValue={0.35} size={44} display={`${Math.round(params.elevationWarp * 100)}%`} onChange={(elevationWarp) => onChange({ ...params, elevationWarp })} />
+          <RotaryKnob accent="coral" label="SPEED" value={params.speed} min={0} max={4} step={0.25} defaultValue={1} size={44} display={`${params.speed.toFixed(1)}×`} onChange={(speed) => onChange({ ...params, speed })} />
+        </div>
+      );
+
+    case "domain_warped_smoke":
+      return (
+        <div className="rk-knob-row">
+          <RotaryKnob accent="coral" label="DENS" value={params.density} min={0} max={1} step={0.02} defaultValue={0.55} size={44} display={`${Math.round(params.density * 100)}%`} onChange={(density) => onChange({ ...params, density })} />
+          <RotaryKnob accent="coral" label="SCALE" value={params.scale} min={0.3} max={3} step={0.05} defaultValue={1} size={44} display={`${params.scale.toFixed(2)}×`} onChange={(scale) => onChange({ ...params, scale })} />
+          <RotaryKnob accent="coral" label="SWIRL" value={params.turbulence} min={0} max={1} step={0.02} defaultValue={0.55} size={44} display={`${Math.round(params.turbulence * 100)}%`} onChange={(turbulence) => onChange({ ...params, turbulence })} />
+          <RotaryKnob accent="coral" label="SPEED" value={params.speed} min={0} max={4} step={0.25} defaultValue={1} size={44} display={`${params.speed.toFixed(1)}×`} onChange={(speed) => onChange({ ...params, speed })} />
+        </div>
+      );
+
+    case "crumpled_paper":
+      return (
+        <div className="rk-knob-row">
+          <RotaryKnob accent="coral" label="DEPTH" value={params.depth} min={0} max={1} step={0.02} defaultValue={0.62} size={44} display={`${Math.round(params.depth * 100)}%`} onChange={(depth) => onChange({ ...params, depth })} />
+          <RotaryKnob accent="coral" label="SCALE" value={params.scale} min={0.3} max={3} step={0.05} defaultValue={1} size={44} display={`${params.scale.toFixed(2)}×`} onChange={(scale) => onChange({ ...params, scale })} />
+          <RotaryKnob accent="coral" label="LIGHT" value={params.lightAngle} min={0} max={360} step={5} defaultValue={315} size={44} display={`${Math.round(params.lightAngle)}°`} onChange={(lightAngle) => onChange({ ...params, lightAngle })} />
+          <RotaryKnob accent="coral" label="SHEEN" value={params.sheen} min={0} max={1} step={0.02} defaultValue={0.45} size={44} display={`${Math.round(params.sheen * 100)}%`} onChange={(sheen) => onChange({ ...params, sheen })} />
+        </div>
+      );
+
+    case "dithered_posterize":
+      return (
+        <div className="rk-knob-row">
+          <RotaryKnob accent="coral" label="LEVELS" value={params.levels} min={2} max={16} step={1} defaultValue={6} size={44} display={`${Math.round(params.levels)}`} onChange={(levels) => onChange({ ...params, levels: Math.round(levels) })} />
+          <RotaryKnob accent="coral" label="DITHER" value={params.ditherStrength} min={0} max={1} step={0.02} defaultValue={0.65} size={44} display={`${Math.round(params.ditherStrength * 100)}%`} onChange={(ditherStrength) => onChange({ ...params, ditherStrength })} />
+          <RotaryKnob accent="coral" label="EDGE" value={params.contourBias} min={0} max={1} step={0.02} defaultValue={0.25} size={44} display={`${Math.round(params.contourBias * 100)}%`} onChange={(contourBias) => onChange({ ...params, contourBias })} />
+          <RotaryKnob accent="coral" label="MIX" value={params.mix} min={0} max={1} step={0.02} defaultValue={1} size={44} display={`${Math.round(params.mix * 100)}%`} onChange={(mix) => onChange({ ...params, mix })} />
+        </div>
+      );
+
+    case "scan_processor":
+      return (
+        <>
+          <div className="rk-seg-row">
+            {(
+              [
+                { id: "horizontal", label: "HORIZ" },
+                { id: "vertical", label: "VERT" },
+              ] as { id: ScanAxis; label: string }[]
+            ).map((a) => (
+              <button key={a.id} className={`rk-seg-btn ${params.axis === a.id ? "is-coral" : ""}`} onClick={() => onChange({ ...params, axis: a.id })}>
+                {a.label}
+              </button>
+            ))}
+            {(
+              [
+                { id: "phosphor_cyan", label: "CYAN" },
+                { id: "source", label: "SRC" },
+                { id: "palette_ramp", label: "PAL" },
+              ] as { id: ScanColorMode; label: string }[]
+            ).map((cm) => (
+              <button key={cm.id} className={`rk-seg-btn ${params.colorMode === cm.id ? "is-coral" : ""}`} onClick={() => onChange({ ...params, colorMode: cm.id })}>
+                {cm.label}
+              </button>
+            ))}
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob accent="coral" label="LINES" value={params.lines} min={24} max={240} step={4} defaultValue={96} size={42} display={`${Math.round(params.lines)}`} onChange={(lines) => onChange({ ...params, lines: Math.round(lines) })} />
+            <RotaryKnob accent="coral" label="ELEV" value={params.elevation} min={0} max={2} step={0.04} defaultValue={0.78} size={42} display={`${params.elevation.toFixed(2)}`} onChange={(elevation) => onChange({ ...params, elevation })} />
+            <RotaryKnob accent="coral" label="TILT X" value={params.tiltX} min={-45} max={45} step={1} defaultValue={0} size={42} display={`${Math.round(params.tiltX)}°`} onChange={(tiltX) => onChange({ ...params, tiltX })} />
+            <RotaryKnob accent="coral" label="TILT Y" value={params.tiltY} min={-45} max={45} step={1} defaultValue={14} size={42} display={`${Math.round(params.tiltY)}°`} onChange={(tiltY) => onChange({ ...params, tiltY })} />
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob accent="coral" label="WIDTH" value={params.lineWidth} min={0.5} max={4} step={0.05} defaultValue={1.35} size={42} display={`${params.lineWidth.toFixed(1)}`} onChange={(lineWidth) => onChange({ ...params, lineWidth })} />
+            <RotaryKnob accent="coral" label="GLOW" value={params.beamGlow} min={0} max={2} step={0.05} defaultValue={0.9} size={42} display={`${Math.round(params.beamGlow * 100)}%`} onChange={(beamGlow) => onChange({ ...params, beamGlow })} />
+            <RotaryKnob accent="coral" label="OCCL" value={params.occlusion} min={0} max={1} step={0.02} defaultValue={0.75} size={42} display={`${Math.round(params.occlusion * 100)}%`} onChange={(occlusion) => onChange({ ...params, occlusion })} />
+            <RotaryKnob accent="coral" label="BG" value={params.bgDim} min={0} max={1} step={0.02} defaultValue={0.05} size={42} display={`${Math.round(params.bgDim * 100)}%`} onChange={(bgDim) => onChange({ ...params, bgDim })} />
+          </div>
+        </>
+      );
+
+    case "crt_monitor":
+      return (
+        <>
+          <div className="rk-knob-row">
+            <RotaryKnob accent="coral" label="BULGE" value={params.bulge} min={0} max={1} step={0.02} defaultValue={0.28} size={42} display={`${Math.round(params.bulge * 100)}%`} onChange={(bulge) => onChange({ ...params, bulge })} />
+            <RotaryKnob accent="coral" label="TILT X" value={params.tiltX} min={-25} max={25} step={1} defaultValue={0} size={42} display={`${Math.round(params.tiltX)}°`} onChange={(tiltX) => onChange({ ...params, tiltX })} />
+            <RotaryKnob accent="coral" label="TILT Y" value={params.tiltY} min={-25} max={25} step={1} defaultValue={0} size={42} display={`${Math.round(params.tiltY)}°`} onChange={(tiltY) => onChange({ ...params, tiltY })} />
+            <RotaryKnob accent="coral" label="SIZE" value={params.screenSize} min={0.65} max={1} step={0.01} defaultValue={0.94} size={42} display={`${Math.round(params.screenSize * 100)}%`} onChange={(screenSize) => onChange({ ...params, screenSize })} />
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob accent="coral" label="PHOSPH" value={params.phosphor} min={0} max={1} step={0.02} defaultValue={0.58} size={42} display={`${Math.round(params.phosphor * 100)}%`} onChange={(phosphor) => onChange({ ...params, phosphor })} />
+            <RotaryKnob accent="coral" label="FRINGE" value={params.colourFringe} min={0} max={1} step={0.02} defaultValue={0.35} size={42} display={`${Math.round(params.colourFringe * 100)}%`} onChange={(colourFringe) => onChange({ ...params, colourFringe })} />
+            <RotaryKnob accent="coral" label="LINES" value={params.scanlineCount} min={110} max={540} step={10} defaultValue={270} size={42} display={`${Math.round(params.scanlineCount)}`} onChange={(scanlineCount) => onChange({ ...params, scanlineCount: Math.round(scanlineCount) })} />
+            <RotaryKnob accent="coral" label="HUM" value={params.rollBar} min={0} max={1} step={0.02} defaultValue={0.3} size={42} display={`${Math.round(params.rollBar * 100)}%`} onChange={(rollBar) => onChange({ ...params, rollBar })} />
+          </div>
+        </>
+      );
+
+    case "analog_studio_chain":
+      return (
+        <>
+          <div className="rk-seg-row">
+            <button
+              className={`rk-seg-btn ${params.syncPalette ? "is-coral" : ""}`}
+              onClick={() => onChange({ ...params, syncPalette: !params.syncPalette })}
+            >
+              {params.syncPalette ? "SYNC PALETTE: ON" : "STUDIO BROADCAST TONES"}
+            </button>
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob accent="coral" label="TUBE LT" value={params.tubeLight} min={0.2} max={3} step={0.05} defaultValue={1.5} size={42} display={`${params.tubeLight.toFixed(1)}×`} onChange={(tubeLight) => onChange({ ...params, tubeLight })} />
+            <RotaryKnob accent="coral" label="LAG" value={params.tubeLag} min={0} max={0.95} step={0.02} defaultValue={0.62} size={42} display={`${Math.round(params.tubeLag * 100)}%`} onChange={(tubeLag) => onChange({ ...params, tubeLag })} />
+            <RotaryKnob accent="coral" label="EDGE" value={params.delayOutline} min={0} max={1} step={0.02} defaultValue={0.45} size={42} display={`${Math.round(params.delayOutline * 100)}%`} onChange={(delayOutline) => onChange({ ...params, delayOutline })} />
+            <RotaryKnob accent="coral" label="COLOUR" value={params.colourizer} min={0} max={1} step={0.02} defaultValue={0.75} size={42} display={`${Math.round(params.colourizer * 100)}%`} onChange={(colourizer) => onChange({ ...params, colourizer })} />
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob accent="coral" label="COPIES" value={params.tapeCopies} min={0} max={8} step={1} defaultValue={4} size={42} display={`${Math.round(params.tapeCopies)}x`} onChange={(tapeCopies) => onChange({ ...params, tapeCopies: Math.round(tapeCopies) })} />
+            <RotaryKnob accent="coral" label="COMETS" value={params.carrierComets} min={0} max={1} step={0.02} defaultValue={0.65} size={42} display={`${Math.round(params.carrierComets * 100)}%`} onChange={(carrierComets) => onChange({ ...params, carrierComets })} />
+            <RotaryKnob accent="coral" label="LINES" value={params.tubeLines} min={80} max={360} step={10} defaultValue={110} size={42} display={`${Math.round(params.tubeLines)}`} onChange={(tubeLines) => onChange({ ...params, tubeLines: Math.round(tubeLines) })} />
+            <RotaryKnob accent="coral" label="EXPOS" value={params.refilmExposure} min={1} max={24} step={0.5} defaultValue={6} size={42} display={`${params.refilmExposure.toFixed(1)}`} onChange={(refilmExposure) => onChange({ ...params, refilmExposure })} />
+            <RotaryKnob accent="coral" label="BOKEH" value={params.lensAperture} min={0} max={1} step={0.02} defaultValue={0.35} size={42} display={`${Math.round(params.lensAperture * 100)}%`} onChange={(lensAperture) => onChange({ ...params, lensAperture })} />
+          </div>
+        </>
+      );
+
+    case "signal_faults": {
+      const faultModes: { id: SignalFaultMode; label: string }[] = [
+        { id: "degauss", label: "DEGAUSS" },
+        { id: "switch_on", label: "SWITCH" },
+        { id: "vertical_hold_roll", label: "V-HOLD" },
+        { id: "horizontal_hold_slip", label: "H-SLIP" },
+        { id: "rf_ghost", label: "GHOST" },
+        { id: "colour_lock_bands", label: "BANDS" },
+        { id: "picture_wall", label: "WALL" },
+      ];
+      return (
+        <>
+          <div className="rk-seg-row is-wrap">
+            {faultModes.map((fm) => (
+              <button key={fm.id} className={`rk-seg-btn ${params.mode === fm.id ? "is-coral" : ""}`} onClick={() => onChange({ ...params, mode: fm.id })}>
+                {fm.label}
+              </button>
+            ))}
+          </div>
+          <div className="rk-knob-row">
+            <RotaryKnob accent="coral" label="AMT" value={params.amount} min={0} max={1} step={0.02} defaultValue={0.65} size={42} display={`${Math.round(params.amount * 100)}%`} onChange={(amount) => onChange({ ...params, amount })} />
+            <RotaryKnob accent="coral" label="SCALE" value={params.scale} min={0.1} max={4} step={0.05} defaultValue={1} size={42} display={`${params.scale.toFixed(2)}×`} onChange={(scale) => onChange({ ...params, scale })} />
+            <RotaryKnob accent="coral" label="ANGLE" value={params.angle} min={-180} max={180} step={5} defaultValue={0} size={42} display={`${Math.round(params.angle)}°`} onChange={(angle) => onChange({ ...params, angle })} />
+            <RotaryKnob accent="coral" label="SPEED" value={params.speed} min={0} max={4} step={0.25} defaultValue={1} size={42} display={`${params.speed.toFixed(1)}×`} onChange={(speed) => onChange({ ...params, speed })} />
+          </div>
+        </>
+      );
+    }
+
+    case "engine_layer":
+      return (
+        <EngineLayerCardBody
+          params={params}
+          baseConfig={baseConfig}
+          algorithms={algorithms}
+          asciiCharsets={asciiCharsets}
+          onChange={onChange}
+        />
+      );
+
     case "ascii_overlay": {
       const quickCharsets: { id: string; label: string }[] = [
         { id: "classic_code", label: "CODE" },
@@ -7168,4 +7851,482 @@ function FxRackModuleBody({
       );
     }
   }
+}
+
+type EngineLayerParams = Extract<EffectParams, { kind: "engine_layer" }>;
+
+function EngineLayerCardBody({
+  params,
+  baseConfig,
+  algorithms,
+  asciiCharsets,
+  onChange,
+}: {
+  params: EngineLayerParams;
+  baseConfig: PipelineConfig;
+  algorithms: AlgorithmDescriptor[];
+  asciiCharsets: AsciiCharset[];
+  onChange: (next: EffectParams) => void;
+}) {
+  const [tab, setTab] = useState<"controls" | "blend">("controls");
+
+  const patchSettings = (patch: Partial<EngineLayerSettings>) => {
+    onChange({
+      ...params,
+      settings: { ...(params.settings ?? {}), ...patch },
+    });
+  };
+
+  const blendLabel =
+    params.blend === "normal"
+      ? "NORM"
+      : params.blend === "screen"
+      ? "SCRN"
+      : params.blend === "multiply"
+      ? "MULT"
+      : params.blend === "overlay"
+      ? "OVER"
+      : params.blend === "difference"
+      ? "DIFF"
+      : "EXCL";
+
+  const srcShort = params.source === "original" ? "ORIG" : "CHAIN";
+
+  return (
+    <>
+      <div className="rk-eng-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "controls"}
+          className={`rk-eng-tab ${tab === "controls" ? "is-active" : ""}`}
+          onClick={() => setTab("controls")}
+        >
+          ENGINE CONTROLS
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "blend"}
+          className={`rk-eng-tab ${tab === "blend" ? "is-active" : ""}`}
+          onClick={() => setTab("blend")}
+        >
+          BLEND · {blendLabel} · {srcShort}
+        </button>
+      </div>
+
+      {tab === "blend" ? (
+        <>
+          <div className="rk-seg-row is-wrap">
+            {(
+              [
+                { id: "direct", label: "DIR" },
+                { id: "dither", label: "DIT" },
+                { id: "analog_synth", label: "SYN" },
+                { id: "cmyk_press", label: "CMYK" },
+                { id: "mosaic", label: "MOS" },
+                { id: "ascii", label: "ASC" },
+                { id: "shape_shifter", label: "SHP" },
+                { id: "risograph", label: "RISO" },
+                { id: "plotter", label: "PLOT" },
+              ] as { id: RenderMode; label: string }[]
+            ).map((eng) => (
+              <button
+                key={eng.id}
+                className={`rk-seg-btn ${params.engine === eng.id ? "is-acid" : ""}`}
+                onClick={() => onChange({ ...params, engine: eng.id })}
+              >
+                {eng.label}
+              </button>
+            ))}
+          </div>
+          <div className="rk-seg-row" style={{ marginTop: 4 }}>
+            <button
+              className={`rk-seg-btn ${params.source === "original" ? "is-acid" : ""}`}
+              title="Parallel track: process the clean original image/video and composite over the chain"
+              onClick={() => onChange({ ...params, source: "original" })}
+            >
+              ORIG (PARALLEL)
+            </button>
+            <button
+              className={`rk-seg-btn ${params.source === "chain" ? "is-acid" : ""}`}
+              title="Serial pass: process the output of the layers before this one"
+              onClick={() => onChange({ ...params, source: "chain" })}
+            >
+              CHAIN (SERIAL)
+            </button>
+          </div>
+          <div className="rk-seg-row is-wrap" style={{ marginTop: 4 }}>
+            {(
+              [
+                { id: "normal", label: "NORM" },
+                { id: "screen", label: "SCRN" },
+                { id: "multiply", label: "MULT" },
+                { id: "overlay", label: "OVER" },
+                { id: "difference", label: "DIFF" },
+                { id: "exclusion", label: "EXCL" },
+              ] as { id: CompositorBlend; label: string }[]
+            ).map((bl) => (
+              <button
+                key={bl.id}
+                className={`rk-seg-btn ${params.blend === bl.id ? "is-coral" : ""}`}
+                onClick={() => onChange({ ...params, blend: bl.id })}
+              >
+                {bl.label}
+              </button>
+            ))}
+          </div>
+          <div className="rk-seg-row" style={{ marginTop: 4 }}>
+            {(
+              [
+                { id: "none", label: "ALL" },
+                { id: "highlights", label: "HI" },
+                { id: "shadows", label: "SHAD" },
+                { id: "edges", label: "EDGE" },
+              ] as { id: CompositorMask; label: string }[]
+            ).map((mk) => (
+              <button
+                key={mk.id}
+                className={`rk-seg-btn ${params.mask === mk.id ? "is-acid" : ""}`}
+                onClick={() => onChange({ ...params, mask: mk.id })}
+              >
+                {mk.label}
+              </button>
+            ))}
+            {params.mask !== "none" && (
+              <button
+                className={`rk-seg-btn ${params.invertMask ? "is-coral" : ""}`}
+                onClick={() => onChange({ ...params, invertMask: !params.invertMask })}
+              >
+                INV
+              </button>
+            )}
+          </div>
+          {params.mask !== "none" && (
+            <div className="rk-knob-row" style={{ marginTop: 4 }}>
+              <RotaryKnob
+                label="THRESH"
+                value={params.maskThreshold}
+                min={0}
+                max={1}
+                step={0.02}
+                defaultValue={0.45}
+                size={40}
+                display={`${Math.round(params.maskThreshold * 100)}%`}
+                onChange={(maskThreshold) => onChange({ ...params, maskThreshold })}
+              />
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          {params.engine === "direct" && (() => {
+            const d: DirectConfig = {
+              ...DEFAULT_DIRECT_CFG,
+              ...(baseConfig.direct ?? {}),
+              ...(params.settings?.direct ?? {}),
+            };
+            const setD = (p: Partial<DirectConfig>) => patchSettings({ direct: { ...d, ...p } });
+            return (
+              <>
+                <div className="rk-knob-row">
+                  <RotaryKnob label="EXPOS" value={d.exposure} min={-1.5} max={1.5} step={0.05} defaultValue={0} size={42} display={`${d.exposure >= 0 ? "+" : ""}${d.exposure.toFixed(2)}`} onChange={(exposure) => setD({ exposure })} />
+                  <RotaryKnob label="SAT" value={d.saturation} min={0} max={2} step={0.02} defaultValue={1} size={42} display={`${Math.round(d.saturation * 100)}%`} onChange={(saturation) => setD({ saturation })} />
+                  <RotaryKnob label="WARM" value={d.warmth} min={-1} max={1} step={0.02} defaultValue={0} size={42} display={`${d.warmth >= 0 ? "+" : ""}${Math.round(d.warmth * 100)}`} onChange={(warmth) => setD({ warmth })} />
+                  <RotaryKnob label="GRADE" value={d.paletteGrade} min={0} max={1} step={0.02} defaultValue={0} size={42} display={`${Math.round(d.paletteGrade * 100)}%`} onChange={(paletteGrade) => setD({ paletteGrade })} />
+                </div>
+                <div className="rk-seg-row" style={{ marginTop: 4 }}>
+                  <button className={`rk-seg-btn ${d.preserveLuma ? "is-acid" : ""}`} onClick={() => setD({ preserveLuma: !d.preserveLuma })}>
+                    {d.preserveLuma ? "KEEP LUMA: ON" : "KEEP LUMA: OFF"}
+                  </button>
+                </div>
+              </>
+            );
+          })()}
+
+          {params.engine === "analog_synth" && (() => {
+            const s: AnalogSynthConfig = {
+              ...DEFAULT_ANALOG_SYNTH_CFG,
+              ...(baseConfig.analogSynth ?? {}),
+              ...(params.settings?.analogSynth ?? {}),
+            };
+            const setS = (p: Partial<AnalogSynthConfig>) =>
+              patchSettings({ analogSynth: { ...s, ...p } });
+            return (
+              <>
+                <div className="rk-seg-row">
+                  {(
+                    [
+                      { id: "rutt_etra", label: "RUTT-ETRA" },
+                      { id: "paik_abe", label: "PAIK/ABE" },
+                      { id: "studio_chain", label: "STUDIO" },
+                      { id: "oscillator", label: "OSC" },
+                    ] as { id: AnalogSynthMode; label: string }[]
+                  ).map((m) => (
+                    <button key={m.id} className={`rk-seg-btn ${s.mode === m.id ? "is-acid" : ""}`} onClick={() => setS({ mode: m.id })}>
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+                {(s.mode === "rutt_etra" || s.mode === "oscillator") ? (
+                  <>
+                    <div className="rk-seg-row is-wrap" style={{ marginTop: 4 }}>
+                      <button className={`rk-seg-btn ${s.scanAxis === "horizontal" ? "is-acid" : ""}`} onClick={() => setS({ scanAxis: "horizontal" })}>H-SCAN</button>
+                      <button className={`rk-seg-btn ${s.scanAxis === "vertical" ? "is-acid" : ""}`} onClick={() => setS({ scanAxis: "vertical" })}>V-SCAN</button>
+                      <button className={`rk-seg-btn ${s.colorMode === "phosphor_cyan" ? "is-coral" : ""}`} onClick={() => setS({ colorMode: "phosphor_cyan" })}>CYAN</button>
+                      <button className={`rk-seg-btn ${s.colorMode === "source" ? "is-coral" : ""}`} onClick={() => setS({ colorMode: "source" })}>SRC</button>
+                      <button className={`rk-seg-btn ${s.colorMode === "palette_ramp" ? "is-coral" : ""}`} onClick={() => setS({ colorMode: "palette_ramp" })}>PAL</button>
+                    </div>
+                    <div className="rk-knob-row">
+                      <RotaryKnob label="LINES" value={s.scanLines} min={24} max={240} step={4} defaultValue={104} size={40} display={`${Math.round(s.scanLines)}`} onChange={(scanLines) => setS({ scanLines: Math.round(scanLines) })} />
+                      <RotaryKnob label="ELEV" value={s.elevation} min={0} max={2} step={0.05} defaultValue={0.9} size={40} display={`${s.elevation.toFixed(2)}`} onChange={(elevation) => setS({ elevation })} />
+                      <RotaryKnob label="YAW" value={s.tiltX} min={-45} max={45} step={1} defaultValue={-10} size={40} display={`${Math.round(s.tiltX)}°`} onChange={(tiltX) => setS({ tiltX })} />
+                      <RotaryKnob label="PITCH" value={s.tiltY} min={-45} max={45} step={1} defaultValue={16} size={40} display={`${Math.round(s.tiltY)}°`} onChange={(tiltY) => setS({ tiltY })} />
+                      <RotaryKnob label="GLOW" value={s.beamGlow} min={0} max={2} step={0.05} defaultValue={1.05} size={40} display={`${Math.round(s.beamGlow * 100)}%`} onChange={(beamGlow) => setS({ beamGlow })} />
+                    </div>
+                  </>
+                ) : (
+                  <div className="rk-knob-row" style={{ marginTop: 4 }}>
+                    <RotaryKnob label="DRIVE" value={s.tubeDrive} min={0.2} max={3} step={0.05} defaultValue={1.45} size={40} display={`${s.tubeDrive.toFixed(2)}`} onChange={(tubeDrive) => setS({ tubeDrive })} />
+                    <RotaryKnob label="COLOUR" value={s.colourizer} min={0} max={1} step={0.02} defaultValue={0.78} size={40} display={`${Math.round(s.colourizer * 100)}%`} onChange={(colourizer) => setS({ colourizer })} />
+                    <RotaryKnob label="EDGE" value={s.delayOutline} min={0} max={1} step={0.02} defaultValue={0.48} size={40} display={`${Math.round(s.delayOutline * 100)}%`} onChange={(delayOutline) => setS({ delayOutline })} />
+                    <RotaryKnob label="LINES" value={s.scanLines} min={80} max={360} step={10} defaultValue={110} size={40} display={`${Math.round(s.scanLines)}`} onChange={(scanLines) => setS({ scanLines: Math.round(scanLines) })} />
+                  </div>
+                )}
+                <div className="rk-knob-row">
+                  <RotaryKnob label="OSC" value={s.oscMix} min={0} max={1} step={0.02} defaultValue={0.35} size={38} display={`${Math.round(s.oscMix * 100)}%`} onChange={(oscMix) => setS({ oscMix })} />
+                  <RotaryKnob label="FREQ" value={s.oscFreq} min={1} max={24} step={0.5} defaultValue={6} size={38} display={`${s.oscFreq.toFixed(1)}`} onChange={(oscFreq) => setS({ oscFreq })} />
+                  <button className={`rk-seg-btn ${s.syncPalette ? "is-acid" : ""}`} style={{ alignSelf: "center", height: 22 }} onClick={() => setS({ syncPalette: !s.syncPalette })}>
+                    {s.syncPalette ? "PAL: ON" : "PAL: OFF"}
+                  </button>
+                </div>
+              </>
+            );
+          })()}
+
+          {params.engine === "cmyk_press" && (() => {
+            const c: CmykPressConfig = {
+              ...DEFAULT_CMYK_PRESS_CFG,
+              ...(baseConfig.cmykPress ?? {}),
+              ...(params.settings?.cmykPress ?? {}),
+            };
+            const setC = (p: Partial<CmykPressConfig>) =>
+              patchSettings({ cmykPress: { ...c, ...p } });
+            return (
+              <>
+                <div className="rk-seg-row">
+                  {(
+                    [
+                      { id: "rosette", label: "ROSETTE" },
+                      { id: "stochastic", label: "STOCH" },
+                      { id: "engraving", label: "ENGRAVE" },
+                      { id: "cross_engrave", label: "CROSS" },
+                    ] as { id: CmykScreenMode; label: string }[]
+                  ).map((sc) => (
+                    <button key={sc.id} className={`rk-seg-btn ${c.screen === sc.id ? "is-acid" : ""}`} onClick={() => setC({ screen: sc.id })}>
+                      {sc.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="rk-seg-row is-wrap" style={{ marginTop: 4 }}>
+                  {(
+                    [
+                      { id: "warm_cream", label: "CREAM" },
+                      { id: "pure_white", label: "WHITE" },
+                      { id: "newsprint", label: "NEWS" },
+                      { id: "kraft", label: "KRAFT" },
+                      { id: "obsidian", label: "OBSID" },
+                    ] as { id: RisoPaperStock; label: string }[]
+                  ).map((st) => (
+                    <button key={st.id} className={`rk-seg-btn ${c.paperStock === st.id ? "is-coral" : ""}`} onClick={() => setC({ paperStock: st.id })}>
+                      {st.label}
+                    </button>
+                  ))}
+                  <button className={`rk-seg-btn ${c.syncPalette ? "is-acid" : ""}`} onClick={() => setC({ syncPalette: !c.syncPalette })}>
+                    {c.syncPalette ? "PAL" : "CMYK"}
+                  </button>
+                </div>
+                <div className="rk-knob-row">
+                  <RotaryKnob label="LPI" value={c.lpi} min={16} max={140} step={2} defaultValue={52} size={40} display={`${Math.round(c.lpi)}`} onChange={(lpi) => setC({ lpi })} />
+                  <RotaryKnob label="GAIN" value={c.dotGain} min={0} max={1} step={0.02} defaultValue={0.28} size={40} display={`${Math.round(c.dotGain * 100)}%`} onChange={(dotGain) => setC({ dotGain })} />
+                  <RotaryKnob label="MISREG" value={c.misregistration} min={0} max={10} step={0.2} defaultValue={1.4} size={40} display={`${c.misregistration.toFixed(1)}`} onChange={(misregistration) => setC({ misregistration })} />
+                  <RotaryKnob label="KEY K" value={c.keyBlack} min={0} max={1} step={0.02} defaultValue={0.75} size={40} display={`${Math.round(c.keyBlack * 100)}%`} onChange={(keyBlack) => setC({ keyBlack })} />
+                  <RotaryKnob label="GRAIN" value={c.paperGrain} min={0} max={1} step={0.02} defaultValue={0.28} size={40} display={`${Math.round(c.paperGrain * 100)}%`} onChange={(paperGrain) => setC({ paperGrain })} />
+                  <RotaryKnob label="ANGLE" value={c.angleOffset} min={-45} max={45} step={1} defaultValue={0} size={40} display={`${Math.round(c.angleOffset)}°`} onChange={(angleOffset) => setC({ angleOffset })} />
+                </div>
+              </>
+            );
+          })()}
+
+          {params.engine === "mosaic" && (() => {
+            const m: MosaicConfig = {
+              ...DEFAULT_MOSAIC_CFG,
+              ...(baseConfig.mosaic ?? {}),
+              ...(params.settings?.mosaic ?? {}),
+            };
+            const setM = (p: Partial<MosaicConfig>) =>
+              patchSettings({ mosaic: { ...m, ...p } });
+            return (
+              <>
+                <div className="rk-seg-row is-wrap">
+                  {(
+                    [
+                      { id: "voronoi", label: "VORONOI" },
+                      { id: "delaunay", label: "DELAUNAY" },
+                      { id: "stained_glass", label: "STAINED" },
+                      { id: "isometric", label: "ISO 3D" },
+                    ] as { id: MosaicStyle; label: string }[]
+                  ).map((st) => (
+                    <button key={st.id} className={`rk-seg-btn ${m.style === st.id ? "is-acid" : ""}`} onClick={() => setM({ style: st.id })}>
+                      {st.label}
+                    </button>
+                  ))}
+                  <button className={`rk-seg-btn ${m.syncPalette ? "is-coral" : ""}`} onClick={() => setM({ syncPalette: !m.syncPalette })}>
+                    {m.syncPalette ? "PAL" : "RGB"}
+                  </button>
+                </div>
+                <div className="rk-knob-row">
+                  <RotaryKnob label="CELL" value={m.cellSize} min={8} max={96} step={2} defaultValue={28} size={40} display={`${Math.round(m.cellSize)}px`} onChange={(cellSize) => setM({ cellSize })} />
+                  <RotaryKnob label="JITTER" value={m.jitter} min={0} max={1} step={0.02} defaultValue={0.72} size={40} display={`${Math.round(m.jitter * 100)}%`} onChange={(jitter) => setM({ jitter })} />
+                  <RotaryKnob label="EDGES" value={m.edgeAdapt} min={0} max={1} step={0.02} defaultValue={0.55} size={40} display={`${Math.round(m.edgeAdapt * 100)}%`} onChange={(edgeAdapt) => setM({ edgeAdapt })} />
+                  <RotaryKnob label="GROUT" value={m.groutWidth} min={0} max={6} step={0.2} defaultValue={1.6} size={40} display={`${m.groutWidth.toFixed(1)}`} onChange={(groutWidth) => setM({ groutWidth })} />
+                  <RotaryKnob label="BEVEL" value={m.bevel} min={0} max={1} step={0.02} defaultValue={0.38} size={40} display={`${Math.round(m.bevel * 100)}%`} onChange={(bevel) => setM({ bevel })} />
+                </div>
+              </>
+            );
+          })()}
+
+          {params.engine === "dither" && (() => {
+            const a = { ...baseConfig.algorithm, ...(params.settings?.algorithm ?? {}) };
+            const setA = (p: Partial<typeof a>) => patchSettings({ algorithm: { ...a, ...p } });
+            return (
+              <>
+                <select
+                  className="rk-native-select"
+                  value={a.id}
+                  onChange={(e) => setA({ id: e.target.value as typeof a.id })}
+                >
+                  {algorithms.map((alg) => (
+                    <option key={alg.id} value={alg.id}>
+                      {alg.category.replace("_", " ").toUpperCase()} · {alg.name}
+                    </option>
+                  ))}
+                </select>
+                <div className="rk-knob-row">
+                  <RotaryKnob label="SCALE" value={a.scale} min={1} max={16} step={1} defaultValue={1} size={40} display={`${a.scale}×`} onChange={(scale) => setA({ scale: Math.round(scale) })} />
+                  <RotaryKnob label="DIFF" value={a.diffusionStrength} min={0} max={1.5} step={0.05} defaultValue={1} size={40} display={`${Math.round(a.diffusionStrength * 100)}%`} onChange={(diffusionStrength) => setA({ diffusionStrength })} />
+                  <RotaryKnob label="SPREAD" value={a.patternSpread} min={0} max={1.5} step={0.05} defaultValue={1} size={40} display={`${Math.round(a.patternSpread * 100)}%`} onChange={(patternSpread) => setA({ patternSpread })} />
+                  <button className={`rk-seg-btn ${a.serpentine ? "is-acid" : ""}`} style={{ alignSelf: "center", height: 22 }} onClick={() => setA({ serpentine: !a.serpentine })}>
+                    SERP
+                  </button>
+                </div>
+              </>
+            );
+          })()}
+
+          {params.engine === "plotter" && (() => {
+            const pl = { ...baseConfig.plotter, ...(params.settings?.plotter ?? {}) };
+            const setPl = (p: Partial<typeof pl>) => patchSettings({ plotter: { ...pl, ...p } });
+            return (
+              <>
+                <div className="rk-seg-row is-wrap">
+                  {(
+                    [
+                      { id: "line_raster", label: "LINES" },
+                      { id: "flow_field", label: "FLOW" },
+                      { id: "voronoi_stipple", label: "STIP" },
+                      { id: "squiggle_spiral", label: "SPIRAL" },
+                      { id: "scan_lines", label: "SCAN" },
+                    ] as { id: PlotterAlgorithm; label: string }[]
+                  ).map((al) => (
+                    <button key={al.id} className={`rk-seg-btn ${pl.algorithm === al.id ? "is-acid" : ""}`} onClick={() => setPl({ algorithm: al.id })}>
+                      {al.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="rk-knob-row" style={{ marginTop: 4 }}>
+                  <RotaryKnob label="SPACE" value={pl.spacing} min={3} max={28} step={0.5} defaultValue={8} size={40} display={`${pl.spacing.toFixed(1)}`} onChange={(spacing) => setPl({ spacing })} />
+                  <RotaryKnob label="MAX W" value={pl.maxStroke} min={0.4} max={5} step={0.1} defaultValue={2} size={40} display={`${pl.maxStroke.toFixed(1)}`} onChange={(maxStroke) => setPl({ maxStroke })} />
+                  <RotaryKnob label="CURVE" value={pl.curvature} min={0} max={1.5} step={0.05} defaultValue={0.75} size={40} display={`${Math.round(pl.curvature * 100)}%`} onChange={(curvature) => setPl({ curvature })} />
+                  <button className={`rk-seg-btn ${pl.invertTone ? "is-acid" : ""}`} style={{ alignSelf: "center", height: 22 }} onClick={() => setPl({ invertTone: !pl.invertTone })}>INV</button>
+                  <button className={`rk-seg-btn ${pl.syncPalette ? "is-coral" : ""}`} style={{ alignSelf: "center", height: 22 }} onClick={() => setPl({ syncPalette: !pl.syncPalette })}>PAL</button>
+                </div>
+              </>
+            );
+          })()}
+
+          {params.engine === "risograph" && (() => {
+            const ri = { ...baseConfig.riso, ...(params.settings?.riso ?? {}) };
+            const setRi = (p: Partial<typeof ri>) => patchSettings({ riso: { ...ri, ...p } });
+            return (
+              <>
+                <div className="rk-seg-row">
+                  {RISO_SEPS.map((sp) => (
+                    <button key={sp.id} className={`rk-seg-btn ${ri.separation === sp.id ? "is-acid" : ""}`} onClick={() => setRi({ separation: sp.id })}>
+                      {sp.label}
+                    </button>
+                  ))}
+                  <button className={`rk-seg-btn ${ri.syncPalette ? "is-coral" : ""}`} onClick={() => setRi({ syncPalette: !ri.syncPalette })}>
+                    PAL
+                  </button>
+                </div>
+                <div className="rk-knob-row" style={{ marginTop: 4 }}>
+                  <RotaryKnob label="GRAIN" value={ri.paperGrain} min={0} max={1} step={0.02} defaultValue={0.5} size={40} display={`${Math.round(ri.paperGrain * 100)}%`} onChange={(paperGrain) => setRi({ paperGrain })} />
+                  <RotaryKnob label="CELL" value={ri.cellSize} min={2} max={16} step={1} defaultValue={5} size={40} display={`${Math.round(ri.cellSize)}px`} onChange={(cellSize) => setRi({ cellSize: Math.round(cellSize) })} />
+                  <RotaryKnob label="DRIFT" value={ri.misregDrift} min={0} max={10} step={0.5} defaultValue={1.5} size={40} display={`${ri.misregDrift.toFixed(1)}`} onChange={(misregDrift) => setRi({ misregDrift })} />
+                </div>
+              </>
+            );
+          })()}
+
+          {params.engine === "ascii" && (() => {
+            const asc = { ...baseConfig.ascii, ...(params.settings?.ascii ?? {}) };
+            const setAsc = (p: Partial<typeof asc>) => patchSettings({ ascii: { ...asc, ...p } });
+            return (
+              <>
+                <select
+                  className="rk-native-select"
+                  value={asc.charsetId}
+                  onChange={(e) => setAsc({ charsetId: e.target.value })}
+                >
+                  {asciiCharsets.map((cs) => (
+                    <option key={cs.id} value={cs.id}>
+                      {cs.category.toUpperCase()} · {cs.name}
+                    </option>
+                  ))}
+                </select>
+                <div className="rk-knob-row">
+                  <RotaryKnob label="CELL" value={asc.cellSize} min={6} max={32} step={1} defaultValue={12} size={40} display={`${asc.cellSize}px`} onChange={(cellSize) => setAsc({ cellSize: Math.round(cellSize) })} />
+                  <RotaryKnob label="DEPTH" value={asc.depth} min={2} max={16} step={1} defaultValue={8} size={40} display={`${Math.round(asc.depth)}`} onChange={(depth) => setAsc({ depth: Math.round(depth) })} />
+                  <RotaryKnob label="SHIFT" value={asc.charOffset} min={-8} max={8} step={1} defaultValue={0} size={40} display={`${Math.round(asc.charOffset)}`} onChange={(charOffset) => setAsc({ charOffset: Math.round(charOffset) })} />
+                </div>
+              </>
+            );
+          })()}
+
+          {params.engine === "shape_shifter" && (() => {
+            const sh = { ...baseConfig.shapeShifter, ...(params.settings?.shapeShifter ?? {}) };
+            const setSh = (p: Partial<typeof sh>) => patchSettings({ shapeShifter: { ...sh, ...p } });
+            return (
+              <>
+                <div className="rk-seg-row is-wrap">
+                  {(["grid", "hex", "radial", "wave", "twist", "perlin_flow"] as ShapeDistribution[]).map((dist) => (
+                    <button key={dist} className={`rk-seg-btn ${sh.distribution === dist ? "is-acid" : ""}`} onClick={() => setSh({ distribution: dist })}>
+                      {dist.replace("perlin_", "").toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+                <div className="rk-knob-row" style={{ marginTop: 4 }}>
+                  <RotaryKnob label="CELL" value={sh.cellSize} min={6} max={48} step={1} defaultValue={16} size={40} display={`${Math.round(sh.cellSize)}px`} onChange={(cellSize) => setSh({ cellSize: Math.round(cellSize) })} />
+                  <RotaryKnob label="JITTER" value={sh.jitter} min={0} max={1} step={0.02} defaultValue={0.2} size={40} display={`${Math.round(sh.jitter * 100)}%`} onChange={(jitter) => setSh({ jitter })} />
+                  <RotaryKnob label="WARP" value={sh.warpAmount} min={0} max={2} step={0.05} defaultValue={0.4} size={40} display={`${Math.round(sh.warpAmount * 100)}%`} onChange={(warpAmount) => setSh({ warpAmount })} />
+                  <button className={`rk-seg-btn ${sh.lumaScale ? "is-acid" : ""}`} style={{ alignSelf: "center", height: 22 }} onClick={() => setSh({ lumaScale: !sh.lumaScale })}>LUMA</button>
+                </div>
+              </>
+            );
+          })()}
+        </>
+      )}
+    </>
+  );
 }

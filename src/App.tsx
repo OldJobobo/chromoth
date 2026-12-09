@@ -8,6 +8,7 @@ import {
   PaletteStudioModal,
   type PaletteStudioTab,
 } from "./components/PaletteStudioModal";
+import { PerformancePopover } from "./components/PerformancePopover";
 import { PresetsModal } from "./components/PresetsModal";
 import { RackDock } from "./components/RackDock";
 import { SignalChainBar } from "./components/SignalChainBar";
@@ -18,6 +19,7 @@ import { resizeTimelineTracksWithFades } from "./lib/ditherFade";
 import {
   cancelAnimationExport,
   clearAudioTrack,
+  clearGpuVramPools,
   clearStartupFile,
   copyRenderedToClipboard,
   deleteUserPalette,
@@ -27,14 +29,17 @@ import {
   exportRenderedImage,
   exportSvgWithDialog,
   getCvModelsStatus,
+  getGpuBackendInfo,
+  getHwVideoProbe,
   getMetadata,
   getStartupFile,
   importCustomShapeDialog,
   installCvModel,
+  listSampleFootage,
   loadGeneratorCanvas,
   loadImageBytes,
   loadImagePath,
-  loadSampleImage,
+  loadSampleFootage,
   loadVideoPath,
   openAudioDialog,
   openImageDialog,
@@ -51,6 +56,9 @@ import {
   saveProjectWithDialog,
   saveUserPalette,
   saveUserPreset,
+  pinCurrentSource,
+  restorePinnedSource,
+  setComputeBackendPref,
   syncPlayhead,
   syncUiState,
 } from "./lib/tauriBridge";
@@ -66,13 +74,17 @@ import type {
   EffectKind,
   EffectParams,
   ExportFormat,
+  GpuBackendInfo,
+  HwVideoProbe,
   LastAnimExport,
   Palette,
   PipelineConfig,
   Preset,
+  PreviewQualityTier,
   RenderPreviewResponse,
   RgbTriple,
   RisoInkSpec,
+  SampleFootageDescriptor,
   SourceInfo,
   SvgExportMode,
 } from "./types";
@@ -430,6 +442,123 @@ function createDefaultEffectParams(kind: EffectKind): EffectParams {
         intensity: 0.72,
         angle: 24,
       };
+    case "water_caustics":
+      return {
+        kind: "water_caustics",
+        intensity: 0.68,
+        scale: 1.0,
+        chromatic: 0.45,
+        speed: 1.0,
+        seed: 42,
+      };
+    case "liquid_chrome":
+      return {
+        kind: "liquid_chrome",
+        amount: 0.72,
+        scale: 1.0,
+        specular: 0.85,
+        tint: null,
+        speed: 1.0,
+        seed: 42,
+      };
+    case "topographic_isolines":
+      return {
+        kind: "topographic_isolines",
+        levels: 12,
+        lineWidth: 1.25,
+        elevationWarp: 0.35,
+        color: null,
+        speed: 1.0,
+        mix: 0.85,
+      };
+    case "domain_warped_smoke":
+      return {
+        kind: "domain_warped_smoke",
+        density: 0.55,
+        scale: 1.0,
+        turbulence: 0.55,
+        tint: null,
+        speed: 1.0,
+        seed: 42,
+      };
+    case "crumpled_paper":
+      return {
+        kind: "crumpled_paper",
+        depth: 0.62,
+        scale: 1.0,
+        lightAngle: 315,
+        sheen: 0.45,
+        seed: 42,
+      };
+    case "dithered_posterize":
+      return {
+        kind: "dithered_posterize",
+        levels: 6,
+        ditherStrength: 0.65,
+        contourBias: 0.25,
+        mix: 1.0,
+      };
+    case "scan_processor":
+      return {
+        kind: "scan_processor",
+        axis: "horizontal",
+        lines: 96,
+        elevation: 0.78,
+        tiltX: 0,
+        tiltY: 14,
+        lineWidth: 1.35,
+        beamGlow: 0.9,
+        occlusion: 0.75,
+        colorMode: "phosphor_cyan",
+        bgDim: 0.05,
+      };
+    case "crt_monitor":
+      return {
+        kind: "crt_monitor",
+        bulge: 0.28,
+        tiltX: 0,
+        tiltY: 0,
+        screenSize: 0.94,
+        phosphor: 0.58,
+        colourFringe: 0.35,
+        scanlineCount: 270,
+        rollBar: 0.3,
+        rollSpeed: 1.0,
+      };
+    case "analog_studio_chain":
+      return {
+        kind: "analog_studio_chain",
+        tubeLight: 1.5,
+        tubeLag: 0.62,
+        delayOutline: 0.45,
+        colourizer: 0.75,
+        syncPalette: true,
+        tapeCopies: 4,
+        carrierComets: 0.65,
+        tubeLines: 110,
+        refilmExposure: 6.0,
+        lensAperture: 0.35,
+      };
+    case "signal_faults":
+      return {
+        kind: "signal_faults",
+        mode: "degauss",
+        amount: 0.65,
+        scale: 1.0,
+        angle: 0,
+        speed: 1.0,
+        seed: 42,
+      };
+    case "engine_layer":
+      return {
+        kind: "engine_layer",
+        engine: "analog_synth",
+        source: "original",
+        blend: "screen",
+        mask: "none",
+        maskThreshold: 0.45,
+        invertMask: false,
+      };
   }
 }
 
@@ -445,7 +574,7 @@ const FALLBACK_CONFIG: PipelineConfig = {
   },
   algorithm: {
     id: "floyd_steinberg",
-    scale: 2,
+    scale: 1,
     cellSize: 4,
     threshold: 0,
     diffusionStrength: 1,
@@ -673,14 +802,25 @@ export function App() {
   });
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const [isNativeDragOver, setIsNativeDragOver] = useState(false);
-  const [playbackProxy, setPlaybackProxy] = useState(false);
+  const [previewTier, setPreviewTier] = useState<PreviewQualityTier>("light");
+  const [gpuInfo, setGpuInfo] = useState<GpuBackendInfo | null>(null);
+  const [hwVideoProbe, setHwVideoProbe] = useState<HwVideoProbe | null>(null);
+  const [perfPopoverOpen, setPerfPopoverOpen] = useState(false);
+  const [sampleFootage, setSampleFootage] = useState<SampleFootageDescriptor[]>([]);
+  const [activeFootageId, setActiveFootageId] = useState<string | null>("chiaroscuro_bust");
+  const [loadingFootageId, setLoadingFootageId] = useState<string | null>(null);
+  const [pinnedMediaLabel, setPinnedMediaLabel] = useState<string | null>(null);
   const [cvModels, setCvModels] = useState<CvModelInfo[]>([]);
   const [installingCvModel, setInstallingCvModel] = useState<CvModelId | null>(null);
   const [cvModelRev, setCvModelRev] = useState(0);
 
-  const PLAYBACK_PROXY_DIM = 768;
-  const PREVIEW_MAX_DIM = 1600;
+  const previewTierDim = (tier: PreviewQualityTier): number =>
+    tier === "fast" ? 640 : tier === "light" ? 960 : 1600;
   const MAX_CACHE_FRAMES = 240;
+  const MAX_CACHE_BYTES = 768 * 1024 * 1024;
+  const previewByteSize = (p: RenderPreviewResponse): number =>
+    (p.rgba?.byteLength ?? p.dataUrl.length) +
+    (p.originalRgba?.byteLength ?? (p.originalDataUrl?.length ?? 0));
 
   const configCacheKey = useMemo(() => JSON.stringify(config), [config]);
   const activePaletteSig = useMemo(() => {
@@ -688,21 +828,32 @@ export function App() {
     return active ? JSON.stringify(active.colors) : "";
   }, [palettes, config.color.paletteId]);
   const wantVideoSplitOrig = Boolean(splitCompare && source?.isVideo);
-  const cacheSignature = `${source?.sourceId ?? 0}:${audioTrack?.audioRevision ?? 0}:${audioTrack?.name ?? ""}:${wantVideoSplitOrig ? 1 : 0}:${cvModelRev}:${activePaletteSig}:${configCacheKey}`;
+  const backendPrefKey = gpuInfo?.activePreference ?? "auto";
+  const cacheSignature = `${source?.sourceId ?? 0}:${audioTrack?.audioRevision ?? 0}:${audioTrack?.name ?? ""}:${wantVideoSplitOrig ? 1 : 0}:${previewTier}:${backendPrefKey}:${cvModelRev}:${activePaletteSig}:${configCacheKey}`;
 
   const generationRef = useRef(0);
   const activeSourceIdRef = useRef(0);
   const activeSourceDimRef = useRef(0);
   const inFlightRef = useRef(false);
+  const inFlightJobRef = useRef<{
+    frameIndex: number;
+    sig: string;
+    tier: PreviewQualityTier;
+    includeOriginal: boolean;
+  } | null>(null);
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
   const currentFrameRef = useRef(currentFrame);
   currentFrameRef.current = currentFrame;
+  const getCurrentFrame = useCallback(() => currentFrameRef.current, []);
+  const cacheUiCounterRef = useRef(0);
+  const playbackNextFrameRef = useRef<((frame: number) => number) | null>(null);
 
   const frameCacheRef = useRef<{
     sig: string;
     frames: Map<number, RenderPreviewResponse>;
-  }>({ sig: "", frames: new Map() });
+    totalBytes: number;
+  }>({ sig: "", frames: new Map(), totalBytes: 0 });
 
   const pendingRenderRef = useRef<{
     sourceId: number;
@@ -710,8 +861,9 @@ export function App() {
     frameIndex: number;
     sig: string;
     playing: boolean;
-    useProxy: boolean;
+    tier: PreviewQualityTier;
     includeOriginal: boolean;
+    isPrefetch?: boolean;
   } | null>(null);
 
   const notify = useCallback((text: string, isError = false) => {
@@ -727,10 +879,20 @@ export function App() {
   // Invalidate RAM preview cache whenever source, audio track, or pipeline config changes
   useEffect(() => {
     if (frameCacheRef.current.sig !== cacheSignature) {
-      frameCacheRef.current = { sig: cacheSignature, frames: new Map() };
+      frameCacheRef.current = { sig: cacheSignature, frames: new Map(), totalBytes: 0 };
+      cacheUiCounterRef.current = 0;
       setCachedFrames((prev) => (prev.size === 0 ? prev : new Set()));
     }
   }, [cacheSignature]);
+
+  useEffect(() => {
+    if (!isPlaying && source) {
+      void syncPlayhead(source.sourceId, currentFrameRef.current).catch(() => {});
+      if (frameCacheRef.current.frames.size > 0) {
+        setCachedFrames(new Set(frameCacheRef.current.frames.keys()));
+      }
+    }
+  }, [isPlaying, source]);
 
   const flushRender = useCallback(
     async (
@@ -739,89 +901,186 @@ export function App() {
       frameIndex: number,
       sig: string,
       playing: boolean,
-      useProxy: boolean,
-      includeOriginal: boolean
+      tier: PreviewQualityTier,
+      includeOriginal: boolean,
+      isPrefetch = false
     ) => {
-      const desiredMaxDim = playing && useProxy ? PLAYBACK_PROXY_DIM : PREVIEW_MAX_DIM;
+      const desiredMaxDim = previewTierDim(tier);
       const targetDim = Math.min(
         activeSourceDimRef.current || desiredMaxDim,
         desiredMaxDim
       );
 
-      // Fast-path RAM preview cache hit
-      if (frameCacheRef.current.sig === sig) {
-        const cached = frameCacheRef.current.frames.get(frameIndex);
-        if (cached && (!includeOriginal || cached.originalDataUrl)) {
-          setPreview(cached);
-          const cachedDim = Math.max(cached.width, cached.height);
-          // Serve straight from RAM (0ms) when cached frame already meets target resolution
-          // (or during explicit proxy playback). Upgrade in background if cached at proxy res.
-          if ((playing && useProxy) || cachedDim >= targetDim - 2) {
-            // Keep backend playhead synchronized so Live Control snapshot/export sees the exact frame
-            void syncPlayhead(sourceId, frameIndex).catch(() => {});
-            // Invalidate any stale in-flight render so it cannot overwrite this cached frame
-            generationRef.current += 1;
-            pendingRenderRef.current = null;
-            return;
+      const isFrameCachedAtTarget = (fIdx: number): RenderPreviewResponse | null => {
+        if (frameCacheRef.current.sig !== sig) return null;
+        const cached = frameCacheRef.current.frames.get(fIdx);
+        if (!cached) return null;
+        if (includeOriginal && !cached.originalDataUrl && !cached.originalRgba) return null;
+        const cachedDim = Math.max(cached.width, cached.height);
+        if ((playing && tier !== "hd") || cachedDim >= targetDim - 2) {
+          return cached;
+        }
+        return null;
+      };
+
+      const makePrefetchJob = (
+        fromJob: {
+          sourceId: number;
+          config: PipelineConfig;
+          frameIndex: number;
+          sig: string;
+          playing: boolean;
+          tier: PreviewQualityTier;
+          includeOriginal: boolean;
+        }
+      ) => {
+        if (!isPlayingRef.current || !playbackNextFrameRef.current) return null;
+        const nextF = playbackNextFrameRef.current(fromJob.frameIndex);
+        if (nextF === fromJob.frameIndex) return null;
+        if (frameCacheRef.current.sig === fromJob.sig) {
+          const hit = frameCacheRef.current.frames.get(nextF);
+          if (hit && (!fromJob.includeOriginal || hit.originalDataUrl || hit.originalRgba)) {
+            const hitDim = Math.max(hit.width, hit.height);
+            const maxDim = previewTierDim(fromJob.tier);
+            const tDim = Math.min(activeSourceDimRef.current || maxDim, maxDim);
+            if ((fromJob.playing && fromJob.tier !== "hd") || hitDim >= tDim - 2) {
+              return null;
+            }
           }
         }
+        return {
+          sourceId: fromJob.sourceId,
+          config: fromJob.config,
+          frameIndex: nextF,
+          sig: fromJob.sig,
+          playing: true,
+          tier: fromJob.tier,
+          includeOriginal: fromJob.includeOriginal,
+          isPrefetch: true,
+        };
+      };
+
+      const cachedHit = isFrameCachedAtTarget(frameIndex);
+      if (cachedHit) {
+        if (!isPrefetch) {
+          generationRef.current += 1;
+          pendingRenderRef.current = null;
+          setPreview(cachedHit);
+          if (!playing) {
+            void syncPlayhead(sourceId, frameIndex).catch(() => {});
+          }
+          if (playing && !inFlightRef.current) {
+            const pf = makePrefetchJob({
+              sourceId,
+              config: cfg,
+              frameIndex,
+              sig,
+              playing,
+              tier,
+              includeOriginal,
+            });
+            if (pf) {
+              void flushRender(
+                pf.sourceId,
+                pf.config,
+                pf.frameIndex,
+                pf.sig,
+                true,
+                pf.tier,
+                pf.includeOriginal,
+                true
+              );
+            }
+          }
+        }
+        return;
       }
 
       if (inFlightRef.current) {
+        const curJob = inFlightJobRef.current;
+        if (
+          !isPrefetch &&
+          curJob &&
+          curJob.frameIndex === frameIndex &&
+          curJob.sig === sig &&
+          curJob.tier === tier &&
+          curJob.includeOriginal === includeOriginal
+        ) {
+          pendingRenderRef.current = null;
+          return;
+        }
+        if (isPrefetch && pendingRenderRef.current && !pendingRenderRef.current.isPrefetch) {
+          return;
+        }
         pendingRenderRef.current = {
           sourceId,
           config: cfg,
           frameIndex,
           sig,
           playing,
-          useProxy,
+          tier,
           includeOriginal,
+          isPrefetch,
         };
         return;
       }
 
       inFlightRef.current = true;
-      setIsRendering(true);
+      if (!playing && !isPrefetch) {
+        setIsRendering(true);
+      }
 
-      let current: {
+      type RenderJob = {
         sourceId: number;
         config: PipelineConfig;
         frameIndex: number;
         sig: string;
         playing: boolean;
-        useProxy: boolean;
+        tier: PreviewQualityTier;
         includeOriginal: boolean;
-      } | null = {
+        isPrefetch?: boolean;
+      };
+
+      let current: RenderJob | null = {
         sourceId,
         config: cfg,
         frameIndex,
         sig,
         playing,
-        useProxy,
+        tier,
         includeOriginal,
+        isPrefetch,
       };
 
       try {
         while (current) {
-          const job = current;
+          const job: RenderJob = current;
           pendingRenderRef.current = null;
+          inFlightJobRef.current = {
+            frameIndex: job.frameIndex,
+            sig: job.sig,
+            tier: job.tier,
+            includeOriginal: job.includeOriginal,
+          };
 
-          const maxPreviewDim =
-            job.playing && job.useProxy ? PLAYBACK_PROXY_DIM : PREVIEW_MAX_DIM;
+          const maxPreviewDim = previewTierDim(job.tier);
           const jobTargetDim = Math.min(
             activeSourceDimRef.current || maxPreviewDim,
             maxPreviewDim
           );
 
-          // Re-check RAM cache in case a queued job is already cached at target resolution
           if (frameCacheRef.current.sig === job.sig) {
             const cached = frameCacheRef.current.frames.get(job.frameIndex);
-            if (cached && (!job.includeOriginal || cached.originalDataUrl)) {
+            if (cached && (!job.includeOriginal || cached.originalDataUrl || cached.originalRgba)) {
               const cachedDim = Math.max(cached.width, cached.height);
-              if ((job.playing && job.useProxy) || cachedDim >= jobTargetDim - 2) {
-                setPreview(cached);
-                void syncPlayhead(job.sourceId, job.frameIndex).catch(() => {});
-                current = pendingRenderRef.current;
+              if ((job.playing && job.tier !== "hd") || cachedDim >= jobTargetDim - 2) {
+                if (!job.isPrefetch || currentFrameRef.current === job.frameIndex) {
+                  setPreview(cached);
+                }
+                if (!job.playing && !job.isPrefetch) {
+                  void syncPlayhead(job.sourceId, job.frameIndex).catch(() => {});
+                }
+                current = pendingRenderRef.current ?? (job.isPrefetch ? null : makePrefetchJob(job));
                 continue;
               }
             }
@@ -840,38 +1099,57 @@ export function App() {
             });
 
             if (!res.stale && res.sourceId === activeSourceIdRef.current) {
-              // Store rendered frame in RAM preview cache only if config signature matches
-              // AND it is not an approximate random-seek feedback fallback frame
               if (frameCacheRef.current.sig === job.sig && !res.isApproximateFeedback) {
-                const frames = frameCacheRef.current.frames;
+                const cache = frameCacheRef.current;
+                const frames = cache.frames;
                 const existing = frames.get(job.frameIndex);
                 const existingDim = existing ? Math.max(existing.width, existing.height) : 0;
                 const nextDim = Math.max(res.width, res.height);
                 if (!existing || nextDim >= existingDim) {
-                  if (!existing && frames.size >= MAX_CACHE_FRAMES) {
+                  const newBytes = previewByteSize(res);
+                  const oldBytes = existing ? previewByteSize(existing) : 0;
+                  cache.totalBytes = Math.max(0, cache.totalBytes - oldBytes) + newBytes;
+                  while (
+                    frames.size > 0 &&
+                    ((!existing && frames.size >= MAX_CACHE_FRAMES) ||
+                      cache.totalBytes > MAX_CACHE_BYTES)
+                  ) {
                     const oldest = frames.keys().next().value;
-                    if (oldest !== undefined) frames.delete(oldest);
+                    if (oldest === undefined || oldest === job.frameIndex) break;
+                    const evicted = frames.get(oldest);
+                    frames.delete(oldest);
+                    if (evicted) {
+                      cache.totalBytes = Math.max(0, cache.totalBytes - previewByteSize(evicted));
+                    }
                   }
                   frames.set(job.frameIndex, res);
-                  if (!existing) {
+                  cacheUiCounterRef.current += 1;
+                  if (!isPlayingRef.current || cacheUiCounterRef.current % 4 === 0) {
                     setCachedFrames(new Set(frames.keys()));
                   }
                 }
               }
 
-              if (res.generation === generationRef.current) {
+              if (
+                (!job.isPrefetch && res.generation === generationRef.current) ||
+                (job.isPrefetch &&
+                  frameCacheRef.current.sig === job.sig &&
+                  currentFrameRef.current === job.frameIndex)
+              ) {
                 setPreview(res);
               }
             }
           } catch (err) {
-            // Handle error per job so any newer pending edit is still drained instead of stranded
-            notify(`Render failed: ${String(err)}`, true);
+            if (!job.isPrefetch) {
+              notify(`Render failed: ${String(err)}`, true);
+            }
           }
 
-          current = pendingRenderRef.current;
+          current = pendingRenderRef.current ?? (job.isPrefetch ? null : makePrefetchJob(job));
         }
       } finally {
         inFlightRef.current = false;
+        inFlightJobRef.current = null;
         setIsRendering(false);
       }
     },
@@ -879,18 +1157,34 @@ export function App() {
   );
 
   const applySource = useCallback(
-    (info: SourceInfo, opts?: { keepGenerator?: boolean }) => {
+    (
+      info: SourceInfo,
+      opts?: {
+        keepGenerator?: boolean;
+        sampleId?: string | null;
+        isUserMedia?: boolean;
+        autoPlay?: boolean;
+      }
+    ) => {
       activeSourceIdRef.current = info.sourceId;
       activeSourceDimRef.current = Math.max(info.width, info.height);
       generationRef.current = 0;
       pendingRenderRef.current = null;
-      frameCacheRef.current = { sig: "", frames: new Map() };
+      frameCacheRef.current = { sig: "", frames: new Map(), totalBytes: 0 };
       setCachedFrames(new Set());
-      setIsPlaying(false);
+      setIsPlaying(Boolean(opts?.autoPlay));
       setCurrentFrame(0);
       setAudioTrack(info.audioTrack ?? null);
       setSource(info);
       setPreview(null);
+      if (opts?.sampleId !== undefined) {
+        setActiveFootageId(opts.sampleId);
+      } else {
+        setActiveFootageId(null);
+        if (opts?.isUserMedia !== false) {
+          setPinnedMediaLabel(info.name);
+        }
+      }
       if (info.isVideo) {
         setShowTimeline(true);
       }
@@ -931,16 +1225,22 @@ export function App() {
     let cancelled = false;
     (async () => {
       try {
-        const [meta, startupPath, models] = await Promise.all([
+        const [meta, startupPath, models, gpu, hwVid, footage] = await Promise.all([
           getMetadata(),
           getStartupFile().catch(() => null),
           getCvModelsStatus().catch(() => [] as CvModelInfo[]),
+          getGpuBackendInfo().catch(() => null),
+          getHwVideoProbe().catch(() => null),
+          listSampleFootage().catch(() => [] as SampleFootageDescriptor[]),
         ]);
         if (cancelled) return;
         setAlgorithms(meta.algorithms);
         setAsciiCharsets(meta.asciiCharsets);
         setRisoInks(meta.risoInks ?? []);
         setCvModels(models);
+        if (gpu) setGpuInfo(gpu);
+        if (hwVid) setHwVideoProbe(hwVid);
+        setSampleFootage(footage);
         setPalettes(meta.palettes);
         setPresets(meta.presets);
         setControlSocket(meta.controlSocket);
@@ -981,9 +1281,9 @@ export function App() {
           }
         }
 
-        const sample = await loadSampleImage(960, 680);
+        const sample = await loadSampleFootage("chiaroscuro_bust");
         if (cancelled) return;
-        applySource(sample);
+        applySource(sample, { sampleId: "chiaroscuro_bust", isUserMedia: false });
       } catch (err) {
         if (!cancelled) {
           notify(`Engine init error: ${String(err)}`, true);
@@ -1003,7 +1303,7 @@ export function App() {
       currentFrame,
       cacheSignature,
       isPlaying,
-      playbackProxy,
+      previewTier,
       wantVideoSplitOrig
     );
   }, [
@@ -1012,7 +1312,7 @@ export function App() {
     currentFrame,
     cacheSignature,
     isPlaying,
-    playbackProxy,
+    previewTier,
     wantVideoSplitOrig,
     flushRender,
   ]);
@@ -1036,7 +1336,10 @@ export function App() {
       setSplitCompare(p.splitCompare);
       setShowTimeline(p.showTimeline);
       if (p.source) {
-        applySource(p.source, { keepGenerator: true });
+        applySource(p.source, {
+          keepGenerator: true,
+          isUserMedia: p.action !== "load_sample",
+        });
       }
       setCurrentFrame(p.currentFrame);
       setAgentAction(p.action);
@@ -1120,6 +1423,18 @@ export function App() {
       return trimStart + ((offset + steps) % span);
     };
 
+    const peekNextFrame = (cur: number): number => {
+      if (span <= 1) return trimStart;
+      if (loopMode === "ping_pong") {
+        let dir = playDirRef.current;
+        if (cur + dir > trimEnd) dir = -1;
+        else if (cur + dir < trimStart) dir = 1;
+        return Math.max(trimStart, Math.min(trimEnd, cur + dir));
+      }
+      return cur >= trimEnd ? trimStart : cur + 1;
+    };
+    playbackNextFrameRef.current = peekNextFrame;
+
     let rafId = 0;
     let lastTick = performance.now();
     let accum = 0;
@@ -1129,23 +1444,22 @@ export function App() {
       lastTick = now;
 
       const cur = currentFrameRef.current;
-      const previewNext =
-        loopMode === "ping_pong"
-          ? Math.max(trimStart, Math.min(trimEnd, cur + playDirRef.current))
-          : cur >= trimEnd
-          ? trimStart
-          : cur + 1;
+      const previewNext = peekNextFrame(cur);
       const nextCached =
         frameCacheRef.current.sig === cacheSignature &&
         frameCacheRef.current.frames.has(previewNext);
+      const waitingOnDifferentFrame =
+        inFlightRef.current && inFlightJobRef.current?.frameIndex !== previewNext;
 
-      if (inFlightRef.current && !nextCached) {
+      if (waitingOnDifferentFrame && !nextCached) {
         accum = Math.min(accum + dt, frameInterval);
       } else {
         accum += dt;
         if (accum >= frameInterval) {
           const steps = nextCached ? Math.min(4, Math.floor(accum / frameInterval)) : 1;
-          accum = nextCached ? accum % frameInterval : 0;
+          accum = nextCached
+            ? accum % frameInterval
+            : Math.min(accum - frameInterval, frameInterval * 0.5);
           const target = stepFrame(cur, steps);
           currentFrameRef.current = target;
           setCurrentFrame(target);
@@ -1156,7 +1470,10 @@ export function App() {
     };
 
     rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
+    return () => {
+      playbackNextFrameRef.current = null;
+      window.cancelAnimationFrame(rafId);
+    };
   }, [
     isPlaying,
     source,
@@ -1192,7 +1509,8 @@ export function App() {
       fps: number,
       startFrame: number,
       endFrame: number,
-      directPath?: string
+      directPath?: string,
+      hwEncode: "auto" | "off" = "auto"
     ) => {
       if (!source || isAnimExporting) return;
       const stem =
@@ -1226,6 +1544,7 @@ export function App() {
           fps,
           startFrame,
           endFrame,
+          hwEncode,
         });
         const remembered: LastAnimExport = { format, fps, path: res.path };
         setLastAnimExport(remembered);
@@ -1397,13 +1716,13 @@ export function App() {
 
   const handleLoadSample = useCallback(async () => {
     try {
-      const info = await loadSampleImage(960, 680);
-      applySource(info);
+      const info = await loadSampleFootage("chiaroscuro_bust");
+      applySource(info, { sampleId: "chiaroscuro_bust", isUserMedia: false });
       setConfig((prev) => ({
         ...prev,
         generator: { ...prev.generator, enabled: false },
       }));
-      notify("Loaded Optical Calibration Card");
+      notify("Loaded Chiaroscuro Marble Bust");
     } catch (err) {
       notify(String(err), true);
     }
@@ -1412,7 +1731,7 @@ export function App() {
   const handleNewGeneratorCanvas = useCallback(async () => {
     try {
       const info = await loadGeneratorCanvas(1024, 1024);
-      applySource(info, { keepGenerator: true });
+      applySource(info, { keepGenerator: true, isUserMedia: false });
       setConfig((prev) => ({
         ...prev,
         generator: { ...prev.generator, enabled: true },
@@ -1457,17 +1776,18 @@ export function App() {
     if (!source) return;
     setBusyAction("copy");
     try {
-      const res = await copyRenderedToClipboard(source.sourceId, config, currentFrame);
+      const res = await copyRenderedToClipboard(source.sourceId, config, currentFrameRef.current);
       notify(`Copied full-res ${res.width}×${res.height} to clipboard`);
     } catch (err) {
       notify(`Clipboard copy failed: ${String(err)}`, true);
     } finally {
       setBusyAction(null);
     }
-  }, [source, config, currentFrame, notify]);
+  }, [source, config, notify]);
 
   const openExportStudio = useCallback(() => {
     exportModalSessionRef.current += 1;
+    setPerfPopoverOpen(false);
     setShowExport(true);
   }, []);
 
@@ -1489,7 +1809,7 @@ export function App() {
           config,
           format,
           upscaleFactor,
-          frameIndex: currentFrame,
+          frameIndex: currentFrameRef.current,
         });
         if (closeModalOnSuccess && exportModalSessionRef.current === modalSession) {
           setShowExport(false);
@@ -1503,7 +1823,7 @@ export function App() {
         setIsStillExporting(false);
       }
     },
-    [source, config, currentFrame, notify]
+    [source, config, notify]
   );
 
   const handleExportSvg = useCallback(
@@ -1521,7 +1841,7 @@ export function App() {
           stem,
           config,
           mode,
-          frameIndex: currentFrame,
+          frameIndex: currentFrameRef.current,
         });
         if (!res) return;
         if (closeModalOnSuccess && exportModalSessionRef.current === modalSession) {
@@ -1538,7 +1858,7 @@ export function App() {
         setIsStillExporting(false);
       }
     },
-    [source, config, currentFrame, notify]
+    [source, config, notify]
   );
 
   const handleSaveProject = useCallback(async () => {
@@ -1786,7 +2106,7 @@ export function App() {
       source.name.replace(/\.[^.]+$/, "").replace(/\s+/g, "-").toLowerCase() || "chromoth";
     setIsStillExporting(true);
     try {
-      const res = await exportAsciiTxtWithDialog(source.sourceId, stem, config, currentFrame);
+      const res = await exportAsciiTxtWithDialog(source.sourceId, stem, config, currentFrameRef.current);
       if (res) {
         notify(`Saved ASCII .TXT (${(res.bytesWritten / 1024).toFixed(1)} KB)`);
         return true;
@@ -1799,7 +2119,7 @@ export function App() {
       exportInFlightRef.current = false;
       setIsStillExporting(false);
     }
-  }, [source, config, currentFrame, notify]);
+  }, [source, config, notify]);
 
   const handleImportCustomShape = useCallback(async () => {
     try {
@@ -1941,6 +2261,39 @@ export function App() {
     setFocusSeq((s) => s + 1);
   }, []);
 
+  const handleAddEngineLayer = useCallback((engine: import("./types").RenderMode) => {
+    const id = `eng_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const defaultBlend =
+      engine === "analog_synth" || engine === "ascii"
+        ? "screen"
+        : engine === "cmyk_press" || engine === "risograph"
+        ? "multiply"
+        : "overlay";
+    setConfig((prev) => ({
+      ...prev,
+      effectStack: [
+        ...prev.effectStack,
+        {
+          id,
+          enabled: true,
+          mix: 0.75,
+          params: {
+            kind: "engine_layer",
+            engine,
+            source: "original",
+            blend: defaultBlend,
+            mask: "none",
+            maskThreshold: 0.45,
+            invertMask: false,
+          },
+        },
+      ],
+    }));
+    setShowRack(true);
+    setActiveModule(id);
+    setFocusSeq((s) => s + 1);
+  }, []);
+
   const handleToggleEffectEnabled = useCallback((id: string) => {
     setConfig((prev) => ({
       ...prev,
@@ -1994,6 +2347,7 @@ export function App() {
         onToggleGenerator={handleToggleGenerator}
         onToggleEffectEnabled={handleToggleEffectEnabled}
         onAddEffect={handleAddEffect}
+        onAddEngineLayer={handleAddEngineLayer}
         onOpenFile={() => void handleOpenFile()}
         onOpenVideo={() => void handleOpenVideo()}
         onOpenProject={() => void handleOpenProject()}
@@ -2035,7 +2389,12 @@ export function App() {
             preview={preview}
             isRendering={isRendering}
             splitCompare={splitCompare}
-            playbackProxy={playbackProxy}
+            previewTier={previewTier}
+            gpuInfo={gpuInfo}
+            sampleFootage={sampleFootage}
+            activeFootageId={activeFootageId}
+            loadingFootageId={loadingFootageId}
+            pinnedMediaLabel={pinnedMediaLabel}
             showRack={showRack}
             rackLayout={rackLayout}
             showTimeline={showTimeline}
@@ -2044,7 +2403,54 @@ export function App() {
             totalFrames={config.timeline.totalFrames}
             externalDragOver={isNativeDragOver}
             onToggleSplit={() => setSplitCompare((v) => !v)}
-            onTogglePlaybackProxy={() => setPlaybackProxy((v) => !v)}
+            onChangePreviewTier={(tier) => setPreviewTier(tier)}
+            onTogglePerfPopover={() => setPerfPopoverOpen((v) => !v)}
+            onSelectSampleFootage={(id) => {
+              if (loadingFootageId) return;
+              setLoadingFootageId(id);
+              void (async () => {
+                try {
+                  const info = await loadSampleFootage(id);
+                  applySource(info, {
+                    sampleId: id,
+                    isUserMedia: false,
+                    autoPlay: info.isVideo,
+                  });
+                  notify(`Loaded sample: ${info.name}${info.isVideo ? " (48f loop)" : ""}`);
+                } catch (err) {
+                  notify(`Sample load failed: ${String(err)}`, true);
+                } finally {
+                  setLoadingFootageId(null);
+                }
+              })();
+            }}
+            onPinCurrentMedia={() => {
+              if (!source) return;
+              void (async () => {
+                try {
+                  const label = await pinCurrentSource();
+                  setPinnedMediaLabel(label);
+                  notify(`Pinned "${label}" for lossless 1-click A/B swap`);
+                } catch (err) {
+                  notify(`Pin failed: ${String(err)}`, true);
+                }
+              })();
+            }}
+            onRestorePinnedMedia={() => {
+              if (!pinnedMediaLabel || loadingFootageId) return;
+              setLoadingFootageId("__pinned__");
+              void (async () => {
+                try {
+                  const info = await restorePinnedSource();
+                  applySource(info, { sampleId: null, isUserMedia: true });
+                  notify(`Restored your media: ${info.name}`);
+                } catch (err) {
+                  notify(`Restore failed: ${String(err)}`, true);
+                } finally {
+                  setLoadingFootageId(null);
+                }
+              })();
+            }}
             onToggleRack={() => setShowRack((v) => !v)}
             onToggleRackLayout={() =>
               setRackLayout((l) => {
@@ -2101,7 +2507,8 @@ export function App() {
             config={config}
             activeModule={activeModule}
             focusSeq={focusSeq}
-            currentFrame={currentFrame}
+            currentFrame={isPlaying ? -1 : currentFrame}
+            getCurrentFrame={getCurrentFrame}
             isPlaying={isPlaying}
             showTimeline={showTimeline}
             onFocusModule={handleSelectModule}
@@ -2119,6 +2526,7 @@ export function App() {
             onExportAsciiTxt={() => handleExportAsciiTxt()}
             onImportCustomShape={() => void handleImportCustomShape()}
             onAddEffect={handleAddEffect}
+            onAddEngineLayer={handleAddEngineLayer}
             onTogglePlay={() => setIsPlaying((v) => !v)}
             onToggleTimeline={() => setShowTimeline((v) => !v)}
             onLoadCubeLut={async () => {
@@ -2208,8 +2616,8 @@ export function App() {
               timeline: { ...prev.timeline, loopMode, loopBlendFrames },
             }))
           }
-          onExport={(f, fps, s, e, directPath) =>
-            void handleExportAnimation(f, fps, s, e, directPath)
+          onExport={(f, fps, s, e, directPath, hwEnc) =>
+            void handleExportAnimation(f, fps, s, e, directPath, hwEnc)
           }
         />
       )}
@@ -2245,6 +2653,43 @@ export function App() {
             {animExportProgress.path.split(/[\\/]/).pop() ?? animExportProgress.path}
           </div>
         </div>
+      )}
+
+      {perfPopoverOpen &&
+        !showExport &&
+        !showBatch &&
+        !showAnimExport &&
+        !showPresets &&
+        !paletteStudio && (
+        <PerformancePopover
+          gpuInfo={gpuInfo}
+          hwVideoProbe={hwVideoProbe}
+          previewTier={previewTier}
+          renderMs={preview?.renderMs ?? null}
+          onChangeBackend={(backend) => {
+            void (async () => {
+              try {
+                const updated = await setComputeBackendPref(backend);
+                setGpuInfo(updated);
+                notify(`Compute backend set to ${backend.toUpperCase()}`);
+              } catch (err) {
+                notify(`Backend switch failed: ${String(err)}`, true);
+              }
+            })();
+          }}
+          onChangePreviewTier={(tier) => setPreviewTier(tier)}
+          onClearVram={() => {
+            void (async () => {
+              try {
+                await clearGpuVramPools();
+                notify("Cleared GPU VRAM texture & temporal history pools");
+              } catch (err) {
+                notify(`Clear VRAM failed: ${String(err)}`, true);
+              }
+            })();
+          }}
+          onClose={() => setPerfPopoverOpen(false)}
+        />
       )}
 
       {showPresets && (

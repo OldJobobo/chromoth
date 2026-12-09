@@ -352,7 +352,82 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
             }))
         }
 
-        "load_sample" => {
+        "list_sample_footage" => {
+            ControlResponse::success(json!({ "footage": chromoth_core::sample_footage_catalog() }))
+        }
+
+        "get_gpu_info" => ControlResponse::success(json!(chromoth_core::probe_gpu_backend())),
+
+        "set_compute_backend" => {
+            let Some(pref) = args.get("backend").and_then(|v| v.as_str()) else {
+                return ControlResponse::failure("Missing required argument 'backend'");
+            };
+            match chromoth_core::ComputeBackend::parse_str(pref) {
+                Ok(parsed) => {
+                    chromoth_core::set_compute_backend(parsed);
+                    if let Ok(mut g) = state.session.lock() {
+                        g.last_rendered = None;
+                    }
+                    ControlResponse::success(json!(chromoth_core::probe_gpu_backend()))
+                }
+                Err(e) => ControlResponse::failure(e),
+            }
+        }
+
+        "clear_gpu_pools" => {
+            chromoth_core::clear_gpu_pools();
+            ControlResponse::success(json!({ "cleared": true }))
+        }
+
+        "load_sample" | "load_sample_footage" => {
+            if let Some(sample_id) = args.get("id").and_then(|v| v.as_str()) {
+                let catalog = chromoth_core::sample_footage_catalog();
+                let Some(desc) = catalog.into_iter().find(|d| d.id == sample_id) else {
+                    return ControlResponse::failure(format!("Unknown sample footage '{sample_id}'"));
+                };
+                let (def_w, def_h) = if desc.animated {
+                    (768, 512)
+                } else {
+                    (1440, 1020)
+                };
+                let w = args.get("width").and_then(|v| v.as_u64()).unwrap_or(def_w) as u32;
+                let h = args.get("height").and_then(|v| v.as_u64()).unwrap_or(def_h) as u32;
+                let w = w.clamp(128, 2048);
+                let h = h.clamp(128, 2048);
+                let id_owned = desc.id.to_string();
+                let name_owned = desc.name.to_string();
+                let animated = desc.animated;
+                let total = desc.frame_count.max(1);
+                let frames = match tokio::task::spawn_blocking(move || {
+                    use rayon::prelude::*;
+                    if animated {
+                        (0..total)
+                            .into_par_iter()
+                            .map(|fi| chromoth_core::generate_sample_footage_frame(&id_owned, w, h, fi, total))
+                            .collect::<Vec<_>>()
+                    } else {
+                        vec![chromoth_core::generate_sample_footage_frame(&id_owned, w, h, 0, 1)]
+                    }
+                })
+                .await
+                {
+                    Ok(f) => f,
+                    Err(e) => return ControlResponse::failure(format!("Sample synthesis failed: {e}")),
+                };
+                return match commit_frames_with_audio(&state, frames, name_owned, animated, 24.0, false, None) {
+                    Ok(info) => {
+                        emit_agent_sync(app, "load_sample", Some(info.clone()));
+                        ControlResponse::success(json!({
+                            "sourceId": info.source_id,
+                            "name": info.name,
+                            "width": info.width,
+                            "height": info.height,
+                            "frameCount": info.frame_count,
+                        }))
+                    }
+                    Err(e) => ControlResponse::failure(e),
+                };
+            }
             let w = args.get("width").and_then(|v| v.as_u64()).unwrap_or(960) as u32;
             let h = args.get("height").and_then(|v| v.as_u64()).unwrap_or(680) as u32;
             let frame = generate_sample_image(w.clamp(128, 2048), h.clamp(128, 2048));
@@ -390,6 +465,7 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                 .to_string();
             match commit_frames_inner(&state, vec![frame], name, false, 24.0, false) {
                 Ok(info) => {
+                    let _ = crate::stash_current_as_pinned(&state);
                     emit_agent_sync(app, "load_image", Some(info.clone()));
                     ControlResponse::success(json!({
                         "sourceId": info.source_id,
@@ -436,6 +512,7 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                 embedded_audio,
             ) {
                 Ok(info) => {
+                    let _ = crate::stash_current_as_pinned(&state);
                     let preserved_fps = (info.fps * 1000.0).round() / 1000.0;
                     if let Ok(mut g) = state.session.lock() {
                         g.show_timeline = true;
@@ -830,7 +907,39 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                         "contourCount": svg.contour_count,
                     }))
                 }
+                "svg-mosaic" | "svg_mosaic" | "svg-mosaic-polygons" | "svg_mosaic_polygons" => {
+                    let source = inputs.frame_for(fidx)?;
+                    let svg = chromoth_core::export_mosaic_to_svg(
+                        source,
+                        &config,
+                        &user_palettes,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    write_bytes_atomic(&out_pb, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
+                    Ok(json!({
+                        "path": out_pb,
+                        "bytesWritten": svg.svg.len(),
+                        "layerCount": svg.layer_count,
+                        "contourCount": svg.contour_count,
+                    }))
+                }
                 "svg-black" | "svg_black" | "svg-color" | "svg_color" => {
+                    if config.mode == RenderMode::Mosaic {
+                        let source = inputs.frame_for(fidx)?;
+                        let svg = chromoth_core::export_mosaic_to_svg(
+                            source,
+                            &config,
+                            &user_palettes,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        write_bytes_atomic(&out_pb, svg.svg.as_bytes()).map_err(|e| e.to_string())?;
+                        return Ok(json!({
+                            "path": out_pb,
+                            "bytesWritten": svg.svg.len(),
+                            "layerCount": svg.layer_count,
+                            "contourCount": svg.contour_count,
+                        }));
+                    }
                     if config.mode == RenderMode::Plotter {
                         let source = inputs.frame_for(fidx)?;
                         let svg = export_plotter_to_svg_with_context(
@@ -919,7 +1028,7 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
                     }))
                 }
                 other => Err(format!(
-                    "Unsupported export format '{other}' (expected png, jpg, webp, svg-black, svg-color, svg-riso, svg-plotter, or txt)"
+                    "Unsupported export format '{other}' (expected png, jpg, webp, svg-black, svg-color, svg-riso, svg-plotter, svg-mosaic, or txt)"
                 )),
             })
             .await;
@@ -1024,6 +1133,7 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
             }
             match commit_frames_inner(&state, vec![loaded.source], loaded.source_name, false, 24.0, false) {
                 Ok(info) => {
+                    let _ = crate::stash_current_as_pinned(&state);
                     if let Ok(mut sg) = state.session.lock() {
                         sg.live_config = loaded.config.clone();
                     }
@@ -1039,7 +1149,7 @@ async fn dispatch_control_request(app: &AppHandle, req: ControlRequest) -> Contr
         }
 
         other => ControlResponse::failure(format!(
-            "Unknown command '{other}'. Valid commands: ping, schema, get_state, list_algorithms, list_palettes, list_presets, list_charsets, load_sample, load_image, load_video, patch_config, set_config, apply_preset, add_effect, remove_effect, reorder_effect, clear_effects, import_palette, extract_palette, set_frame, set_ui, snapshot, export, save_project, open_project"
+            "Unknown command '{other}'. Valid commands: ping, schema, get_state, list_algorithms, list_palettes, list_presets, list_charsets, list_sample_footage, get_gpu_info, set_compute_backend, clear_gpu_pools, load_sample, load_sample_footage, load_image, load_video, patch_config, set_config, apply_preset, add_effect, remove_effect, reorder_effect, clear_effects, import_palette, extract_palette, set_frame, set_ui, snapshot, export, save_project, open_project"
         )),
     }
 }

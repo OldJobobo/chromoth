@@ -11,8 +11,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+default = ["gpu"]
+gpu = ["chromoth-core/gpu"]
+
 [dependencies]
-chromoth-core = { path = "../crates/chromoth-core" }
+chromoth-core = { path = "../crates/chromoth-core", default-features = false }
 rayon.workspace = true
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"

@@ -268,14 +268,14 @@ impl Lut3D {
 
 static LUT_CACHE: OnceLock<Mutex<HashMap<u64, Option<Arc<Lut3D>>>>> = OnceLock::new();
 
-fn cached_cube_lut(cube_text: &str) -> Option<Arc<Lut3D>> {
+pub(crate) fn cached_cube_lut_with_hash(cube_text: &str) -> Option<(u64, Arc<Lut3D>)> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     cube_text.hash(&mut hasher);
     let key = hasher.finish();
     let cache = LUT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock() {
         if let Some(entry) = guard.get(&key) {
-            return entry.clone();
+            return entry.clone().map(|l| (key, l));
         }
     }
     let parsed = Lut3D::parse_cube(cube_text).ok().map(Arc::new);
@@ -285,7 +285,11 @@ fn cached_cube_lut(cube_text: &str) -> Option<Arc<Lut3D>> {
         }
         guard.insert(key, parsed.clone());
     }
-    parsed
+    parsed.map(|l| (key, l))
+}
+
+fn cached_cube_lut(cube_text: &str) -> Option<Arc<Lut3D>> {
+    cached_cube_lut_with_hash(cube_text).map(|(_, l)| l)
 }
 
 /// Fast O(W*H) separable 2-pass RGB float box blur (`rx`, `ry` independent for anisotropic streaks
@@ -412,6 +416,37 @@ pub fn apply_camera_motion(
 
     let cx = 0.5 * wf;
     let cy = 0.5 * hf;
+
+    #[cfg(feature = "gpu")]
+    if crate::gpu_bridge::should_use_gpu_for_size(frame.width, frame.height) {
+        if let Ok(ctx) = chromoth_gpu::GpuContext::try_get() {
+            if let Ok(mut batch) =
+                chromoth_gpu::GpuBatch::begin(ctx, frame.width, frame.height, &frame.rgba)
+            {
+                let u = chromoth_gpu::CameraWarpUniform {
+                    width: frame.width,
+                    height: frame.height,
+                    inv_zoom,
+                    sin_r,
+                    cos_r,
+                    pan_x_px: pan_x * wf,
+                    pan_y_px: pan_y * hf,
+                    _pad: 0.0,
+                };
+                if batch.run_camera_warp(u).is_ok() {
+                    let mut out = vec![0u8; w * h * 4];
+                    if batch.finish_readback(&mut out).is_ok() {
+                        return ImageFrame {
+                            width: frame.width,
+                            height: frame.height,
+                            rgba: out,
+                        };
+                    }
+                }
+            }
+        }
+    }
+
     let mut out = vec![0u8; w * h * 4];
 
     out.par_chunks_exact_mut(w * 4)

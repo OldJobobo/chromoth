@@ -675,5 +675,159 @@ fn modulate_effect_params(params: &mut EffectParams, slot: EffectModParam, delta
             EffectModParam::Angle => *angle = (*angle + delta * 90.0).rem_euclid(180.0),
             _ => *intensity = (*intensity + delta * 0.6).clamp(0.0, 1.0),
         },
+        EffectParams::WaterCaustics {
+            intensity,
+            scale,
+            chromatic,
+            speed,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *chromatic = (*chromatic + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Scale => *scale = (*scale + delta * 1.2).clamp(0.3, 3.0),
+            EffectModParam::Speed => *speed = (*speed + delta * 1.5).clamp(0.0, 4.0),
+            _ => *intensity = (*intensity + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::LiquidChrome {
+            amount,
+            scale,
+            specular,
+            speed,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *specular = (*specular + delta * 0.8).clamp(0.0, 1.5),
+            EffectModParam::Scale => *scale = (*scale + delta * 1.2).clamp(0.3, 3.0),
+            EffectModParam::Speed => *speed = (*speed + delta * 1.5).clamp(0.0, 4.0),
+            _ => *amount = (*amount + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::TopographicIsolines {
+            levels,
+            line_width,
+            elevation_warp,
+            speed,
+            mix,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => {
+                *elevation_warp = (*elevation_warp + delta * 0.6).clamp(0.0, 1.0)
+            }
+            EffectModParam::Scale => {
+                *levels = ((*levels as f32) + delta * 12.0).round().clamp(4.0, 32.0) as u32
+            }
+            EffectModParam::Speed => *speed = (*speed + delta * 1.5).clamp(0.0, 4.0),
+            EffectModParam::Mix => *mix = (*mix + delta * 0.6).clamp(0.0, 1.0),
+            _ => *line_width = (*line_width + delta * 1.2).clamp(0.4, 3.5),
+        },
+        EffectParams::DomainWarpedSmoke {
+            density,
+            scale,
+            turbulence,
+            speed,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *turbulence = (*turbulence + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Scale => *scale = (*scale + delta * 1.2).clamp(0.3, 3.0),
+            EffectModParam::Speed => *speed = (*speed + delta * 1.5).clamp(0.0, 4.0),
+            _ => *density = (*density + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::CrumpledPaper {
+            depth,
+            scale,
+            light_angle,
+            sheen,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *sheen = (*sheen + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Scale => *scale = (*scale + delta * 1.2).clamp(0.3, 3.0),
+            EffectModParam::Angle => *light_angle = (*light_angle + delta * 180.0).rem_euclid(360.0),
+            _ => *depth = (*depth + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::DitheredPosterize {
+            levels,
+            dither_strength,
+            contour_bias,
+            mix,
+        } => match slot {
+            EffectModParam::Secondary => {
+                *contour_bias = (*contour_bias + delta * 0.6).clamp(0.0, 1.0)
+            }
+            EffectModParam::Scale => {
+                *levels = ((*levels as f32) + delta * 6.0).round().clamp(2.0, 16.0) as u32
+            }
+            EffectModParam::Mix => *mix = (*mix + delta * 0.6).clamp(0.0, 1.0),
+            _ => *dither_strength = (*dither_strength + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::ScanProcessor {
+            lines,
+            elevation,
+            tilt_x,
+            beam_glow,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *beam_glow = (*beam_glow + delta * 1.0).clamp(0.0, 2.0),
+            EffectModParam::Scale => {
+                *lines = ((*lines as f32) + delta * 64.0).round().clamp(24.0, 240.0) as u32
+            }
+            EffectModParam::Angle => *tilt_x = (*tilt_x + delta * 30.0).clamp(-45.0, 45.0),
+            _ => *elevation = (*elevation + delta * 1.0).clamp(0.0, 2.0),
+        },
+        EffectParams::CrtMonitor {
+            tilt_x,
+            phosphor,
+            colour_fringe,
+            scanline_count,
+            roll_speed,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => {
+                *colour_fringe = (*colour_fringe + delta * 0.6).clamp(0.0, 1.0)
+            }
+            EffectModParam::Scale => {
+                *scanline_count =
+                    ((*scanline_count as f32) + delta * 140.0).round().clamp(110.0, 540.0) as u32
+            }
+            EffectModParam::Angle => *tilt_x = (*tilt_x + delta * 20.0).clamp(-25.0, 25.0),
+            EffectModParam::Speed => *roll_speed = (*roll_speed + delta * 2.0).clamp(-4.0, 4.0),
+            _ => *phosphor = (*phosphor + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::AnalogStudioChain {
+            tube_light,
+            tape_copies,
+            carrier_comets,
+            tube_lines,
+            lens_aperture,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => {
+                *carrier_comets = (*carrier_comets + delta * 0.6).clamp(0.0, 1.0)
+            }
+            EffectModParam::Scale => {
+                *tube_lines =
+                    ((*tube_lines as f32) + delta * 100.0).round().clamp(80.0, 360.0) as u32
+            }
+            EffectModParam::Angle => {
+                *lens_aperture = (*lens_aperture + delta * 0.6).clamp(0.0, 1.0)
+            }
+            EffectModParam::Speed => {
+                *tape_copies = ((*tape_copies as f32) + delta * 4.0).round().clamp(0.0, 8.0) as u32
+            }
+            _ => *tube_light = (*tube_light + delta * 1.2).clamp(0.2, 3.0),
+        },
+        EffectParams::SignalFaults {
+            amount,
+            scale,
+            angle,
+            speed,
+            ..
+        } => match slot {
+            EffectModParam::Secondary | EffectModParam::Scale => {
+                *scale = (*scale + delta * 1.5).clamp(0.1, 4.0)
+            }
+            EffectModParam::Angle => *angle = (*angle + delta * 120.0).clamp(-180.0, 180.0),
+            EffectModParam::Speed => *speed = (*speed + delta * 1.5).clamp(0.0, 4.0),
+            _ => *amount = (*amount + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::EngineLayer { mask_threshold, .. } => {
+            *mask_threshold = (*mask_threshold + delta * 0.5).clamp(0.0, 1.0);
+        }
     }
 }

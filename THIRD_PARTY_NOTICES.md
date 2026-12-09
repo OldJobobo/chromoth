@@ -17,3 +17,12 @@ Several procedural print, paper-fiber, marbling, contour-strata, surface-wear, o
   - Noir Lighting & Weather: `06_slatted_window.glsl`, `07_sweeping_searchlight.glsl`, `31_ice_plate_light_pillar.glsl`, `05_pinned_drop_slipping_down_a_surface.glsl`, `09_rain_cleaned_tracks_through_dust.glsl`.
   - Heat & Fracture: `07_thermal_schlieren_mirage_plume.glsl`, `07_laminated_safety_glass_spiderweb.glsl`, `03_kintsugi_gold_lacquer_seam.glsl`.
   - Display & Dichroic Optics: `10_fiber_optic_faceplate_bundle.glsl`, `02_crt_aperture_grille_phosphor_stripes.glsl`, `01_rgb_oled_pentile_subpixel_matrix.glsl`, `05_e_ink_microcapsule_stipple.glsl`, `08_dichroic_kiln_fused_glass.glsl`.
+
+## Surface & Optical Shader Pack (`v0.4.0`)
+
+Several procedural optical, surface, and engraving routines in `crates/chromoth-core/src/surface_fx.rs`, `crates/chromoth-core/src/wear_optics_fx.rs`, `crates/chromoth-core/src/algorithms/special.rs`, and `crates/chromoth-gpu/src/shaders/surface_pack.wgsl` draw inspiration from open-source shader studies re-implemented into unified Rust CPU + WGSL compute shaders:
+
+- **Paper Design — `paper-design/shaders`** (<https://github.com/paper-design/shaders>), licensed under the **Apache License 2.0**:
+  - Cylindrical reeded `LenticularMode::FlutedGlass`, `WaterCaustics`, `LiquidChrome`, and `CrumpledPaper`.
+- **Jawad Jalal — `jawadjalal/shaders`** (<https://github.com/jawadjalal/shaders>), licensed under the **MIT License**:
+  - Shape-bent anti-aliased engraving line screen (`HalftoneLineScreen`), `TopographicIsolines`, `DomainWarpedSmoke`, and `DitheredPosterize`.

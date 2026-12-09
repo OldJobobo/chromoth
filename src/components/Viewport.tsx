@@ -10,10 +10,17 @@ import {
   PanelBottom,
   PanelRight,
   Pause,
+  Pin,
   Play,
   Plus,
 } from "lucide-react";
-import type { RenderPreviewResponse, SourceInfo } from "../types";
+import type {
+  GpuBackendInfo,
+  PreviewQualityTier,
+  RenderPreviewResponse,
+  SampleFootageDescriptor,
+  SourceInfo,
+} from "../types";
 import {
   computeFitTransform,
   computeSplitRatio,
@@ -26,7 +33,12 @@ interface ViewportProps {
   preview: RenderPreviewResponse | null;
   isRendering: boolean;
   splitCompare: boolean;
-  playbackProxy: boolean;
+  previewTier: PreviewQualityTier;
+  gpuInfo: GpuBackendInfo | null;
+  sampleFootage: SampleFootageDescriptor[];
+  activeFootageId: string | null;
+  loadingFootageId: string | null;
+  pinnedMediaLabel: string | null;
   showRack: boolean;
   rackLayout: "side" | "bottom";
   showTimeline: boolean;
@@ -35,7 +47,11 @@ interface ViewportProps {
   totalFrames: number;
   externalDragOver?: boolean;
   onToggleSplit: () => void;
-  onTogglePlaybackProxy: () => void;
+  onChangePreviewTier: (tier: PreviewQualityTier) => void;
+  onTogglePerfPopover: () => void;
+  onSelectSampleFootage: (id: string) => void;
+  onPinCurrentMedia: () => void;
+  onRestorePinnedMedia: () => void;
   onToggleRack: () => void;
   onToggleRackLayout: () => void;
   onToggleTimeline: () => void;
@@ -49,7 +65,12 @@ export function Viewport({
   preview,
   isRendering,
   splitCompare,
-  playbackProxy,
+  previewTier,
+  gpuInfo,
+  sampleFootage,
+  activeFootageId,
+  loadingFootageId,
+  pinnedMediaLabel,
   showRack,
   rackLayout,
   showTimeline,
@@ -58,7 +79,11 @@ export function Viewport({
   totalFrames,
   externalDragOver = false,
   onToggleSplit,
-  onTogglePlaybackProxy,
+  onChangePreviewTier,
+  onTogglePerfPopover,
+  onSelectSampleFootage,
+  onPinCurrentMedia,
+  onRestorePinnedMedia,
   onToggleRack,
   onToggleRackLayout,
   onToggleTimeline,
@@ -68,7 +93,10 @@ export function Viewport({
 }: ViewportProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
+  const outputCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const splitCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const outBufferCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const origBufferCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const origImgRef = useRef<HTMLImageElement | null>(null);
   const outImgRef = useRef<HTMLImageElement | null>(null);
   const splitHandleRef = useRef<HTMLDivElement | null>(null);
@@ -100,7 +128,6 @@ export function Viewport({
     const el = containerRef.current;
     if (!el || !source) return;
     const rect = el.getBoundingClientRect();
-    // Reserve breathing margin so floating top HUD pills never crowd the canvas
     setTransform(
       computeFitTransform(
         { width: rect.width, height: rect.height },
@@ -110,14 +137,12 @@ export function Viewport({
     );
   }, [source]);
 
-  // Auto-fit when a new source image is loaded or when rack/timeline visibility or orientation toggles
   useEffect(() => {
     if (!source) return;
     const id = window.requestAnimationFrame(() => fitToViewport());
     return () => window.cancelAnimationFrame(id);
   }, [source?.sourceId, showRack, rackLayout, showTimeline, fitToViewport]);
 
-  // Keyboard shortcuts for viewport: F (fit), 1 (100%)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -128,7 +153,6 @@ export function Viewport({
       ) {
         return;
       }
-      // Never zoom/fit canvas while a modal dialog or popup menu is open
       if (
         document.querySelector(
           ".modal-backdrop, .pb-popover, .rk-up-popover, .tl-dd-menu, .tl-add-menu"
@@ -146,13 +170,12 @@ export function Viewport({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [fitToViewport]);
 
-  // Native non-passive wheel zoom with smooth proportional deltaY scaling (works cleanly on mice & trackpads)
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const onNativeWheel = (e: WheelEvent) => {
       if (!source) return;
-      if ((e.target as HTMLElement | null)?.closest(".vp-float-tl, .vp-float-tr, .vp-float-bl")) {
+      if ((e.target as HTMLElement | null)?.closest(".vp-float-tl, .vp-float-tr, .vp-float-bl, .vp-float-br")) {
         return;
       }
       e.preventDefault();
@@ -179,7 +202,7 @@ export function Viewport({
     if (e.button !== 0 || isDraggingSplit) return;
     if (
       (e.target as HTMLElement | null)?.closest(
-        ".vp-float-tl, .vp-float-tr, .vp-float-bl, .split-handle, button, input, select"
+        ".vp-float-tl, .vp-float-tr, .vp-float-bl, .vp-float-br, .split-handle, button, input, select"
       )
     ) {
       return;
@@ -199,7 +222,7 @@ export function Viewport({
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (
       (e.target as HTMLElement | null)?.closest(
-        ".vp-float-tl, .vp-float-tr, .vp-float-bl, .split-handle, button, input, select"
+        ".vp-float-tl, .vp-float-tr, .vp-float-bl, .vp-float-br, .split-handle, button, input, select"
       )
     ) {
       return;
@@ -207,29 +230,65 @@ export function Viewport({
     fitToViewport();
   };
 
+  const hasRawOutput = Boolean(preview?.rgba && preview.width > 0 && preview.height > 0);
+  const hasRawOriginal = Boolean(
+    preview?.originalRgba &&
+      (preview.originalWidth ?? 0) > 0 &&
+      (preview.originalHeight ?? 0) > 0
+  );
   const displaySrc = preview?.dataUrl || source?.originalDataUrl || "";
   const activeOriginalSrc = preview?.originalDataUrl || source?.originalDataUrl || "";
   const isPixelated = transform.zoom >= 1;
 
-  // Atomic single-canvas split composite sized to the decoded preview (avoids 4K-6K full-source canvas clears)
   const drawSplitCanvas = useCallback(
     (ratio: number) => {
       const canvas = splitCanvasRef.current;
       if (!canvas || !source) return;
-      const orig = origImgRef.current;
-      const out = outImgRef.current;
-      const w =
-        out && out.complete && out.naturalWidth > 0
-          ? out.naturalWidth
-          : orig && orig.complete && orig.naturalWidth > 0
-          ? orig.naturalWidth
-          : Math.min(source.width, 1600);
-      const h =
-        out && out.complete && out.naturalHeight > 0
-          ? out.naturalHeight
-          : orig && orig.complete && orig.naturalHeight > 0
-          ? orig.naturalHeight
-          : Math.min(source.height, 1600);
+      const origBuf = origBufferCanvasRef.current;
+      const outBuf = outBufferCanvasRef.current;
+      const origImg = origImgRef.current;
+      const outImg = outImgRef.current;
+
+      const outSrc: CanvasImageSource | null =
+        outBuf && outBuf.width > 0 && outBuf.height > 0
+          ? outBuf
+          : outImg && outImg.complete && outImg.naturalWidth > 0
+          ? outImg
+          : null;
+      const outW =
+        outBuf && outBuf.width > 0
+          ? outBuf.width
+          : outImg && outImg.complete && outImg.naturalWidth > 0
+          ? outImg.naturalWidth
+          : 0;
+      const outH =
+        outBuf && outBuf.height > 0
+          ? outBuf.height
+          : outImg && outImg.complete && outImg.naturalHeight > 0
+          ? outImg.naturalHeight
+          : 0;
+
+      const origSrc: CanvasImageSource | null =
+        origBuf && origBuf.width > 0 && origBuf.height > 0
+          ? origBuf
+          : origImg && origImg.complete && origImg.naturalWidth > 0
+          ? origImg
+          : null;
+      const origW =
+        origBuf && origBuf.width > 0
+          ? origBuf.width
+          : origImg && origImg.complete && origImg.naturalWidth > 0
+          ? origImg.naturalWidth
+          : 0;
+      const origH =
+        origBuf && origBuf.height > 0
+          ? origBuf.height
+          : origImg && origImg.complete && origImg.naturalHeight > 0
+          ? origImg.naturalHeight
+          : 0;
+
+      const w = outW > 0 ? outW : origW > 0 ? origW : Math.min(source.width, 1600);
+      const h = outH > 0 ? outH : origH > 0 ? origH : Math.min(source.height, 1600);
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
@@ -241,31 +300,96 @@ export function Viewport({
 
       const splitX = Math.max(0, Math.min(w, Math.round(w * ratio)));
 
-      if (orig && orig.complete && orig.naturalWidth > 0 && splitX > 0) {
-        const sx = Math.round((splitX / w) * orig.naturalWidth);
-        ctx.drawImage(orig, 0, 0, sx, orig.naturalHeight, 0, 0, splitX, h);
+      if (origSrc && origW > 0 && origH > 0 && splitX > 0) {
+        const sx = Math.round((splitX / w) * origW);
+        ctx.drawImage(origSrc, 0, 0, sx, origH, 0, 0, splitX, h);
       }
-      if (out && out.complete && out.naturalWidth > 0 && splitX < w) {
-        const sx = Math.round((splitX / w) * out.naturalWidth);
-        ctx.drawImage(
-          out,
-          sx,
-          0,
-          out.naturalWidth - sx,
-          out.naturalHeight,
-          splitX,
-          0,
-          w - splitX,
-          h
-        );
+      if (outSrc && outW > 0 && outH > 0 && splitX < w) {
+        const sx = Math.round((splitX / w) * outW);
+        ctx.drawImage(outSrc, sx, 0, outW - sx, outH, splitX, 0, w - splitX, h);
       }
     },
     [source]
   );
 
-  // Decode & cache frame-matched original image ONLY when splitCompare is active
   useEffect(() => {
-    if (!splitCompare) return;
+    if (!hasRawOutput || !preview?.rgba) {
+      outBufferCanvasRef.current = null;
+      origBufferCanvasRef.current = null;
+      return;
+    }
+    const w = preview.width;
+    const h = preview.height;
+    const imgData = new ImageData(
+      preview.rgba as Uint8ClampedArray<ArrayBuffer>,
+      w,
+      h
+    );
+
+    if (!splitCompare) {
+      outBufferCanvasRef.current = null;
+      origBufferCanvasRef.current = null;
+      const canvas = outputCanvasRef.current;
+      if (canvas) {
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        const ctx = canvas.getContext("2d", { alpha: true });
+        if (ctx) {
+          ctx.putImageData(imgData, 0, 0);
+        }
+      }
+      return;
+    }
+
+    let outBuf = outBufferCanvasRef.current;
+    if (!outBuf) {
+      outBuf = document.createElement("canvas");
+      outBufferCanvasRef.current = outBuf;
+    }
+    if (outBuf.width !== w || outBuf.height !== h) {
+      outBuf.width = w;
+      outBuf.height = h;
+    }
+    const obCtx = outBuf.getContext("2d", { alpha: true });
+    if (obCtx) {
+      obCtx.putImageData(imgData, 0, 0);
+    }
+
+    if (hasRawOriginal && preview.originalRgba) {
+      const ow = preview.originalWidth ?? 0;
+      const oh = preview.originalHeight ?? 0;
+      if (ow > 0 && oh > 0) {
+        let origBuf = origBufferCanvasRef.current;
+        if (!origBuf) {
+          origBuf = document.createElement("canvas");
+          origBufferCanvasRef.current = origBuf;
+        }
+        if (origBuf.width !== ow || origBuf.height !== oh) {
+          origBuf.width = ow;
+          origBuf.height = oh;
+        }
+        const origCtx = origBuf.getContext("2d", { alpha: true });
+        if (origCtx) {
+          origCtx.putImageData(
+            new ImageData(preview.originalRgba as Uint8ClampedArray<ArrayBuffer>, ow, oh),
+            0,
+            0
+          );
+        }
+      } else {
+        origBufferCanvasRef.current = null;
+      }
+    } else {
+      origBufferCanvasRef.current = null;
+    }
+
+    drawSplitCanvas(splitRatioRef.current);
+  }, [hasRawOutput, hasRawOriginal, preview, splitCompare, drawSplitCanvas]);
+
+  useEffect(() => {
+    if (!splitCompare || hasRawOriginal) return;
     if (!activeOriginalSrc) {
       origImgRef.current = null;
       return;
@@ -281,11 +405,10 @@ export function Viewport({
     return () => {
       cancelled = true;
     };
-  }, [activeOriginalSrc, splitCompare, drawSplitCanvas]);
+  }, [activeOriginalSrc, splitCompare, hasRawOriginal, drawSplitCanvas]);
 
-  // Decode & cache rendered output image ONLY when splitCompare is active (eliminates 2x decode overhead on every live frame!)
   useEffect(() => {
-    if (!splitCompare) return;
+    if (!splitCompare || hasRawOutput) return;
     if (!displaySrc) {
       outImgRef.current = null;
       return;
@@ -301,9 +424,8 @@ export function Viewport({
     return () => {
       cancelled = true;
     };
-  }, [displaySrc, splitCompare, drawSplitCanvas]);
+  }, [displaySrc, splitCompare, hasRawOutput, drawSplitCanvas]);
 
-  // Redraw immediately whenever split view toggles on or ratio updates
   useEffect(() => {
     if (splitCompare) {
       splitRatioRef.current = splitRatio;
@@ -330,7 +452,6 @@ export function Viewport({
     };
 
     const onMove = (e: PointerEvent) => {
-      // Safety net for WebKitGTK if mouse button was released outside the window
       if (e.buttons === 0) {
         endInteraction();
         return;
@@ -425,10 +546,10 @@ export function Viewport({
         .find((s) => s && !s.startsWith("#"));
       if (firstLine?.startsWith("file://")) {
         try {
-          const decoded = decodeURIComponent(firstLine.replace(/^file:\/\//, ""));
+          const decoded = decodeURIComponent(firstLine.replace(/^file:\/\//i, ""));
           onDropPath(decoded);
         } catch {
-          onDropPath(firstLine.replace(/^file:\/\//, ""));
+          onDropPath(firstLine.replace(/^file:\/\//i, ""));
         }
       }
     }
@@ -484,6 +605,11 @@ export function Viewport({
                   <div className="split-knob">↔</div>
                 </div>
               </>
+            ) : hasRawOutput ? (
+              <canvas
+                ref={outputCanvasRef}
+                className={`canvas-img ${isPixelated ? "pixelated" : ""}`}
+              />
             ) : (
               displaySrc && (
                 <img
@@ -499,30 +625,50 @@ export function Viewport({
         </div>
       )}
 
-      {/* Floating Top-Left Compact Telemetry Pill */}
-      {source && (
-        <div className="vp-float-tl">
-          <span className={`vp-live-dot ${isRendering ? "is-busy" : ""}`} />
-          <span className="vp-file">{source.name}</span>
-          <span className="vp-sep">/</span>
-          <span>
-            {source.width}×{source.height}
-          </span>
-          {preview && (
-            <>
-              <span className="vp-sep">·</span>
+      <div className="vp-hud-top">
+        {source && (
+          <div className="vp-float-tl">
+            <span className={`vp-live-dot ${isRendering ? "is-busy" : ""}`} />
+            <span className="vp-file" title={source.name}>{source.name}</span>
+            <span className="vp-sep vp-meta-dim">/</span>
+            <span className="vp-meta-dim">
+              {source.width}×{source.height}
+            </span>
+            {preview && (
+              <>
+                <span className="vp-sep vp-meta-grid">·</span>
+                <span className="vp-meta-grid">
+                  GRID {preview.gridWidth}×{preview.gridHeight}
+                </span>
+                <span className="vp-sep">·</span>
+                <span className="vp-ms">
+                  {Math.min(240, Math.round(1000 / Math.max(preview.renderMs, 0.5)))} FPS ·{" "}
+                  {preview.renderMs.toFixed(1)}ms
+                </span>
+              </>
+            )}
+            <span className="vp-div" />
+            <button
+              type="button"
+              className="vp-gpu-btn"
+              onClick={onTogglePerfPopover}
+              title="Compute backend, Vulkan GPU telemetry & VRAM pool controls"
+            >
+              <span
+                className={`vp-gpu-dot ${
+                  gpuInfo?.available && gpuInfo.activePreference !== "cpu" ? "" : "is-cpu"
+                }`}
+              />
               <span>
-                GRID {preview.gridWidth}×{preview.gridHeight}
+                {gpuInfo?.available && gpuInfo.activePreference !== "cpu"
+                  ? `GPU · ${gpuInfo.name.replace(/\(.*?\)/g, "").replace(/AMD Radeon /i, "").trim().slice(0, 14)}`
+                  : "CPU"}
               </span>
-              <span className="vp-sep">·</span>
-              <span className="vp-ms">{preview.renderMs.toFixed(1)}ms</span>
-            </>
-          )}
-        </div>
-      )}
+            </button>
+          </div>
+        )}
 
-      {/* Floating Top-Right Compact View & Surface Controls */}
-      <div className="vp-float-tr">
+        <div className="vp-float-tr">
         <button
           className={`vp-pill-btn ${splitCompare ? "is-acid" : ""}`}
           onClick={onToggleSplit}
@@ -532,17 +678,25 @@ export function Viewport({
           <span>SPLIT</span>
         </button>
 
-        <button
-          className={`vp-pill-btn ${playbackProxy ? "is-acid" : ""}`}
-          onClick={onTogglePlaybackProxy}
-          title={
-            playbackProxy
-              ? "Proxy Playback (768px draft) — click for full 1600px WYSIWYG playback"
-              : "Full HD Playback (1600px WYSIWYG) — click for 768px fast proxy playback"
-          }
-        >
-          <span>{playbackProxy ? "PROXY" : "HD"}</span>
-        </button>
+        <div className="vp-tier-group" role="group" aria-label="Preview Resolution Tier">
+          {(
+            [
+              { id: "fast", label: "FAST", title: "Fast 640px preview tier" },
+              { id: "light", label: "LIGHT", title: "Balanced 960px preview tier" },
+              { id: "hd", label: "HD", title: "Full 1600px WYSIWYG preview tier" },
+            ] as { id: PreviewQualityTier; label: string; title: string }[]
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={`vp-pill-btn ${previewTier === t.id ? "is-acid" : ""}`}
+              onClick={() => onChangePreviewTier(t.id)}
+              title={t.title}
+            >
+              <span>{t.label}</span>
+            </button>
+          ))}
+        </div>
 
         <span className="vp-div" />
 
@@ -618,26 +772,89 @@ export function Viewport({
             <ChevronUp size={11} />
           )}
         </button>
+        </div>
       </div>
 
-      {/* Minimal Floating Bottom-Left Transport Pill when Rack is hidden */}
-      {!showRack && source && (
-        <div className="vp-float-bl">
-          <button
-            className={`vp-pill-btn ${isPlaying ? "is-acid" : ""}`}
-            onClick={onTogglePlay}
+      <div className="vp-hud-bottom">
+        {!showRack && source && (
+          <div className="vp-float-bl">
+            <button
+              className={`vp-pill-btn ${isPlaying ? "is-acid" : ""}`}
+              onClick={onTogglePlay}
+            >
+              {isPlaying ? <Pause size={11} /> : <Play size={11} />}
+              <span>{isPlaying ? "PAUSE" : "PLAY"}</span>
+            </button>
+            <span className="vp-zoom">
+              F{String(currentFrame + 1).padStart(3, "0")}/{totalFrames}
+            </span>
+            <button className="vp-pill-btn" onClick={onToggleRack}>
+              OPEN RACK (R)
+            </button>
+          </div>
+        )}
+
+        {sampleFootage.length > 0 && (
+          <div
+            className="vp-float-br"
+            role="toolbar"
+            aria-label="Sample Footage Quick-Swap Strip"
           >
-            {isPlaying ? <Pause size={11} /> : <Play size={11} />}
-            <span>{isPlaying ? "PAUSE" : "PLAY"}</span>
-          </button>
-          <span className="vp-zoom">
-            F{String(currentFrame + 1).padStart(3, "0")}/{totalFrames}
-          </span>
-          <button className="vp-pill-btn" onClick={onToggleRack}>
-            OPEN RACK (R)
-          </button>
-        </div>
-      )}
+            <span className="vp-footage-label">FOOTAGE</span>
+            {sampleFootage.map((item) => {
+              const isActive = activeFootageId === item.id;
+              const isLoading = loadingFootageId === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={Boolean(loadingFootageId)}
+                  onClick={() => onSelectSampleFootage(item.id)}
+                  title={`${item.name}${item.animated ? " (48f loop)" : ""}: ${item.description}`}
+                  className={`vp-footage-btn ${isActive ? "is-acid" : ""} ${
+                    isLoading ? "is-loading" : ""
+                  }`}
+                >
+                  <span>{isLoading ? "…" : item.shortLabel}</span>
+                  {item.animated && !isLoading && (
+                    <span className="vp-footage-loop-tag">48f</span>
+                  )}
+                </button>
+              );
+            })}
+            {(pinnedMediaLabel || (source && activeFootageId === null)) && (
+              <>
+                <span className="vp-div" />
+                {pinnedMediaLabel ? (
+                  <button
+                    type="button"
+                    disabled={Boolean(loadingFootageId)}
+                    onClick={onRestorePinnedMedia}
+                    title={`Switch back to your media: ${pinnedMediaLabel} (full resolution / full video)`}
+                    className={`vp-footage-btn is-pinned ${
+                      activeFootageId === null ? "is-acid" : ""
+                    }`}
+                  >
+                    <Pin size={10} />
+                    <span className="vp-footage-pin-text">{pinnedMediaLabel}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!source || Boolean(loadingFootageId)}
+                    onClick={onPinCurrentMedia}
+                    title="Pin your current loaded image/video so you can A/B test it against sample plates in 1 click"
+                    className="vp-footage-btn"
+                  >
+                    <Pin size={10} />
+                    <span>PIN</span>
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </div>
 
       {(isFileDragOver || externalDragOver) && (
         <div className="drop-overlay">DROP IMAGE OR VIDEO INTO CHROMOTH</div>

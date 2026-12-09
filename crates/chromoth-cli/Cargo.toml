@@ -8,8 +8,12 @@ description = "Headless CLI and Live Desktop Control client for Chromoth"
 name = "chromoth"
 path = "src/main.rs"
 
+[features]
+default = ["gpu"]
+gpu = ["chromoth-core/gpu"]
+
 [dependencies]
-chromoth-core = { path = "../chromoth-core" }
+chromoth-core = { path = "../chromoth-core", default-features = false }
 clap = { version = "4.5", features = ["derive"] }
 rayon.workspace = true
 serde.workspace = true

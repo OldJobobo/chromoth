@@ -31,6 +31,7 @@ pub enum BatchOutputFormat {
     SvgColor,
     SvgRisoPlates,
     SvgPlotter,
+    SvgMosaic,
     AsciiTxt,
 }
 
@@ -72,6 +73,7 @@ pub fn run_batch_processing(
         BatchOutputFormat::AsciiTxt => "-chromoth.txt",
         BatchOutputFormat::SvgRisoPlates => "-riso-plates.svg",
         BatchOutputFormat::SvgPlotter => "-plotter.svg",
+        BatchOutputFormat::SvgMosaic => "-mosaic.svg",
         BatchOutputFormat::SvgBlack | BatchOutputFormat::SvgColor => "-chromoth.svg",
         BatchOutputFormat::Png => "-chromoth.png",
         BatchOutputFormat::Jpg { .. } => "-chromoth.jpg",
@@ -149,6 +151,14 @@ pub fn run_batch_processing(
                 let svg_res =
                     export_plotter_to_svg_with_palettes(&source, config, extra_palettes, 0);
                 write_bytes_atomic(out_p, svg_res.svg.as_bytes()).map_err(|e| e.to_string())
+            }
+            BatchOutputFormat::SvgMosaic => {
+                crate::engines::export_mosaic_to_svg(&source, config, extra_palettes)
+                    .map_err(|e| e.to_string())
+                    .and_then(|svg_res| {
+                        write_bytes_atomic(out_p, svg_res.svg.as_bytes())
+                            .map_err(|e| e.to_string())
+                    })
             }
             BatchOutputFormat::SvgBlack | BatchOutputFormat::SvgColor => {
                 render_frame_at_time(&source, config, extra_palettes, 0, None)

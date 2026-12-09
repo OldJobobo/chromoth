@@ -25,6 +25,8 @@ pub enum SvgExportMode {
     RisoPlates { registration_marks: bool },
     /// Native pen-plotter stroke SVG (`<path fill="none" stroke="...">` & `<circle>`) with nearest-neighbor path sorting.
     PlotterStrokes,
+    /// Native geometric mosaic polygon SVG (Voronoi / Delaunay / Stained Glass / Isometric facets).
+    MosaicPolygons,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,7 +101,8 @@ pub fn export_frame_to_svg(
         }
         SvgExportMode::ColorLayers
         | SvgExportMode::RisoPlates { .. }
-        | SvgExportMode::PlotterStrokes => {
+        | SvgExportMode::PlotterStrokes
+        | SvgExportMode::MosaicPolygons => {
             // Quantize slightly only if raw post-FX created thousands of continuous colors
             let mut palette_bins: BTreeMap<[u8; 3], Vec<usize>> = BTreeMap::new();
             for gy in 0..gh {

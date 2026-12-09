@@ -30,6 +30,7 @@ export function BatchModal({ config, onNotify, onClose }: BatchModalProps) {
     | "svg_color"
     | "svg_riso_plates"
     | "svg_plotter"
+    | "svg_mosaic"
     | "ascii_txt"
   >("png");
   const [normalize, setNormalize] = useState<boolean>(false);
@@ -144,6 +145,7 @@ export function BatchModal({ config, onNotify, onClose }: BatchModalProps) {
                 ["svg_color", "SVG Color"],
                 ["svg_riso_plates", "SVG Riso"],
                 ["svg_plotter", "SVG Plot"],
+                ["svg_mosaic", "SVG Mosaic"],
                 ["ascii_txt", "ASCII .TXT"],
               ] as const
             ).map(([id, label]) => (

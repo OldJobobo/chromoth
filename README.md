@@ -1,10 +1,10 @@
 # Chromoth
 
-**Print, Raster & Signal Studio** — a standalone Linux creative dithering, Risograph press, pen plotter, ASCII, analog signal, procedural generator, and looping video studio built with **Rust**, **Tauri v2**, **React + TypeScript**, and **FFmpeg**.
+**Print, Raster & Signal Studio** — a standalone Linux creative dithering, Risograph press, CMYK offset, geometric mosaic, analog video synth, pen plotter, ASCII, Cinema Lab, procedural generator, and looping video studio built with **Rust**, **Vulkan `wgpu` GPU compute**, **Tauri v2**, **React + TypeScript**, and **FFmpeg**.
 
-> **Release `v0.3.0`:** Built and tested for Linux (Arch / Omarchy primary). Native reproducible Arch package (`PKGBUILD`) and local user installer (`./install.sh`) included.
+> **Release `v0.4.0`:** Built and tested for Linux (Arch / Omarchy primary). Native reproducible Arch package (`PKGBUILD`) and local user installer (`./install.sh`) included.
 
-Designed around a tactile hardware-rack workflow with a pure `#000000` canvas, real-time Rust/Rayon rendering, full vector & video export, and an agent-ready CLI + local Unix socket control plane.
+Designed around a tactile hardware-rack workflow with a pure `#000000` canvas, hybrid Vulkan `wgpu` GPU + Rayon CPU rendering, full vector & hardware-accelerated video export, and an agent-ready CLI + local Unix socket control plane.
 
 ![Chromoth Studio — Multi-Drum Risograph Press, Palette Sync & Hardware Rack](docs/assets/hero-studio.webp)
 
@@ -28,44 +28,40 @@ All six renders below were generated directly from a single source artwork using
 
 ---
 
-## Core Engines (`chromoth-core`)
+## Core Engines (`chromoth-core` + `chromoth-gpu`)
 
-Chromoth runs **5 native render modes** feeding into a **24-effect stackable post-FX pipeline**, **output compositor**, **timeline/LFO/audio modulator engine**, and **multi-format exporter**.
+Chromoth runs **9 primary engine modules** (stackable anywhere in the signal chain via `EngineLayer`), a **hybrid Vulkan `wgpu` GPU compute / Rayon CPU pipeline** (`--backend auto|gpu|cpu` + pure-CPU `--no-default-features` builds), a **49-effect stackable post-FX pipeline**, **output compositor**, **timeline/LFO/audio modulator engine**, and **multi-format exporter**.
 
-### 1. Multi-Drum Risograph Press (`risograph`)
-- **Live Palette Bank ↔ Drum Sync (`PAL SYNC`):** Drums automatically pull distinct, paper-contrasting ink colors from your loaded palette ramp, with a **1-click palette swatch strip & optgroup selector on every drum** so you can pin any exact swatch per drum (`D1`–`D4`) without leaving sync, plus `AUTO` reset.
-- **18 Authentic Spot Inks + Custom Inks:** Fluorescent Pink, Federal Blue, Sunflower, Bright Red, Teal, Mint, Hunter Green, Kelly Green, Cornflower, Fluorescent Orange, Violet, Burgundy, Metallic Gold, Medium Blue, Yellow, Crimson, Black, White.
-- **Physical Print Simulation:** 1–4 drums with *Auto Spot* (NNLS), *Luminance Bands*, or *CMYK Channels* separation; per-drum stochastic soy-ink grain or rotated halftone dot/line screens; X/Y misregistration offsets & seamless elliptical sheet-feed drift; Multiply/Screen overprint; 6 paper stocks (*Warm Cream*, *Newsprint*, *Pure White*, *Kraft*, *Obsidian*, *Custom*).
-- **True Multi-Plate SVG Export (`svg-riso`):** Emits per-drum `<g id="drum_...">` spot layers with `multiply` (light paper) or `screen` (dark paper) blending, audio/keyframe/drift evaluation, and optional crop & registration crosshairs.
+### 1. Primary Engine Modules (`DIR`, `DIT`, `SYN`, `CMYK`, `MOS`, `ASC`, `SHP`, `RISO`, `PLOT`)
+- **Direct (`direct`):** Pure 24-bit continuous-tone passthrough with Exposure, Saturation, Warmth, and Palette Grade for unquantized Cinema Lab & Analog Synth grades.
+- **Dither (`dither` — 67 Algorithms):**
+  - *Error Diffusion (15):* Floyd-Steinberg, False Floyd-Steinberg, Atkinson, Jarvis-Judice-Ninke, Stucki, Burkes, Sierra 3-Row, Two-Row Sierra, Sierra Lite, Stevenson-Arce, Shiau-Fan (4 & 5), Fan, Riemersma (Hilbert), Variable (Ostromoukhov).
+  - *Ordered (5):* Bayer 2×2, 4×4, 8×8, 16×16, Beehive (decoupled `Cell Size` vs. `Scale`).
+  - *Pattern (8):* Crosshatch, Diagonal Hatch, Horizontal Lines, Vertical Lines, Halftone Dots, Diamond Grid, Organic Stipple, Blue Noise.
+  - *Glitch (17):* Uniform Modulation X/Y, Modulation Lines, Wave Dither, Error Overflow, Directional Bleed X/Y, Scanline Drift, Row Sort Dither, Channel Desync, Threshold Wrap, Bit-Crush Diffusion, Block Corrupt, Signal Interference, Feedback Echo, Pixel Tear, Bitplane XOR.
+  - *Special & Halftone (18):* CMYK Halftone, Halftone Circle/Ellipse/Line/Square (including shape-bent anti-aliased copperplate engraving), Concentric Rings, Spiral Halftone, Contour Edge Dither, CRT Aperture Grille, CRT Shadow Mask, Woodcut Engraving, Mezzotint Grain, Riso Duotone, Voronoi Mosaic, Reaction Stripes, Optical Moiré, Lissajous Weave, Xerox Grain.
+  - *Retro Hardware (4):* ZX Spectrum Clash (8×8 attribute block constraint), C64 Multicolor (double-wide pixels, 4 colors/cell), Game Boy DMG LCD, Apple II Artifact.
+- **Analog Video Synth (`analog_synth`):** Dedicated GPU-accelerated Rutt-Etra 3D Scanline, Paik/Abe Colourizer, 4-stage Studio Chain, and Video Oscillator engine.
+- **CMYK Offset Press (`cmyk_press`):** 4-plate lithographic press with Murray-Davies dot gain, LPI, misregistration, paper stocks, and `Rosette | Stochastic | Engraving | CrossEngrave` screens.
+- **Geometric Mosaic (`mosaic`):** Edge-adaptive `Voronoi`, `Delaunay`, `StainedGlass`, and `Isometric` 3D prism facets with native vector polygon SVG export (`svg-mosaic`).
+- **Multi-Drum Risograph Press (`risograph`):** 1–4 spot-ink drums, **18 authentic spot inks** + custom inks, *Auto Spot* (NNLS) / *Luminance Bands* / *CMYK* separation, live **Palette Bank ↔ Drum Sync (`PAL SYNC`)**, stochastic grain or rotated halftone screens, Classic & 3-sheet **Cellulose (`PULP`)** paper textures, 6 paper stocks (including pure black Obsidian), and multi-plate `svg-riso` export.
+- **Pen Plotter Vector Engine (`plotter`):** **5 stroke algorithms** (`line_raster`, `flow_field`, `voronoi_stipple`, `squiggle_spiral`, and Rutt-Etra `scan_lines`), live Palette Bank pen sync, and AxiDraw-ready nearest-neighbor sorted `svg-plotter` export.
+- **ASCII / Unicode (`ascii`) & Shape Shifter (`shape_shifter`):** **48 built-in charsets**, *Neo Glow* sweep, raw `.txt` export, and 16 SDF shapes + custom PNG/JPG mask import.
+- **Stackable Multi-Engine Layers (`engine_layer`):** Layer any of the 9 engines anywhere in the signal chain with independent engine settings, `ORIG` (parallel) vs `CHAIN` (serial) routing, blend modes, masking, and keyframeable mix.
 
-### 2. 67 Dithering & Hardware Algorithms (`dither`)
-- **Error Diffusion (15):** Floyd-Steinberg, False Floyd-Steinberg, Atkinson, Jarvis-Judice-Ninke, Stucki, Burkes, Sierra 3-Row, Two-Row Sierra, Sierra Lite, Stevenson-Arce, Shiau-Fan (4 & 5), Fan, Riemersma (Hilbert), Variable (Ostromoukhov).
-- **Ordered (5):** Bayer 2×2, 4×4, 8×8, 16×16, Beehive (decoupled `Cell Size` vs. `Scale`).
-- **Pattern (8):** Crosshatch, Diagonal Hatch, Horizontal Lines, Vertical Lines, Halftone Dots, Diamond Grid, Organic Stipple, Blue Noise.
-- **Glitch (17):** Uniform Modulation X/Y, Modulation Lines, Wave Dither, Error Overflow, Directional Bleed X/Y, Scanline Drift, Row Sort Dither, Channel Desync, Threshold Wrap, Bit-Crush Diffusion, Block Corrupt, Signal Interference, Feedback Echo, Pixel Tear, Bitplane XOR.
-- **Special & Halftone (18):** CMYK Halftone, Halftone Circle/Ellipse/Line/Square, Concentric Rings, Spiral Halftone, Contour Edge Dither, CRT Aperture Grille, CRT Shadow Mask, Woodcut Engraving, Mezzotint Grain, Riso Duotone, Voronoi Mosaic, Reaction Stripes, Optical Moiré, Lissajous Weave, Xerox Grain.
-- **Retro Hardware (4):** ZX Spectrum Clash (8×8 attribute block constraint), C64 Multicolor (double-wide pixels, 4 colors/cell), Game Boy DMG LCD, Apple II Artifact.
-
-### 3. Pen Plotter Vector Engine (`plotter`)
-- **4 Stroke Algorithms:** `line_raster`, `flow_field`, `voronoi_stipple`, and `squiggle_spiral`.
-- **AxiDraw-Ready Stroke SVG (`svg-plotter`):** Native `<path fill="none" stroke="..."/>` and `<circle>` output grouped by pen color and nearest-neighbor sorted to minimize pen-up travel.
-
-### 4. ASCII / Unicode Engine (`ascii`) & Shape Shifter (`shape_shifter`)
-- **48 Built-in Charsets** across 11 categories (classic, block shades, Braille, geometry, arrows, math/circuit/astro symbols, runes, Katakana, alchemy), custom character injection, animatable Character Offset, *Neo Glow* sweep, and raw `.txt` grid export.
-- **Shape Shifter:** 16 built-in SDF shapes, Grid / Hex / Jitter distribution, and custom PNG/JPG silhouette mask import.
-
-### 5. Palette Studio, Presets & Procedural Generators
-- **24 Built-in Palettes & 25 Built-in Presets** with full custom persistence.
+### 2. Palette Studio, Presets, Generators & Bundled Footage
+- **24 Built-in Palettes & 55 Built-in Presets** with full custom persistence.
 - **Quantization:** Luminance Ramp (Smooth & *Cycle Glitch* mismatch), Perceptual OKLab, Nearest RGB, Reverse Ramp, 2–32 color depth.
 - **Interchange & Auto-Extraction:** Import/export `.json`, `.zip`, `.hex`, `.gpl`, **Omarchy `colors.toml`**, and **Base16 / Base24** (`.yaml` / `.yml` / `.toml`). Extract palettes from the active canvas, reference files, or clipboard screenshots (*Retro Contrast*, *OKLab K-Means*, *Median Cut*).
-- **4 Live Procedural Generators:** `kinetic_type`, `mesh_gradient`, `simplex_noise`, and `optical_moire` — render standalone canvases with no source image required.
+- **6 Live Procedural Generators:** `kinetic_type`, `mesh_gradient`, `simplex_noise`, `optical_moire`, `combed_marbling`, and `contour_strata` (Damascus Steel & Agate Cavity) — render standalone canvases with no source image required.
+- **7 Built-In Studio Footages:** CC0 Greco-Roman Marble Bust (`BUST`), CC0 Neon Shanghai Skyline (`NEON`), CC0 Crimson Twilight Coast (`SUNSET`), Swiss Print Specimen (`TYPE`), plus 48-frame looping `MOTION`, `SMPTE`, and `LIGHTS` plates.
 
-### 6. 24 Stackable Post-FX, Compositor & Audio-Reactive Timeline
-- **Print & Analog:** Ink Bleed (*Trash Press*), Copyscan (*Photocopy*), NTSC/VHS Broadcast, CRT/Chromatic Aberration, JPEG Glitch, Stress Relief, Lick.
-- **Thermal, CV & Spatial:** FLIR Thermal (5 thermal palettes), Blob Track HUD, Displacement Map, Low Poly, Blur, Sharpen, Tint, Epsilon Glow.
-- **Time-Sculpting & Animated FX:** Pixel Sort, Slit-Scan, Datamosh, Feedback Loop, Pixel Disintegrate, Corona Pulse, Scanline Melt, Echo Trail, ASCII Overlay.
-- **Output Compositor:** Blend processed output back over the source (`Normal`, `Multiply`, `Screen`, `Overlay`, `Difference`, `Exclusion`) with opacity and `Highlights`, `Shadows`, or Sobel `Edges` masking.
-- **Timeline, LFOs & Audio Reactivity:** Native video import & scrubbing, **9 Temporal Variation patterns**, keyframe tracks, **6 LFO waveforms** (`sine`, `triangle`, `saw`, `square`, `random_step`, `perlin`), **4-band audio envelope extraction** (`bass`, `mid`, `treble`, `rms` from MP3/WAV/FLAC/MP4), and mathematically closed seamless loops (`normal`, `seamless_crossfade`, `ping_pong`, `--snap-loop`).
+### 3. 49 Stackable Post-FX, Cinema Lab, Analog Synth, Compositor & Timeline
+- **Cinema & Film Lab:** `FilmStock` (7 cinema looks + `.cube` 3D LUTs + halation/grain/gates), `AnamorphicLens` (streak flares, Pro-Mist, tilt-shift, 9-blade iris), `NoirAtmosphere` (Venetian blinds, searchlight, light pillars, rain lens, light leak), `HeatFracture` (Schlieren haze, shattered glass, Kintsugi gold), `DisplayOptics` (fiber optic, Trinitron, OLED PenTile, E-Ink, dichroic glass), and **Camera Motion** (`00B CAMERA`).
+- **Analog Video Synth & Filmed-Tube FX:** `ScanProcessor` (Rutt-Etra 3D beams), `CrtMonitor` (convex glass CRT bezel/triads/hum bar), `AnalogStudioChain` (Vidicon lag → Paik/Abe colourizer → multi-gen VHS → re-filmed HDR bokeh), and `SignalFaults` (7 broadcast & sync faults).
+- **Physical Print, Surface Wear & Optical Shader Pack:** `InkBleed`, `Copyscan`, `Letterpress`, `PigmentPool`, `GraphiteDryBrush`, `PaperFoldEdge`, `ScuffScratches`, `PrintWear` (water stain/rings, charring front, fingerprint), `Lenticular` (lenticular, Fresnel, cylindrical `FlutedGlass`), `Diffraction`, `CalciteSplit`, `WaterCaustics`, `LiquidChrome`, `TopographicIsolines`, `DomainWarpedSmoke`, `CrumpledPaper`, and `DitheredPosterize`.
+- **Thermal, CV HUD v2 & Time-Sculpting FX:** `Thermal`, `BlobTrack` CV HUD v2 (8 detectors including local `tract-onnx` face & object detection, 5 telemetry profiles), `NtscVhs`, `ChromaticAberration`, `Displacement`, `LowPoly`, `PixelSort`, `SlitScan`, `Datamosh`, `FeedbackLoop`, `PixelDisintegrate`, `CoronaPulse`, `ScanlineMelt`, `EchoTrail`, `AsciiOverlay`, `EpsilonGlow`, `JpegGlitch`, `Lick`, `StressRelief`, `Blur`, `Sharpen`, `Tint`.
+- **Output Compositor & Timeline:** Blend modes (`Normal`, `Multiply`, `Screen`, `Overlay`, `Difference`, `Exclusion`) with `Highlights` / `Shadows` / `Edges` masking; native video import & scrubbing, **9 Temporal Variation patterns**, keyframe tracks, **6 LFO waveforms**, **4-band audio envelope reactivity**, seamless loops (`seamless_crossfade`, `ping_pong`, `--snap-loop`), and zero-copy preview IPC with live GPU/FPS telemetry.
 
 ---
 
@@ -74,8 +70,8 @@ Chromoth runs **5 native render modes** feeding into a **24-effect stackable pos
 | Category | Formats & Capabilities |
 | --- | --- |
 | **Static Raster** | `PNG`, `JPG`, `WebP` (up to `8×` lossless nearest-neighbor upscale) + full-res Clipboard Copy |
-| **Video & Animation** | `MP4` (H.264), `WebM`, `GIF`, and transparent `PNG Sequence` via FFmpeg |
-| **Vector SVG** | Black Print/Embroidery (`svg-black`), Multi-Layer Color (`svg-color`), Multi-Drum Riso Plates (`svg-riso`), Pen Plotter Strokes (`svg-plotter`) |
+| **Video & Animation** | `MP4` (H.264 with auto `VA-API` / `NVENC` / `VideoToolbox` HW encode + `libx264` fallback), `WebM`, `GIF`, and transparent `PNG Sequence` via FFmpeg |
+| **Vector SVG** | Black Print/Embroidery (`svg-black`), Multi-Layer Color (`svg-color`), Multi-Drum Riso Plates (`svg-riso`), Pen Plotter Strokes (`svg-plotter`), Mosaic Polygons (`svg-mosaic`) |
 | **Text & Projects** | Raw ASCII character grid (`.txt`), multi-image **Batch Processor**, and self-contained `.chromoth` project bundles (plus legacy `.dproj` read support) |
 
 ---
@@ -128,16 +124,20 @@ chromoth-studio ./poster.chromoth
 `chromoth` works both **headlessly** (for scripts, CI, and batch pipelines) and as a **live remote controller** over a user-only (`0600`) Unix socket (`$XDG_RUNTIME_DIR/chromoth-control.sock`) to drive a running `chromoth-studio` window in real time.
 
 ```bash
-# Inspect machine-readable built-in engine schema & catalogs (`list palettes` also includes saved user palettes)
+# Inspect GPU adapter, benchmark compute backends, and query machine-readable schema
+chromoth info --gpu
+chromoth bench --backend auto --sizes 720p,1080p -o baseline.json
+chromoth bench --backend gpu --compare baseline.json
 chromoth schema
 chromoth list algorithms --category hardware
 chromoth list palettes
 chromoth list presets --category print
 
-# Headless image, vector & generator renders
+# Headless image, vector & generator renders (`--backend auto|gpu|cpu`)
 chromoth render input.png -o poster.png --mode risograph --palette neon_miami --effect ink_bleed --json
 chromoth render input.png -o plates.svg --mode risograph --palette ./colors.toml --format svg-riso --json
 chromoth render input.png -o strokes.svg --preset builtin_plotter_flow_gold --format svg-plotter --json
+chromoth render input.png -o mosaic.svg --mode mosaic --format svg-mosaic --json
 chromoth render generator -o kinetic.png --preset builtin_kinetic_swiss_poster --json
 
 # Headless seamless looping video + matching still & .chromoth project

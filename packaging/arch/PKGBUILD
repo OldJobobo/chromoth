@@ -1,6 +1,6 @@
 # Maintainer: OldJobobo
 pkgname=chromoth
-pkgver=0.3.1
+pkgver=0.4.0
 pkgrel=1
 pkgdesc='Print, raster & signal studio for dithering, Risograph, pen plotter, ASCII, and looping video'
 arch=('x86_64' 'aarch64')
@@ -21,6 +21,8 @@ depends=(
 )
 optdepends=(
   'ffmpeg: video import, audio reactivity, and MP4/WebM/GIF animation export'
+  'vulkan-icd-loader: Vulkan GPU compute acceleration (wgpu) for live 60 fps FX and 4K exports'
+  'libva: VA-API hardware-accelerated H.264 MP4 video encoding and decoding'
 )
 makedepends=(
   'cargo'
@@ -32,7 +34,7 @@ source=(
   "$pkgname-$pkgver.tar.gz"
   'chromoth.desktop'
 )
-sha256sums=('7c0cfb2692ad9464bde11ed93421fd9aa3ea498468363609768dc647609d51c9'
+sha256sums=('8071b3654e12c6f5c7c17c68ab03c64be5c0eb1169c5445c58d80e7e394a9411'
             '2f840580febee57332b79bed35dda8d39d0b2bfde64f1d43669a27314a59c0ae')
 
 prepare() {

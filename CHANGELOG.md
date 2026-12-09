@@ -2,6 +2,40 @@
 
 All notable changes to **Chromoth** are documented in this file.
 
+## [0.4.0] - 2026-12-08
+
+**Hybrid Vulkan `wgpu` GPU Acceleration + 9 Primary Engine Modules & Stackable Engine Layers + Analog Video Synth Suite + Surface Shader Pack** release.
+
+### Added
+- **4 New Primary Engine Modules (9 Total: `DIR`, `DIT`, `SYN`, `CMYK`, `MOS`, `ASC`, `SHP`, `RISO`, `PLOT`):**
+  - **`Direct` (`direct`):** Pure 24-bit continuous-tone passthrough with Exposure, Saturation, Warmth, and Palette Grade so Cinema Lab & Analog Synth looks render natively with zero dithering quantization.
+  - **`AnalogSynth` (`analog_synth`):** Dedicated GPU-accelerated Rutt-Etra 3D Scanline, Paik/Abe Colourizer, Studio Chain, and Video Oscillator primary engine.
+  - **`CmykPress` (`cmyk_press`):** 4-plate offset lithographic press with Murray-Davies dot gain, LPI, misregistration, paper stocks, and `Rosette | Stochastic | Engraving | CrossEngrave` screens.
+  - **`Mosaic` (`mosaic`):** Edge-adaptive `Voronoi`, `Delaunay`, `StainedGlass`, and `Isometric` 3D prism mosaic engine with clean vector SVG export (`export_mosaic_to_svg`).
+- **Self-Contained Stackable Multi-Engine Mixing (`EffectParams::EngineLayer`):**
+  - Layer any of the 9 primary engines anywhere in the signal chain via pinned `+ ENGINE` in the top patchbay or `+MIX` in Module `02`.
+  - Every layered engine track carries its own independent `EngineLayerSettings`, `ORIG` (parallel) vs `CHAIN` (serial) routing, `CompositorBlend`, `CompositorMask`, alpha-aware compositing, and keyframeable Timeline `MIX` in dedicated acid-green `ENGINE CONTROLS | BLEND` cards.
+  - **55 Total Built-In Presets** (upgraded Cinema Lab & Analog Synth presets to `Direct`/`AnalogSynth`, plus 6 new CMYK Press, Mosaic, and Hybrid Multi-Engine presets).
+- **Hybrid Vulkan `wgpu` GPU Compute Engine (`crates/chromoth-gpu`):**
+  - Headless pure-Rust `wgpu` / `naga` WGSL compute pipeline shared 1:1 between `chromoth-studio` and `chromoth` CLI with automatic deterministic CPU Rayon fallback (`--backend auto|gpu|cpu` and `--no-default-features` pure-CPU builds).
+  - Contiguous GPU run batching ("one upload, N `Rgba16Float` HDR ping-pong shaders, one readback") and hardware `texture_3d<f32>` `.cube` LUT caching.
+  - Ported all 6 Cinema Lab stages (`CameraMotion`, `FilmStock`, `AnamorphicLens`, `NoirAtmosphere`, `HeatFracture`, `DisplayOptics`), classic Post-FX (`EpsilonGlow`, `ChromaticAberration`, `Blur`, `Sharpen`, `Tint`, `Thermal`, `Displacement`, `NtscVhs`, `FeedbackLoop`), Wear & Optics (`Lenticular`, `Diffraction`, `CalciteSplit`, `ScuffScratches`, `PrintWear`), all 5 procedural generators (0-upload GPU path), and 13 parallel dithering algorithms.
+- **Analog Video Synth & Filmed-Tube Suite (CPU + WGSL Parity):**
+  - **`ScanProcessor` (`scan_processor`):** Rutt-Etra 3D luminance-deflected horizontal/vertical oscilloscope scanlines with yaw/pitch projection, front-to-back hidden-line occlusion, additive HDR phosphor rim bunching, and `Source | PhosphorCyan | PaletteRamp` modes.
+  - **`PlotterAlgorithm::ScanLines` (5th AxiDraw Vector Mode):** Emits true Rutt-Etra / Joy Division stroke polylines with hidden-line horizon removal and Palette Bank pen grouping for `svg-plotter` export.
+  - **`CrtMonitor` (`crt_monitor`):** Dedicated filmed-off-glass 3D CRT monitor stage with convex glass barrel bulge, 3D perspective tilt, dark glass bezel reflection, RGB phosphor triads, radial corner-weighted colour fringing, and looping rolling-shutter hum bar.
+  - **`AnalogStudioChain` (`analog_studio_chain`):** 4-stage 1970s/80s studio chain — overdriven Vidicon tube with luminance-weighted lag → delay-line edge outline & Paik/Abe colourizer → multi-gen VHS deck with FM `carrier_comets` → coarse glowing tube re-filmed through a 32-tap Vogel HDR bokeh lens.
+  - **`SignalFaults` (`signal_faults`):** 7-mode broadcast & sync hardware fault pack (`Degauss`, `SwitchOn`, `VerticalHoldRoll`, `HorizontalHoldSlip`, `RfGhost`, `ColourLockBands`, `PictureWall`).
+- **Surface & Optical Shader Pack (CPU + WGSL Parity):**
+  - Cylindrical reeded `LenticularMode::FlutedGlass`, anti-aliased `HalftoneLineScreen` copperplate engraving, plus 6 new looping Post-FX: `WaterCaustics`, `LiquidChrome`, `TopographicIsolines`, `DomainWarpedSmoke`, `CrumpledPaper`, and `DitheredPosterize`.
+- **Snappy Live Playback, Zero-Copy Binary Preview IPC & HW Video:**
+  - Zero-copy `CRPR` binary RGBA8 transport (`render_preview_raw`) painting directly into `<canvas>` `ImageData`, `768 MiB` O(1) RAM frame cache, 1-frame GPU lookahead prefetch, memoized `RackDock`/`SignalChainBar`, Rayon-parallel area-averaging downscale, and zero-clone source borrows.
+  - Startup-cached live `ffmpeg` hardware H.264 probe (`h264_vaapi`, `h264_nvenc`, `h264_videotoolbox`) + `-hwaccel auto` decode with automatic `libx264` fallback (`--hw-encode auto|off`).
+- **Studio UX, Curated Footage Plates & CLI Upgrades:**
+  - **7 Built-In Studio Footages + Lossless Auto-Pinning:** CC0 Classical Greco-Roman Marble Bust (`BUST`, default startup plate), CC0 Neon Shanghai Skyline (`NEON`), CC0 Crimson Twilight Coast (`SUNSET`), Swiss Print Specimen Poster (`TYPE`), 3D Raymarched Chrome Torus Loop (`MOTION 48f`), Philips PM5544 + SMPTE Broadcast Test Card (`SMPTE 48f`), and Cyber-Noir Rain-Slicked Specular Stage (`LIGHTS 48f`).
+  - Default dither pixel scale updated to crisp native **`1×`** (was `2×`).
+  - 3-tier preview quality selector (`FAST 640p` / `LIGHT 960p` / `HD 1600p`), non-overlapping flex viewport HUD, live `GPU · <Adapter> | FPS | ms` telemetry pill, `PerformancePopover`, collapsible Physical-Craft Liner Notes (`?`), and CLI `chromoth info --gpu`, `--backend`, and `chromoth bench --compare`.
+
 ## [0.3.1] - 2026-12-02
 
 Visual quality overhaul across six `v0.3.0` Cinema Lab, Surface Wear, and Generator optics passes.

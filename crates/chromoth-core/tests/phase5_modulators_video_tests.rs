@@ -392,6 +392,7 @@ fn review_regression_ntsc_short_frame_crt_blue_null_params_and_svg_escaping() {
             snow: 0.1,
             crt_curve: 0.2,
             step_frames: 1,
+            carrier_comets: 0.0,
         },
     }];
     let out = render_frame_at_time(&strip, &ntsc_cfg, &[], 0, None).unwrap();

@@ -8,7 +8,8 @@ This guide covers building Chromoth from source, running the desktop dev server,
 
 - **Rust** toolchain (`1.90+`, Edition 2024)
 - **Node.js** (`20+`) and **pnpm** (`9+`)
-- **FFmpeg** (`ffmpeg` on `PATH`) for video import, audio envelope extraction, and MP4/WebM/GIF animation export
+- **FFmpeg** (`ffmpeg` on `PATH`) for video import, audio envelope extraction, and MP4/WebM/GIF animation export (optional `libva` / `VA-API` or `NVENC` for hardware H.264)
+- **Vulkan ICD** (optional, e.g. `vulkan-icd-loader` + Mesa RADV / NVIDIA) for `wgpu` GPU compute acceleration; builds and runs deterministically on CPU when unavailable or with `--no-default-features`
 - **Tauri v2 system dependencies** (on Linux: `webkit2gtk-4.1`, `gtk3`, `libayatana-appindicator`, `librsvg`, `openssl` — see [Tauri Prerequisites](https://v2.tauri.app/start/prerequisites/))
 
 ---
@@ -18,7 +19,8 @@ This guide covers building Chromoth from source, running the desktop dev server,
 ```text
 chromoth/
 ├── crates/
-│   ├── chromoth-core/   # Pure Rust rendering, Risograph, Plotter, FX, SVG, batch & project engine
+│   ├── chromoth-core/   # Pure Rust rendering, engines, Risograph, Plotter, FX, SVG, batch & project engine
+│   ├── chromoth-gpu/    # Headless Vulkan wgpu / WGSL compute shaders and GPU batch planner
 │   └── chromoth-cli/    # Unified headless & Live Desktop Control CLI (`chromoth`)
 ├── src-tauri/           # Tauri v2 desktop host (`chromoth-studio`), palette/preset stores, FFmpeg & control socket
 ├── src/                 # React + TypeScript hardware-rack UI & viewport
@@ -43,8 +45,11 @@ pnpm tauri:dev
 ### Running Tests & Type Checks
 
 ```bash
-# Full Rust workspace tests (core engine, CLI integration, Tauri backend)
+# Full Rust workspace tests (core engine, GPU parity, CLI integration, Tauri backend)
 cargo test --workspace
+
+# Pure-CPU check without Vulkan / wgpu dependency
+cargo check -p chromoth-core -p chromoth-cli --no-default-features
 
 # TypeScript check + Vitest unit tests (including Rust ↔ TS parity fixtures)
 pnpm exec tsc --noEmit

@@ -195,6 +195,7 @@ fn ntsc_vhs_effect_animates_deterministically_and_builds_via_control() {
             snow: 0.0,
             crt_curve: 0.0,
             step_frames: 1,
+            carrier_comets: 0.0,
         },
     }];
     let black = ImageFrame::new(64, 64, vec![0, 0, 0, 255].repeat(64 * 64)).unwrap();

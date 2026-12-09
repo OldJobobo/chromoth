@@ -287,6 +287,7 @@ fn wysiwyg_parity_between_preview_playback_and_full_res_export() {
                 snow: 0.15,
                 crt_curve: 0.25,
                 step_frames: 2,
+                carrier_comets: 0.0,
             },
         },
     ];

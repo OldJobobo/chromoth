@@ -2,15 +2,6 @@ use rayon::prelude::*;
 
 use crate::types::{ImageFrame, PreAdjustConfig};
 
-/// Canonical reference longest edge (in pixels) for resolution-independent spatial scaling.
-///
-/// - For sources `<= 1600px`, `ref_dim == source_max`, so full-resolution renders keep
-///   `spatial_scale == 1.0` (pixel-exact for pixel art, icons, and unit tests), while
-///   downscaled previews scale proportionally (`working / source`).
-/// - For high-resolution sources (`> 1600px`, e.g. 4K / 8K), `ref_dim == 1600.0` (matching
-///   the studio's paused preview resolution), so playback (`768px`), paused preview (`1600px`),
-///   and full-resolution export (`3840px`+) share the exact same `spatial_scale / working_max`
-///   ratio and produce true WYSIWYG parity.
 pub const CANONICAL_REF_DIM: f32 = 1600.0;
 
 #[inline]
@@ -21,8 +12,6 @@ pub fn compute_spatial_scale(source_w: u32, source_h: u32, working_w: u32, worki
     (working_max / ref_dim).max(0.05)
 }
 
-/// Computes canonical virtual grid dimension matching integer `dim.div_ceil(step)`
-/// consistently across fractional `eff_step = step * spatial_scale` values.
 #[inline]
 pub fn canonical_grid_dim(dim: u32, eff_step: f32) -> u32 {
     let d = dim.max(1);
@@ -30,11 +19,9 @@ pub fn canonical_grid_dim(dim: u32, eff_step: f32) -> u32 {
     (((d as f32 / step) - 1e-4).ceil() as u32).clamp(1, d)
 }
 
-/// Applies pre-dither tonal adjustments to an RGBA8 frame, returning normalized `[r, g, b, a]` floats in `0.0..=1.0`.
 pub fn apply_pre_adjust(frame: &ImageFrame, cfg: &PreAdjustConfig) -> Vec<[f32; 4]> {
     let brightness = cfg.brightness.clamp(-1.0, 1.0);
     let contrast = cfg.contrast.clamp(-1.0, 1.0);
-    // Smooth, responsive contrast curve (matches creative photo tools)
     let contrast_factor = ((1.0 + contrast) / (1.0001 - contrast.min(0.98))).clamp(0.05, 16.0);
     let inv_gamma = 1.0 / cfg.gamma.clamp(0.2, 3.0);
     let sat = (1.0 + cfg.saturation.clamp(-1.0, 1.0)).max(0.0);
@@ -49,12 +36,10 @@ pub fn apply_pre_adjust(frame: &ImageFrame, cfg: &PreAdjustConfig) -> Vec<[f32; 
             let mut b = px[2] as f32 / 255.0;
             let a = px[3] as f32 / 255.0;
 
-            // Brightness
             r += brightness;
             g += brightness;
             b += brightness;
 
-            // Contrast around 0.5 midpoint
             r = (r - 0.5) * contrast_factor + 0.5;
             g = (g - 0.5) * contrast_factor + 0.5;
             b = (b - 0.5) * contrast_factor + 0.5;
@@ -63,14 +48,12 @@ pub fn apply_pre_adjust(frame: &ImageFrame, cfg: &PreAdjustConfig) -> Vec<[f32; 
             g = g.clamp(0.0, 1.0);
             b = b.clamp(0.0, 1.0);
 
-            // Gamma
             if (inv_gamma - 1.0).abs() > 1e-4 {
                 r = r.powf(inv_gamma);
                 g = g.powf(inv_gamma);
                 b = b.powf(inv_gamma);
             }
 
-            // Saturation
             if (sat - 1.0).abs() > 1e-4 {
                 let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
                 r = (lum + (r - lum) * sat).clamp(0.0, 1.0);
@@ -89,7 +72,6 @@ pub fn apply_pre_adjust(frame: &ImageFrame, cfg: &PreAdjustConfig) -> Vec<[f32; 
         .collect()
 }
 
-/// Area-averages an image onto a virtual dither grid (`ceil(w / scale) x ceil(h / scale)`).
 pub fn downscale_virtual_grid(
     pixels: &[[f32; 4]],
     width: u32,
@@ -137,7 +119,6 @@ pub fn downscale_virtual_grid(
     (grid, gw, gh)
 }
 
-/// Crisp nearest-neighbor upscale from the virtual dither grid back to full output resolution.
 pub fn upscale_nearest(
     grid_rgba: &[u8],
     grid_w: u32,
@@ -172,9 +153,6 @@ pub fn upscale_nearest(
     out
 }
 
-/// Area-averages an image onto an arbitrary target virtual grid (`target_w x target_h`).
-/// Used when resolution-independent scaling produces a non-integer effective scale factor,
-/// ensuring identical canonical grid dimensions across preview, playback, and full-res export.
 pub fn downscale_virtual_grid_to(
     pixels: &[[f32; 4]],
     width: u32,
@@ -223,8 +201,6 @@ pub fn downscale_virtual_grid_to(
     (grid, gw, gh)
 }
 
-/// Crisp nearest-neighbor upscale from an arbitrary virtual grid (`grid_w x grid_h`)
-/// to any output resolution (`out_w x out_h`).
 pub fn upscale_nearest_to(
     grid_rgba: &[u8],
     grid_w: u32,
@@ -257,7 +233,6 @@ pub fn upscale_nearest_to(
     out
 }
 
-/// Simple bilinear resize for preview capping (keeps previews snappy on huge 4K/8K sources).
 pub fn resize_frame_if_needed(frame: &ImageFrame, max_dim: u32) -> ImageFrame {
     let max_side = frame.width.max(frame.height);
     if max_side <= max_dim || max_dim == 0 {
@@ -267,12 +242,68 @@ pub fn resize_frame_if_needed(frame: &ImageFrame, max_dim: u32) -> ImageFrame {
     let nw = ((frame.width as f32 * ratio).round() as u32).max(1);
     let nh = ((frame.height as f32 * ratio).round() as u32).max(1);
 
-    let img = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone())
-        .expect("validated ImageFrame");
-    let resized = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
+    let sw = frame.width as usize;
+    let sh = frame.height as usize;
+    let dw = nw as usize;
+    let dh = nh as usize;
+    let src = frame.rgba.as_slice();
+    let scale_x = sw as f32 / dw as f32;
+    let scale_y = sh as f32 / dh as f32;
+
+    let mut out = vec![0u8; dw * dh * 4];
+    out.par_chunks_exact_mut(dw * 4)
+        .enumerate()
+        .for_each(|(dy, row)| {
+            let fy0 = dy as f32 * scale_y;
+            let fy1 = ((dy + 1) as f32 * scale_y).min(sh as f32);
+            let y0 = (fy0.floor() as usize).min(sh - 1);
+            let y1 = (fy1.ceil() as usize).clamp(y0 + 1, sh);
+
+            for dx in 0..dw {
+                let fx0 = dx as f32 * scale_x;
+                let fx1 = ((dx + 1) as f32 * scale_x).min(sw as f32);
+                let x0 = (fx0.floor() as usize).min(sw - 1);
+                let x1 = (fx1.ceil() as usize).clamp(x0 + 1, sw);
+
+                let mut r = 0.0f32;
+                let mut g = 0.0f32;
+                let mut b = 0.0f32;
+                let mut a = 0.0f32;
+                let mut wsum = 0.0f32;
+
+                for sy in y0..y1 {
+                    let wy = ((sy + 1) as f32).min(fy1) - (sy as f32).max(fy0);
+                    if wy <= 0.0 {
+                        continue;
+                    }
+                    let row_off = sy * sw * 4;
+                    for sx in x0..x1 {
+                        let wx = ((sx + 1) as f32).min(fx1) - (sx as f32).max(fx0);
+                        let w = wx * wy;
+                        if w <= 0.0 {
+                            continue;
+                        }
+                        let idx = row_off + sx * 4;
+                        r += src[idx] as f32 * w;
+                        g += src[idx + 1] as f32 * w;
+                        b += src[idx + 2] as f32 * w;
+                        a += src[idx + 3] as f32 * w;
+                        wsum += w;
+                    }
+                }
+
+                let inv = if wsum > 0.0 { 1.0 / wsum } else { 1.0 };
+                let dst = dx * 4;
+                row[dst] = (r * inv).round().clamp(0.0, 255.0) as u8;
+                row[dst + 1] = (g * inv).round().clamp(0.0, 255.0) as u8;
+                row[dst + 2] = (b * inv).round().clamp(0.0, 255.0) as u8;
+                row[dst + 3] = (a * inv).round().clamp(0.0, 255.0) as u8;
+            }
+        });
+
     ImageFrame {
         width: nw,
         height: nh,
-        rgba: resized.into_raw(),
+        rgba: out,
     }
 }

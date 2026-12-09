@@ -15,18 +15,19 @@ use base64::Engine;
 use chromoth_core::{
     algorithm_registry, ascii_charsets, blend_frames_rgba, config_needs_sequential_frames,
     cv_models_status, decode_image_bytes, download_cv_model, effective_loop_blend,
-    encode_png_bytes, export_frame_to_svg,
-    export_image_to_path, export_palette_bytes, export_palettes_zip_bytes,
+    encode_png_bytes, export_frame_to_svg, export_image_to_path, export_mosaic_to_svg,
+    export_palette_bytes, export_palettes_zip_bytes,
     export_plotter_to_svg_with_context,
     export_preset_bytes, export_riso_plates_to_svg_with_context, extract_palette,
     generate_sample_image, import_palette_bytes, import_preset_bytes,
-    import_shape_mask_from_image, load_project_file, ping_pong_sequence, render_ascii_text,
-    render_frame_deterministic, render_frame_with_context, riso_ink_catalog, run_batch_processing,
-    save_project_bytes, seamless_blend_weight, validate_export_memory_budget as core_validate_export_memory_budget,
-    write_bytes_atomic, AlgorithmDescriptor, AsciiCharset, AudioFrameEnvelope, BatchOutputFormat,
-    BatchReport, BatchResizeMode, CustomShape, CvModelId, CvModelInfo, ExportFormat, ImageFrame,
-    LoopMode, Palette, PaletteExtractionMethod, PaletteFileFormat, PipelineConfig, Preset,
-    RenderMode, RenderOutput, RisoInkSpec, SvgExportMode, VideoFrameContext,
+    import_shape_mask_from_image, load_project_file, ping_pong_sequence, probe_hw_h264_encoder,
+    render_ascii_text, render_frame_deterministic, render_frame_with_context, riso_ink_catalog,
+    run_batch_processing, save_project_bytes, seamless_blend_weight,
+    validate_export_memory_budget as core_validate_export_memory_budget, write_bytes_atomic,
+    AlgorithmDescriptor, AsciiCharset, AudioFrameEnvelope, BatchOutputFormat, BatchReport,
+    BatchResizeMode, CustomShape, CvModelId, CvModelInfo, ExportFormat, HwEncodeMode, HwVideoProbe,
+    ImageFrame, LoopMode, Palette, PaletteExtractionMethod, PaletteFileFormat, PipelineConfig,
+    Preset, RenderMode, RenderOutput, RisoInkSpec, SvgExportMode, VideoFrameContext,
 };
 use palette_store::PaletteStore;
 use preset_store::PresetStore;
@@ -37,15 +38,28 @@ use video::{
     decode_video_frames, extract_audio_envelopes, AnimationExportFormat, AnimationStreamEncoder,
 };
 
+#[derive(Clone)]
+pub(crate) struct PinnedSource {
+    pub(crate) name: String,
+    pub(crate) frames: Arc<Vec<ImageFrame>>,
+    pub(crate) is_video: bool,
+    pub(crate) video_fps: f32,
+    pub(crate) truncated: bool,
+    pub(crate) audio_envelopes: Vec<AudioFrameEnvelope>,
+    pub(crate) audio_name: Option<String>,
+}
+
 pub(crate) struct SessionState {
     pub(crate) source_id: u64,
     pub(crate) source_name: String,
     pub(crate) frames: Arc<Vec<ImageFrame>>,
     pub(crate) is_video: bool,
     pub(crate) video_fps: f32,
+    pub(crate) truncated: bool,
     pub(crate) audio_envelopes: Vec<AudioFrameEnvelope>,
     pub(crate) audio_name: Option<String>,
     pub(crate) audio_revision: u64,
+    pub(crate) pinned_source: Option<PinnedSource>,
     /// `(frame_index, config_sig, rendered_frame)` for sequential preview feedback continuity.
     pub(crate) last_rendered: Option<(u32, u64, ImageFrame)>,
     pub(crate) latest_generation: u64,
@@ -257,6 +271,8 @@ struct AnimationExportRequest {
     fps: f32,
     start_frame: u32,
     end_frame: u32,
+    #[serde(default)]
+    hw_encode: HwEncodeMode,
 }
 
 #[derive(Debug, Serialize)]
@@ -429,6 +445,7 @@ pub(crate) fn commit_frames_inner_with_audio(
     guard.frames = Arc::new(frames);
     guard.is_video = is_video;
     guard.video_fps = fps;
+    guard.truncated = truncated;
     guard.last_rendered = None;
 
     let audio_track = match embedded_audio {
@@ -631,6 +648,11 @@ async fn export_svg_file(
                     inputs.audio_envs.as_deref(),
                 )
             }
+            SvgExportMode::MosaicPolygons => {
+                let source = inputs.frame_for(fidx)?;
+                export_mosaic_to_svg(source, &config, &user_palettes)
+                    .map_err(|e| e.to_string())?
+            }
             other if config.mode == RenderMode::Plotter => {
                 let _ = other;
                 let source = inputs.frame_for(fidx)?;
@@ -641,6 +663,12 @@ async fn export_svg_file(
                     fidx,
                     inputs.audio_envs.as_deref(),
                 )
+            }
+            other if config.mode == RenderMode::Mosaic => {
+                let _ = other;
+                let source = inputs.frame_for(fidx)?;
+                export_mosaic_to_svg(source, &config, &user_palettes)
+                    .map_err(|e| e.to_string())?
             }
             other => {
                 let out = render_session_frame_deterministic(
@@ -726,6 +754,7 @@ fn open_project_file(
     };
 
     let source = commit_source(&state, loaded.source, loaded.source_name)?;
+    let _ = stash_current_as_pinned(&state);
     Ok(OpenProjectResponse {
         source,
         config: loaded.config,
@@ -1034,6 +1063,174 @@ fn load_sample_image(
 }
 
 #[tauri::command]
+fn list_sample_footage() -> Vec<chromoth_core::SampleFootageDescriptor> {
+    chromoth_core::sample_footage_catalog()
+}
+
+pub(crate) fn stash_current_as_pinned(state: &AppState) -> Result<String, String> {
+    let mut guard = state
+        .session
+        .lock()
+        .map_err(|_| "Session state lock poisoned".to_string())?;
+    if guard.frames.is_empty() {
+        return Err("No source media loaded to pin".to_string());
+    }
+    let label = guard.source_name.clone();
+    guard.pinned_source = Some(PinnedSource {
+        name: label.clone(),
+        frames: Arc::clone(&guard.frames),
+        is_video: guard.is_video,
+        video_fps: guard.video_fps,
+        truncated: guard.truncated,
+        audio_envelopes: guard.audio_envelopes.clone(),
+        audio_name: guard.audio_name.clone(),
+    });
+    Ok(label)
+}
+
+#[tauri::command]
+fn pin_current_source(state: State<'_, AppState>) -> Result<String, String> {
+    stash_current_as_pinned(&state)
+}
+
+#[tauri::command]
+fn restore_pinned_source(state: State<'_, AppState>) -> Result<SourceInfo, String> {
+    let pinned = {
+        let guard = state
+            .session
+            .lock()
+            .map_err(|_| "Session state lock poisoned".to_string())?;
+        guard
+            .pinned_source
+            .clone()
+            .ok_or_else(|| "No pinned user media available".to_string())?
+    };
+    let first = pinned
+        .frames
+        .first()
+        .ok_or_else(|| "Pinned frame buffer is empty".to_string())?;
+    let original_data_url = frame_to_data_url(first, Some(1600))?;
+    let width = first.width;
+    let height = first.height;
+    let frame_count = pinned.frames.len() as u32;
+
+    let mut guard = state
+        .session
+        .lock()
+        .map_err(|_| "Session state lock poisoned".to_string())?;
+    guard.source_id = guard.source_id.saturating_add(1);
+    guard.audio_revision = guard.audio_revision.saturating_add(1);
+    guard.latest_generation = 0;
+    guard.current_frame = 0;
+    guard.source_name = pinned.name.clone();
+    guard.frames = Arc::clone(&pinned.frames);
+    guard.is_video = pinned.is_video;
+    guard.video_fps = pinned.video_fps;
+    guard.truncated = pinned.truncated;
+    guard.last_rendered = None;
+
+    let audio_track = match (pinned.audio_name, pinned.audio_envelopes) {
+        (Some(aname), envs) if !envs.is_empty() => {
+            let fc = envs.len() as u32;
+            guard.audio_envelopes = envs.clone();
+            guard.audio_name = Some(aname.clone());
+            Some(AudioTrackInfo {
+                name: aname,
+                frame_count: fc,
+                envelopes: envs,
+                audio_revision: guard.audio_revision,
+            })
+        }
+        _ => {
+            guard.audio_envelopes.clear();
+            guard.audio_name = None;
+            None
+        }
+    };
+
+    Ok(SourceInfo {
+        source_id: guard.source_id,
+        name: pinned.name,
+        width,
+        height,
+        original_data_url,
+        is_video: pinned.is_video,
+        frame_count,
+        fps: pinned.video_fps,
+        truncated: pinned.truncated,
+        audio_track,
+    })
+}
+
+#[tauri::command]
+async fn load_sample_footage(
+    id: String,
+    width: Option<u32>,
+    height: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<SourceInfo, String> {
+    let catalog = chromoth_core::sample_footage_catalog();
+    let desc = catalog
+        .into_iter()
+        .find(|d| d.id == id)
+        .ok_or_else(|| format!("Unknown sample footage '{id}'"))?;
+    let (def_w, def_h) = if desc.animated {
+        (768, 512)
+    } else if matches!(
+        desc.id,
+        "chiaroscuro_bust" | "neon_skyline" | "fiery_coast" | "macro_typography"
+    ) {
+        (1440, 1020)
+    } else {
+        (960, 680)
+    };
+    let w = width.unwrap_or(def_w).clamp(128, 2048);
+    let h = height.unwrap_or(def_h).clamp(128, 2048);
+    let id_owned = desc.id.to_string();
+    let name_owned = desc.name.to_string();
+    let animated = desc.animated;
+    let total = desc.frame_count.max(1);
+
+    let frames = tauri::async_runtime::spawn_blocking(move || {
+        if animated {
+            (0..total)
+                .into_par_iter()
+                .map(|fi| chromoth_core::generate_sample_footage_frame(&id_owned, w, h, fi, total))
+                .collect::<Vec<_>>()
+        } else {
+            vec![chromoth_core::generate_sample_footage_frame(&id_owned, w, h, 0, 1)]
+        }
+    })
+    .await
+    .map_err(|e| format!("Sample footage synthesis failed: {e}"))?;
+
+    commit_frames_with_audio(&state, frames, name_owned, animated, 24.0, false, None)
+}
+
+#[tauri::command]
+fn get_gpu_backend_info() -> chromoth_core::GpuBackendInfo {
+    chromoth_core::probe_gpu_backend()
+}
+
+#[tauri::command]
+fn set_compute_backend_pref(
+    backend: String,
+    state: State<'_, AppState>,
+) -> Result<chromoth_core::GpuBackendInfo, String> {
+    let parsed = chromoth_core::ComputeBackend::parse_str(&backend)?;
+    chromoth_core::set_compute_backend(parsed);
+    if let Ok(mut guard) = state.session.lock() {
+        guard.last_rendered = None;
+    }
+    Ok(chromoth_core::probe_gpu_backend())
+}
+
+#[tauri::command]
+fn clear_gpu_vram_pools() {
+    chromoth_core::clear_gpu_pools();
+}
+
+#[tauri::command]
 fn load_generator_canvas(
     width: Option<u32>,
     height: Option<u32>,
@@ -1041,8 +1238,10 @@ fn load_generator_canvas(
 ) -> Result<SourceInfo, String> {
     let w = width.unwrap_or(1024).clamp(128, 2048);
     let h = height.unwrap_or(1024).clamp(128, 2048);
-    let mut gen_cfg = chromoth_core::GeneratorConfig::default();
-    gen_cfg.enabled = true;
+    let gen_cfg = chromoth_core::GeneratorConfig {
+        enabled: true,
+        ..Default::default()
+    };
     let frame = chromoth_core::render_generator_frame(w, h, &gen_cfg, 0, 48);
     commit_source(&state, frame, format!("Generator Canvas ({w}×{h})"))
 }
@@ -1057,7 +1256,9 @@ fn load_image_path(path: String, state: State<'_, AppState>) -> Result<SourceInf
         .and_then(|s| s.to_str())
         .unwrap_or("Imported Image")
         .to_string();
-    commit_source(&state, frame, name)
+    let info = commit_source(&state, frame, name)?;
+    let _ = stash_current_as_pinned(&state);
+    Ok(info)
 }
 
 #[tauri::command]
@@ -1072,7 +1273,9 @@ fn load_image_bytes(
     } else {
         name
     };
-    commit_source(&state, frame, clean_name)
+    let info = commit_source(&state, frame, clean_name)?;
+    let _ = stash_current_as_pinned(&state);
+    Ok(info)
 }
 
 #[tauri::command]
@@ -1088,7 +1291,9 @@ fn paste_clipboard_image(state: State<'_, AppState>) -> Result<SourceInfo, Strin
         img.bytes.into_owned(),
     )
     .map_err(|e| e.to_string())?;
-    commit_source(&state, frame, "Clipboard Paste".to_string())
+    let info = commit_source(&state, frame, "Clipboard Paste".to_string())?;
+    let _ = stash_current_as_pinned(&state);
+    Ok(info)
 }
 
 #[tauri::command]
@@ -1114,7 +1319,7 @@ async fn load_video_path(
     .map_err(|e| format!("Video decode worker failed: {e}"))??;
 
     let embedded_audio = audio_envs.map(|envs| (format!("{name} (Audio)"), envs));
-    commit_frames_with_audio(
+    let info = commit_frames_with_audio(
         &state,
         decoded.frames,
         name,
@@ -1122,7 +1327,9 @@ async fn load_video_path(
         decoded.fps,
         decoded.truncated,
         embedded_audio,
-    )
+    )?;
+    let _ = stash_current_as_pinned(&state);
+    Ok(info)
 }
 
 #[tauri::command]
@@ -1152,15 +1359,22 @@ async fn load_audio_path(
             .session
             .lock()
             .map_err(|_| "Session state lock poisoned".to_string())?;
-        if let Some(exp) = expected_source_id {
-            if guard.source_id != exp {
-                return Err("Source changed before audio import finished".to_string());
-            }
+        if let Some(exp) = expected_source_id
+            && guard.source_id != exp
+        {
+            return Err("Source changed before audio import finished".to_string());
         }
         guard.audio_revision = guard.audio_revision.saturating_add(1);
         guard.audio_envelopes = envs.clone();
         guard.audio_name = Some(name.clone());
         guard.last_rendered = None;
+        let frames_ref = Arc::clone(&guard.frames);
+        if let Some(ref mut pinned) = guard.pinned_source
+            && Arc::ptr_eq(&pinned.frames, &frames_ref)
+        {
+            pinned.audio_envelopes = envs.clone();
+            pinned.audio_name = Some(name.clone());
+        }
         guard.audio_revision
     };
 
@@ -1182,6 +1396,13 @@ fn clear_audio_track(state: State<'_, AppState>) -> Result<(), String> {
     guard.audio_envelopes.clear();
     guard.audio_name = None;
     guard.last_rendered = None;
+    let frames_ref = Arc::clone(&guard.frames);
+    if let Some(ref mut pinned) = guard.pinned_source
+        && Arc::ptr_eq(&pinned.frames, &frames_ref)
+    {
+        pinned.audio_envelopes.clear();
+        pinned.audio_name = None;
+    }
     Ok(())
 }
 
@@ -1217,26 +1438,92 @@ fn config_needs_video_history(config: &PipelineConfig) -> bool {
     })
 }
 
-#[tauri::command]
-async fn render_preview(
+struct RawPreviewResult {
+    source_id: u64,
+    generation: u64,
+    stale: bool,
+    frame: Option<ImageFrame>,
+    original_frame: Option<ImageFrame>,
+    grid_width: u32,
+    grid_height: u32,
+    render_ms: f64,
+    is_approximate_feedback: bool,
+}
+
+const RAW_PREVIEW_MAGIC: [u8; 4] = *b"CRPR";
+const RAW_PREVIEW_VERSION: u32 = 1;
+const RAW_PREVIEW_HEADER_LEN: usize = 64;
+const RAW_FLAG_STALE: u32 = 1 << 0;
+const RAW_FLAG_APPROX_FEEDBACK: u32 = 1 << 1;
+const RAW_FLAG_HAS_ORIGINAL: u32 = 1 << 2;
+
+fn encode_raw_preview_packet(res: &RawPreviewResult) -> Vec<u8> {
+    let (w, h, out_bytes): (u32, u32, &[u8]) = if res.stale {
+        (0, 0, &[])
+    } else if let Some(f) = res.frame.as_ref() {
+        (f.width, f.height, f.rgba.as_slice())
+    } else {
+        (0, 0, &[])
+    };
+    let (ow, oh, orig_bytes): (u32, u32, &[u8]) = if res.stale {
+        (0, 0, &[])
+    } else if let Some(of) = res.original_frame.as_ref() {
+        (of.width, of.height, of.rgba.as_slice())
+    } else {
+        (0, 0, &[])
+    };
+
+    let mut flags = 0u32;
+    if res.stale {
+        flags |= RAW_FLAG_STALE;
+    }
+    if res.is_approximate_feedback {
+        flags |= RAW_FLAG_APPROX_FEEDBACK;
+    }
+    if !orig_bytes.is_empty() {
+        flags |= RAW_FLAG_HAS_ORIGINAL;
+    }
+
+    let mut buf = Vec::with_capacity(RAW_PREVIEW_HEADER_LEN + out_bytes.len() + orig_bytes.len());
+    buf.extend_from_slice(&RAW_PREVIEW_MAGIC);
+    buf.extend_from_slice(&RAW_PREVIEW_VERSION.to_le_bytes());
+    buf.extend_from_slice(&flags.to_le_bytes());
+    buf.extend_from_slice(&w.to_le_bytes());
+    buf.extend_from_slice(&h.to_le_bytes());
+    buf.extend_from_slice(&res.grid_width.to_le_bytes());
+    buf.extend_from_slice(&res.grid_height.to_le_bytes());
+    buf.extend_from_slice(&ow.to_le_bytes());
+    buf.extend_from_slice(&oh.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&res.source_id.to_le_bytes());
+    buf.extend_from_slice(&res.generation.to_le_bytes());
+    buf.extend_from_slice(&res.render_ms.to_le_bytes());
+    debug_assert_eq!(buf.len(), RAW_PREVIEW_HEADER_LEN);
+    buf.extend_from_slice(out_bytes);
+    buf.extend_from_slice(orig_bytes);
+    buf
+}
+
+async fn render_preview_core(
     request: RenderPreviewRequest,
-    state: State<'_, AppState>,
-) -> Result<RenderPreviewResponse, String> {
+    state: &State<'_, AppState>,
+) -> Result<RawPreviewResult, String> {
     let frame_idx = request.frame_index.unwrap_or(0);
     let max_dim = request.max_preview_dim.or(Some(1600));
     let keep_prev = config_needs_sequential_frames(&request.config);
     let include_original = request.include_original.unwrap_or(false);
-    let user_palettes = snapshot_user_palettes(&state)?;
+    let user_palettes = snapshot_user_palettes(state)?;
 
     let (
-        source,
-        tail_source,
-        video_frames,
+        frames_arc,
+        src_idx,
+        tail_src_idx,
+        pass_video_history,
         prev_rendered,
         audio_envs,
         render_sig,
         is_approx_fb,
-        need_orig_url,
+        need_orig_frame,
         seamless_tail_info,
     ) = {
         let mut guard = state
@@ -1244,19 +1531,20 @@ async fn render_preview(
             .lock()
             .map_err(|_| "Session state lock poisoned".to_string())?;
         if guard.source_id != request.source_id || request.generation < guard.latest_generation {
-            return Ok(RenderPreviewResponse {
+            return Ok(RawPreviewResult {
                 source_id: request.source_id,
                 generation: request.generation,
                 stale: true,
-                data_url: String::new(),
-                width: 0,
-                height: 0,
+                frame: None,
+                original_frame: None,
                 grid_width: 0,
                 grid_height: 0,
                 render_ms: 0.0,
                 is_approximate_feedback: false,
-                original_data_url: None,
             });
+        }
+        if guard.frames.is_empty() {
+            return Err("No source image loaded".to_string());
         }
         guard.latest_generation = request.generation;
         guard.live_config = request.config.clone();
@@ -1267,15 +1555,13 @@ async fn render_preview(
             max_dim,
             guard.audio_revision,
         );
-        let src = guard
-            .frame_for_index(frame_idx)
-            .ok_or_else(|| "No source image loaded".to_string())?;
-        let needs_vid = config_needs_video_history(&request.config);
-        let vf: Option<Arc<Vec<ImageFrame>>> = if guard.is_video && needs_vid {
-            Some(Arc::clone(&guard.frames))
+        let frames_arc = Arc::clone(&guard.frames);
+        let src_idx = if guard.is_video {
+            (frame_idx as usize).min(frames_arc.len() - 1)
         } else {
-            None
+            0
         };
+        let pass_video_history = guard.is_video && config_needs_video_history(&request.config);
         let prev = if keep_prev {
             guard.last_rendered.as_ref().and_then(|(pidx, psig, pf)| {
                 if *pidx + 1 == frame_idx && *psig == render_sig {
@@ -1293,10 +1579,10 @@ async fn render_preview(
         } else {
             None
         };
-        let need_orig_url = include_original && guard.is_video;
+        let need_orig_frame = include_original && guard.is_video;
 
         // Live preview of Seamless Crossfade head frames (0..blend) when non-sequential
-        let (tail_src, seamless_info) = if !keep_prev
+        let (tail_src_idx, seamless_info) = if !keep_prev
             && request.config.timeline.loop_mode == LoopMode::SeamlessCrossfade
         {
             let t_start = request.config.timeline.trim_start;
@@ -1314,8 +1600,12 @@ async fn render_preview(
                 } else {
                     t_end + 1 + idx_in_blend
                 };
-                let tsrc = guard.frame_for_index(tail_idx);
-                (tsrc, Some((tail_idx, idx_in_blend, blend)))
+                let t_idx = if guard.is_video {
+                    (tail_idx as usize).min(frames_arc.len() - 1)
+                } else {
+                    0
+                };
+                (Some(t_idx), Some((tail_idx, idx_in_blend, blend)))
             } else {
                 (None, None)
             }
@@ -1324,29 +1614,35 @@ async fn render_preview(
         };
 
         (
-            src,
-            tail_src,
-            vf,
+            frames_arc,
+            src_idx,
+            tail_src_idx,
+            pass_video_history,
             prev,
             audio,
             render_sig,
             is_approx_fb,
-            need_orig_url,
+            need_orig_frame,
             seamless_info,
         )
     };
 
     let config = request.config;
 
-    let rendered = tokio::task::spawn_blocking(move || {
+    let (out, original_frame) = tokio::task::spawn_blocking(move || {
+        let source = &frames_arc[src_idx];
         let empty_frames: &[ImageFrame] = &[];
         let vctx = VideoFrameContext {
-            video_frames: video_frames.as_deref().map(|v| v.as_slice()).unwrap_or(empty_frames),
+            video_frames: if pass_video_history {
+                frames_arc.as_slice()
+            } else {
+                empty_frames
+            },
             prev_rendered: prev_rendered.as_ref(),
             audio: audio_envs.as_deref(),
         };
         let mut out = render_frame_with_context(
-            &source,
+            source,
             &config,
             &user_palettes,
             frame_idx,
@@ -1354,9 +1650,10 @@ async fn render_preview(
             Some(&vctx),
         )
         .map_err(|e| e.to_string())?;
-        if let (Some(tsrc), Some((tail_idx, idx_in_blend, blend))) =
-            (tail_source.as_ref(), seamless_tail_info)
+        if let (Some(t_idx), Some((tail_idx, idx_in_blend, blend))) =
+            (tail_src_idx, seamless_tail_info)
         {
+            let tsrc = &frames_arc[t_idx];
             if let Ok(tail_out) = render_frame_with_context(
                 tsrc,
                 &config,
@@ -1369,26 +1666,17 @@ async fn render_preview(
                 out.frame = blend_frames_rgba(&tail_out.frame, &out.frame, w_to);
             }
         }
-        let png = encode_png_bytes(&out.frame).map_err(|e| e.to_string())?;
-        let data_url = format!("data:image/png;base64,{}", BASE64.encode(&png));
-        let original_data_url = if need_orig_url {
-            Some(frame_to_data_url(&source, max_dim)?)
+        let orig = if need_orig_frame {
+            Some(match max_dim {
+                Some(limit) if limit > 0 => {
+                    chromoth_core::adjust::resize_frame_if_needed(source, limit)
+                }
+                _ => source.clone(),
+            })
         } else {
             None
         };
-        let w = out.frame.width;
-        let h = out.frame.height;
-        let stored_frame = if keep_prev { Some(out.frame) } else { None };
-        Ok::<_, String>((
-            data_url,
-            w,
-            h,
-            out.grid_width,
-            out.grid_height,
-            out.render_ms,
-            stored_frame,
-            original_data_url,
-        ))
+        Ok::<_, String>((out, orig))
     })
     .await
     .map_err(|e| format!("Render worker failed: {e}"))??;
@@ -1400,26 +1688,89 @@ async fn render_preview(
             .map_err(|_| "Session state lock poisoned".to_string())?;
         let is_stale =
             guard.source_id != request.source_id || request.generation < guard.latest_generation;
-        if !is_stale {
-            if let Some(sf) = rendered.6 {
-                guard.last_rendered = Some((frame_idx, render_sig, sf));
-            }
+        if !is_stale && keep_prev {
+            guard.last_rendered = Some((frame_idx, render_sig, out.frame.clone()));
         }
         is_stale
     };
 
-    Ok(RenderPreviewResponse {
+    Ok(RawPreviewResult {
         source_id: request.source_id,
         generation: request.generation,
         stale,
-        data_url: if stale { String::new() } else { rendered.0 },
-        width: rendered.1,
-        height: rendered.2,
-        grid_width: rendered.3,
-        grid_height: rendered.4,
-        render_ms: rendered.5,
+        frame: if stale { None } else { Some(out.frame) },
+        original_frame: if stale { None } else { original_frame },
+        grid_width: out.grid_width,
+        grid_height: out.grid_height,
+        render_ms: out.render_ms,
         is_approximate_feedback: is_approx_fb,
-        original_data_url: if stale { None } else { rendered.7 },
+    })
+}
+
+#[tauri::command]
+async fn render_preview_raw(
+    request: RenderPreviewRequest,
+    state: State<'_, AppState>,
+) -> Result<tauri::ipc::Response, String> {
+    let res = render_preview_core(request, &state).await?;
+    let packet = tokio::task::spawn_blocking(move || encode_raw_preview_packet(&res))
+        .await
+        .map_err(|e| format!("Raw preview packet encoder failed: {e}"))?;
+    Ok(tauri::ipc::Response::new(packet))
+}
+
+#[tauri::command]
+async fn render_preview(
+    request: RenderPreviewRequest,
+    state: State<'_, AppState>,
+) -> Result<RenderPreviewResponse, String> {
+    let res = render_preview_core(request, &state).await?;
+    if res.stale {
+        return Ok(RenderPreviewResponse {
+            source_id: res.source_id,
+            generation: res.generation,
+            stale: true,
+            data_url: String::new(),
+            width: 0,
+            height: 0,
+            grid_width: res.grid_width,
+            grid_height: res.grid_height,
+            render_ms: res.render_ms,
+            is_approximate_feedback: res.is_approximate_feedback,
+            original_data_url: None,
+        });
+    }
+    let frame = res.frame.ok_or_else(|| "Missing rendered frame".to_string())?;
+    let w = frame.width;
+    let h = frame.height;
+    let orig_frame = res.original_frame;
+    let (data_url, original_data_url) = tokio::task::spawn_blocking(move || {
+        let png = encode_png_bytes(&frame).map_err(|e| e.to_string())?;
+        let data_url = format!("data:image/png;base64,{}", BASE64.encode(&png));
+        let original_data_url = match orig_frame {
+            Some(of) => {
+                let opng = encode_png_bytes(&of).map_err(|e| e.to_string())?;
+                Some(format!("data:image/png;base64,{}", BASE64.encode(&opng)))
+            }
+            None => None,
+        };
+        Ok::<_, String>((data_url, original_data_url))
+    })
+    .await
+    .map_err(|e| format!("PNG encode worker failed: {e}"))??;
+
+    Ok(RenderPreviewResponse {
+        source_id: res.source_id,
+        generation: res.generation,
+        stale: false,
+        data_url,
+        width: w,
+        height: h,
+        grid_width: res.grid_width,
+        grid_height: res.grid_height,
+        render_ms: res.render_ms,
+        is_approximate_feedback: res.is_approximate_feedback,
+        original_data_url,
     })
 }
 
@@ -1509,6 +1860,11 @@ async fn export_rendered_image(
     })
     .await
     .map_err(|e| format!("Export worker failed: {e}"))?
+}
+
+#[tauri::command]
+fn get_hw_video_probe() -> HwVideoProbe {
+    probe_hw_h264_encoder().clone()
 }
 
 #[tauri::command]
@@ -1693,12 +2049,13 @@ async fn export_animation(
                 if encoder.is_none() {
                     out_w = frame_to_write.width;
                     out_h = frame_to_write.height;
-                    encoder = Some(AnimationStreamEncoder::start(
+                    encoder = Some(AnimationStreamEncoder::start_with_hw(
                         out_w,
                         out_h,
                         request.fps,
                         &out_path,
                         fmt,
+                        request.hw_encode,
                     )?);
                 }
                 if let Some(enc) = encoder.as_mut() {
@@ -1796,12 +2153,13 @@ async fn export_animation(
                     if encoder.is_none() {
                         out_w = frame.width;
                         out_h = frame.height;
-                        encoder = Some(AnimationStreamEncoder::start(
+                        encoder = Some(AnimationStreamEncoder::start_with_hw(
                             out_w,
                             out_h,
                             request.fps,
                             &out_path,
                             fmt,
+                            request.hw_encode,
                         )?);
                     }
                     if let Some(enc) = encoder.as_mut() {
@@ -1979,9 +2337,11 @@ pub fn run() {
                     frames: Arc::new(Vec::new()),
                     is_video: false,
                     video_fps: 24.0,
+                    truncated: false,
                     audio_envelopes: Vec::new(),
                     audio_name: None,
                     audio_revision: 0,
+                    pinned_source: None,
                     last_rendered: None,
                     latest_generation: 0,
                     live_config: PipelineConfig::default(),
@@ -2017,6 +2377,13 @@ pub fn run() {
             extract_palette_from_path,
             extract_palette_from_clipboard,
             load_sample_image,
+            list_sample_footage,
+            load_sample_footage,
+            pin_current_source,
+            restore_pinned_source,
+            get_gpu_backend_info,
+            set_compute_backend_pref,
+            clear_gpu_vram_pools,
             load_generator_canvas,
             load_image_path,
             load_image_bytes,
@@ -2026,10 +2393,12 @@ pub fn run() {
             sync_playhead,
             paste_clipboard_image,
             render_preview,
+            render_preview_raw,
             copy_rendered_to_clipboard,
             export_rendered_image,
             export_animation,
             cancel_animation_export,
+            get_hw_video_probe,
             export_ascii_txt,
             export_svg_file,
             save_project_file,

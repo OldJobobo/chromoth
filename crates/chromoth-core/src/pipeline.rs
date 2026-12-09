@@ -8,6 +8,8 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::metadata::Orientation;
 use image::{ColorType, DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::adjust::{
     apply_pre_adjust, canonical_grid_dim, compute_spatial_scale, downscale_virtual_grid,
@@ -16,7 +18,12 @@ use crate::adjust::{
 use crate::algorithms::dispatch_algorithm;
 use crate::ascii::render_ascii_frame_scaled;
 use crate::effects::{
-    apply_compositor_with_scale, apply_effect_stack_with_sources, VideoFrameContext,
+    apply_compositor_with_scale, composite_engine_layer_with_alpha, EffectStageProfile,
+    VideoFrameContext,
+};
+use crate::engines::{
+    render_analog_synth_frame_scaled, render_cmyk_press_frame_scaled, render_direct_frame_scaled,
+    render_mosaic_frame_scaled,
 };
 use crate::generators::render_generator_frame;
 use crate::modulators::apply_modulators_to_config;
@@ -26,19 +33,35 @@ use crate::risograph::render_risograph_frame_scaled;
 use crate::shape_shifter::render_shape_shifter_frame_scaled;
 use crate::temporal::{apply_temporal_variation, evaluate_config_at_frame};
 use crate::types::{
-    DitherError, EffectParams, ExportFormat, ImageFrame, Palette, PipelineConfig, RenderMode,
-    RenderOutput,
+    CompositorConfig, DitherError, EffectParams, EngineTrackSource, ExportFormat, ImageFrame,
+    Palette, PipelineConfig, RenderMode, RenderOutput,
 };
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageProfile {
+    pub prepare_ms: f64,
+    pub pre_adjust_ms: f64,
+    pub primary_mode: String,
+    pub primary_mode_ms: f64,
+    pub effect_layers: Vec<EffectStageProfile>,
+    pub effects_total_ms: f64,
+    pub compositor_ms: f64,
+    pub total_ms: f64,
+}
 
 /// Returns true when the active effect stack requires sequential previous-frame feedback
 /// (`Datamosh` or `FeedbackLoop`).
 pub fn config_needs_sequential_frames(config: &PipelineConfig) -> bool {
     config.effect_stack.iter().any(|l| {
-        l.enabled
-            && matches!(
-                l.params,
-                EffectParams::Datamosh { .. } | EffectParams::FeedbackLoop { .. }
-            )
+        if !l.enabled {
+            return false;
+        }
+        match l.params {
+            EffectParams::Datamosh { .. } | EffectParams::FeedbackLoop { .. } => true,
+            EffectParams::AnalogStudioChain { tube_lag, .. } => tube_lag > 0.005,
+            _ => false,
+        }
     })
 }
 
@@ -173,7 +196,50 @@ pub fn render_frame_with_context(
     max_preview_dim: Option<u32>,
     video_ctx: Option<&VideoFrameContext<'_>>,
 ) -> Result<RenderOutput, DitherError> {
+    let (out, _) = render_frame_with_context_inner(
+        source,
+        config,
+        extra_palettes,
+        frame_index,
+        max_preview_dim,
+        video_ctx,
+        false,
+    )?;
+    Ok(out)
+}
+
+/// Profiled rendering pipeline returning both the rendered frame and per-stage latency telemetry.
+pub fn render_frame_profiled(
+    source: &ImageFrame,
+    config: &PipelineConfig,
+    extra_palettes: &[Palette],
+    frame_index: u32,
+    max_preview_dim: Option<u32>,
+    video_ctx: Option<&VideoFrameContext<'_>>,
+) -> Result<(RenderOutput, StageProfile), DitherError> {
+    let (out, profile) = render_frame_with_context_inner(
+        source,
+        config,
+        extra_palettes,
+        frame_index,
+        max_preview_dim,
+        video_ctx,
+        true,
+    )?;
+    Ok((out, profile.expect("profile requested")))
+}
+
+fn render_frame_with_context_inner(
+    source: &ImageFrame,
+    config: &PipelineConfig,
+    extra_palettes: &[Palette],
+    frame_index: u32,
+    max_preview_dim: Option<u32>,
+    video_ctx: Option<&VideoFrameContext<'_>>,
+    collect_profile: bool,
+) -> Result<(RenderOutput, Option<StageProfile>), DitherError> {
     let start = Instant::now();
+    let t_prepare = Instant::now();
     let mut effective = evaluate_config_at_frame(config, frame_index);
     apply_modulators_to_config(
         &mut effective,
@@ -242,27 +308,306 @@ pub fn render_frame_with_context(
         None
     };
 
+    let prepare_ms = t_prepare.elapsed().as_secs_f64() * 1000.0;
+    let t_adjust = Instant::now();
     let spatial_scale =
         compute_spatial_scale(source.width, source.height, working.width, working.height);
     let adjusted = apply_pre_adjust(&working, &effective.pre_adjust);
     let sampler = PaletteSampler::from_config_with_palettes(&effective.color, extra_palettes)?;
+    let pre_adjust_ms = t_adjust.elapsed().as_secs_f64() * 1000.0;
 
-    let (final_rgba, grid_w, grid_h) = match effective.mode {
+    let t_mode = Instant::now();
+    let primary_mode_name = render_mode_name(effective.mode);
+    let (final_rgba, grid_w, grid_h) = render_primary_engine_pass(
+        effective.mode,
+        &adjusted,
+        working.width,
+        working.height,
+        &effective,
+        &sampler,
+        frame_index,
+        spatial_scale,
+    );
+
+    let primary_mode_ms = t_mode.elapsed().as_secs_f64() * 1000.0;
+
+    let mut frame = ImageFrame::new(working.width, working.height, final_rgba)?;
+    let effect_grid_scale = match effective.mode {
+        RenderMode::Dither => effective.algorithm.scale.clamp(1, 32),
+        _ => 1,
+    };
+    let t_effects = Instant::now();
+    let mut effect_layers = if collect_profile {
+        Some(Vec::with_capacity(effective.effect_stack.len()))
+    } else {
+        None
+    };
+
+    let has_engine_layers = effective
+        .effect_stack
+        .iter()
+        .any(|l| l.enabled && matches!(l.params, EffectParams::EngineLayer { .. }));
+
+    if !has_engine_layers {
+        crate::effects::apply_effect_stack_with_palette_profiled(
+            &mut frame,
+            &effective.effect_stack,
+            frame_index,
+            effective.timeline.total_frames,
+            effect_grid_scale,
+            spatial_scale,
+            video_ctx,
+            Some(&working),
+            prepared_prev.as_ref(),
+            &sampler.ramp_u8,
+            effect_layers.as_mut(),
+        );
+    } else {
+        // Execute contiguous standard FX spans in GPU-batched runs while interleaving
+        // stackable EngineLayer tracks cleanly at their exact Signal Chain positions.
+        let mut span_start = 0usize;
+        let stack_len = effective.effect_stack.len();
+        while span_start < stack_len {
+            let mut span_end = span_start;
+            while span_end < stack_len
+                && !matches!(
+                    effective.effect_stack[span_end].params,
+                    EffectParams::EngineLayer { .. }
+                )
+            {
+                span_end += 1;
+            }
+            if span_end > span_start {
+                let prof_before = effect_layers.as_ref().map(|v| v.len()).unwrap_or(0);
+                crate::effects::apply_effect_stack_with_palette_profiled(
+                    &mut frame,
+                    &effective.effect_stack[span_start..span_end],
+                    frame_index,
+                    effective.timeline.total_frames,
+                    effect_grid_scale,
+                    spatial_scale,
+                    video_ctx,
+                    Some(&working),
+                    prepared_prev.as_ref(),
+                    &sampler.ramp_u8,
+                    effect_layers.as_mut(),
+                );
+                if let Some(ref mut prof) = effect_layers {
+                    for entry in &mut prof[prof_before..] {
+                        entry.layer_index += span_start;
+                    }
+                }
+            }
+            if span_end < stack_len {
+                let layer = &effective.effect_stack[span_end];
+                if layer.enabled && layer.mix > 1e-4 {
+                    if let EffectParams::EngineLayer {
+                        engine,
+                        source,
+                        blend,
+                        mask,
+                        mask_threshold,
+                        invert_mask,
+                        ref settings,
+                    } = layer.params
+                    {
+                        let t_eng = Instant::now();
+                        let chain_adjusted: Option<Vec<[f32; 4]>> =
+                            if source == EngineTrackSource::Chain {
+                                Some(
+                                    frame
+                                        .rgba
+                                        .par_chunks_exact(4)
+                                        .map(|px| {
+                                            [
+                                                px[0] as f32 / 255.0,
+                                                px[1] as f32 / 255.0,
+                                                px[2] as f32 / 255.0,
+                                                px[3] as f32 / 255.0,
+                                            ]
+                                        })
+                                        .collect(),
+                                )
+                            } else {
+                                None
+                            };
+                        let eng_input = chain_adjusted.as_deref().unwrap_or(&adjusted);
+                        let layer_cfg_override = settings.as_ref().map(|s| {
+                            PipelineConfig {
+                                version: effective.version,
+                                mode: engine,
+                                pre_adjust: effective.pre_adjust.clone(),
+                                algorithm: s.algorithm.clone().unwrap_or_else(|| effective.algorithm.clone()),
+                                direct: s.direct.clone().unwrap_or_else(|| effective.direct.clone()),
+                                analog_synth: s.analog_synth.clone().unwrap_or_else(|| effective.analog_synth.clone()),
+                                cmyk_press: s.cmyk_press.clone().unwrap_or_else(|| effective.cmyk_press.clone()),
+                                mosaic: s.mosaic.clone().unwrap_or_else(|| effective.mosaic.clone()),
+                                color: effective.color.clone(),
+                                temporal: effective.temporal.clone(),
+                                ascii: s.ascii.clone().unwrap_or_else(|| effective.ascii.clone()),
+                                shape_shifter: s.shape_shifter.clone().unwrap_or_else(|| effective.shape_shifter.clone()),
+                                riso: s.riso.clone().unwrap_or_else(|| effective.riso.clone()),
+                                plotter: s.plotter.clone().unwrap_or_else(|| effective.plotter.clone()),
+                                generator: effective.generator.clone(),
+                                camera: effective.camera.clone(),
+                                effect_stack: Vec::new(),
+                                compositor: effective.compositor.clone(),
+                                timeline: crate::types::TimelineConfig {
+                                    total_frames: effective.timeline.total_frames,
+                                    fps: effective.timeline.fps,
+                                    ..Default::default()
+                                },
+                            }
+                        });
+                        let eng_cfg = layer_cfg_override.as_ref().unwrap_or(&effective);
+                        let (layer_rgba, _, _) = render_primary_engine_pass(
+                            engine,
+                            eng_input,
+                            working.width,
+                            working.height,
+                            eng_cfg,
+                            &sampler,
+                            frame_index,
+                            spatial_scale,
+                        );
+                        let mut layer_frame =
+                            ImageFrame::new(working.width, working.height, layer_rgba)?;
+                        let layer_comp = CompositorConfig {
+                            blend,
+                            opacity: layer.mix.clamp(0.0, 1.0),
+                            mask,
+                            mask_threshold: mask_threshold.clamp(0.0, 1.0),
+                            mask_softness: 0.18,
+                            invert_mask,
+                        };
+                        composite_engine_layer_with_alpha(&mut layer_frame, &frame, &layer_comp, spatial_scale);
+                        frame = layer_frame;
+                        if let Some(ref mut prof) = effect_layers {
+                            let used_gpu = matches!(engine, RenderMode::AnalogSynth)
+                                && {
+                                    #[cfg(feature = "gpu")]
+                                    {
+                                        crate::gpu_bridge::should_use_gpu_for_size(working.width, working.height)
+                                    }
+                                    #[cfg(not(feature = "gpu"))]
+                                    {
+                                        false
+                                    }
+                                };
+                            prof.push(EffectStageProfile {
+                                layer_index: span_end,
+                                effect: format!("engine_layer:{}", render_mode_name(engine)),
+                                backend: if used_gpu { "gpu" } else { "cpu" }.to_string(),
+                                elapsed_ms: t_eng.elapsed().as_secs_f64() * 1000.0,
+                            });
+                        }
+                    }
+                }
+            }
+            span_start = span_end + 1;
+        }
+    }
+    let effects_total_ms = t_effects.elapsed().as_secs_f64() * 1000.0;
+
+    let t_comp = Instant::now();
+    apply_compositor_with_scale(&mut frame, &working, &effective.compositor, spatial_scale);
+    let compositor_ms = t_comp.elapsed().as_secs_f64() * 1000.0;
+    let render_ms = start.elapsed().as_secs_f64() * 1000.0;
+
+    let profile = if collect_profile {
+        Some(StageProfile {
+            prepare_ms,
+            pre_adjust_ms,
+            primary_mode: primary_mode_name.to_string(),
+            primary_mode_ms,
+            effect_layers: effect_layers.unwrap_or_default(),
+            effects_total_ms,
+            compositor_ms,
+            total_ms: render_ms,
+        })
+    } else {
+        None
+    };
+
+    Ok((
+        RenderOutput {
+            frame,
+            grid_width: grid_w,
+            grid_height: grid_h,
+            render_ms,
+        },
+        profile,
+    ))
+}
+
+fn render_mode_name(mode: RenderMode) -> &'static str {
+    match mode {
+        RenderMode::Dither => "dither",
+        RenderMode::Direct => "direct",
+        RenderMode::AnalogSynth => "analog_synth",
+        RenderMode::CmykPress => "cmyk_press",
+        RenderMode::Mosaic => "mosaic",
+        RenderMode::Ascii => "ascii",
+        RenderMode::ShapeShifter => "shape_shifter",
+        RenderMode::Risograph => "risograph",
+        RenderMode::Plotter => "plotter",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_primary_engine_pass(
+    mode: RenderMode,
+    adjusted: &[[f32; 4]],
+    width: u32,
+    height: u32,
+    effective: &PipelineConfig,
+    sampler: &PaletteSampler,
+    frame_index: u32,
+    spatial_scale: f32,
+) -> (Vec<u8>, u32, u32) {
+    match mode {
+        RenderMode::Direct => {
+            render_direct_frame_scaled(adjusted, width, height, effective, sampler)
+        }
+        RenderMode::AnalogSynth => render_analog_synth_frame_scaled(
+            adjusted,
+            width,
+            height,
+            effective,
+            sampler,
+            frame_index,
+            spatial_scale,
+        ),
+        RenderMode::CmykPress => render_cmyk_press_frame_scaled(
+            adjusted,
+            width,
+            height,
+            effective,
+            sampler,
+            spatial_scale,
+        ),
+        RenderMode::Mosaic => render_mosaic_frame_scaled(
+            adjusted,
+            width,
+            height,
+            effective,
+            sampler,
+            spatial_scale,
+        ),
         RenderMode::Dither => {
             let scale = effective.algorithm.scale.clamp(1, 32);
             let (mut grid_pixels, gw, gh, exact_int_scale) =
                 if (spatial_scale - 1.0).abs() <= 1e-4 {
-                    let (g, gw, gh) =
-                        downscale_virtual_grid(&adjusted, working.width, working.height, scale);
+                    let (g, gw, gh) = downscale_virtual_grid(adjusted, width, height, scale);
                     (g, gw, gh, true)
                 } else {
                     let eff_scale = (scale as f32 * spatial_scale).max(1.0);
-                    let target_w = canonical_grid_dim(working.width, eff_scale);
-                    let target_h = canonical_grid_dim(working.height, eff_scale);
+                    let target_w = canonical_grid_dim(width, eff_scale);
+                    let target_h = canonical_grid_dim(height, eff_scale);
                     let (g, gw, gh) = downscale_virtual_grid_to(
-                        &adjusted,
-                        working.width,
-                        working.height,
+                        adjusted,
+                        width,
+                        height,
                         target_w,
                         target_h,
                     );
@@ -279,91 +624,53 @@ pub fn render_frame_with_context(
             );
 
             let dithered_grid =
-                dispatch_algorithm(&grid_pixels, gw, gh, &effective.algorithm, &sampler);
+                dispatch_algorithm(&grid_pixels, gw, gh, &effective.algorithm, sampler);
 
             let upscaled = if exact_int_scale {
-                upscale_nearest(
-                    &dithered_grid,
-                    gw,
-                    gh,
-                    working.width,
-                    working.height,
-                    scale,
-                )
+                upscale_nearest(&dithered_grid, gw, gh, width, height, scale)
             } else {
-                upscale_nearest_to(&dithered_grid, gw, gh, working.width, working.height)
+                upscale_nearest_to(&dithered_grid, gw, gh, width, height)
             };
             (upscaled, gw, gh)
         }
         RenderMode::Ascii => render_ascii_frame_scaled(
-            &adjusted,
-            working.width,
-            working.height,
-            &effective,
-            &sampler,
+            adjusted,
+            width,
+            height,
+            effective,
+            sampler,
             frame_index,
             spatial_scale,
         ),
         RenderMode::ShapeShifter => render_shape_shifter_frame_scaled(
-            &adjusted,
-            working.width,
-            working.height,
-            &effective,
-            &sampler,
+            adjusted,
+            width,
+            height,
+            effective,
+            sampler,
             frame_index,
             spatial_scale,
         ),
         RenderMode::Risograph => render_risograph_frame_scaled(
-            &adjusted,
-            working.width,
-            working.height,
-            &effective,
-            &sampler,
+            adjusted,
+            width,
+            height,
+            effective,
+            sampler,
             frame_index,
             spatial_scale,
         ),
         RenderMode::Plotter => render_plotter_frame_scaled(
-            &adjusted,
-            working.width,
-            working.height,
-            &effective,
-            &sampler,
+            adjusted,
+            width,
+            height,
+            effective,
+            sampler,
             frame_index,
             spatial_scale,
         ),
-    };
-
-    let mut frame = ImageFrame::new(working.width, working.height, final_rgba)?;
-    let effect_grid_scale = match effective.mode {
-        RenderMode::Dither => effective.algorithm.scale.clamp(1, 32),
-        RenderMode::Ascii => 1,
-        RenderMode::ShapeShifter => 1,
-        RenderMode::Risograph => 1,
-        RenderMode::Plotter => 1,
-    };
-    apply_effect_stack_with_sources(
-        &mut frame,
-        &effective.effect_stack,
-        frame_index,
-        effective.timeline.total_frames,
-        effect_grid_scale,
-        spatial_scale,
-        video_ctx,
-        Some(&working),
-        prepared_prev.as_ref(),
-    );
-    apply_compositor_with_scale(&mut frame, &working, &effective.compositor, spatial_scale);
-    let render_ms = start.elapsed().as_secs_f64() * 1000.0;
-
-    Ok(RenderOutput {
-        frame,
-        grid_width: grid_w,
-        grid_height: grid_h,
-        render_ms,
-    })
+    }
 }
-
-/// Encodes an `ImageFrame` as fast lossless PNG bytes (for viewport transfer or clipboard/file output).
 /// Uses `CompressionType::Fast` + `FilterType::NoFilter` for minimal preview latency.
 pub fn encode_png_bytes(frame: &ImageFrame) -> Result<Vec<u8>, DitherError> {
     let mut out = Vec::with_capacity((frame.width * frame.height) as usize);

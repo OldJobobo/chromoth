@@ -1,0 +1,13 @@
+[package]
+name = "chromoth-gpu"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck = { version = "1.21", features = ["derive"] }
+pollster = "0.4"
+serde.workspace = true
+thiserror.workspace = true
+wgpu = "25"

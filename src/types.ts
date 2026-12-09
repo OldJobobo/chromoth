@@ -156,7 +156,20 @@ export type StrataLayout = "damascus" | "agate_cavity";
 export type GraphiteBrushMode = "graphite" | "dry_brush";
 export type PaperFoldLayout = "none" | "half" | "quarter" | "trifold";
 export type PrintWearMode = "water_stain" | "water_rings" | "char_front" | "fingerprint";
-export type LenticularMode = "lenticular" | "fresnel";
+export type LenticularMode = "lenticular" | "fresnel" | "fluted_glass";
+
+export type ScanAxis = "horizontal" | "vertical";
+
+export type ScanColorMode = "source" | "phosphor_cyan" | "palette_ramp";
+
+export type SignalFaultMode =
+  | "degauss"
+  | "switch_on"
+  | "vertical_hold_roll"
+  | "horizontal_hold_slip"
+  | "rf_ghost"
+  | "colour_lock_bands"
+  | "picture_wall";
 export type DiffractionMode = "grating" | "polarizer_stress";
 export type RisoPaperTexture = "classic" | "cellulose";
 
@@ -460,6 +473,7 @@ export type EffectParams =
       snow: number;
       crtCurve: number;
       stepFrames: number;
+      carrierComets?: number;
     }
   | {
       kind: "blob_track";
@@ -664,7 +678,128 @@ export type EffectParams =
       pitch: number;
       intensity: number;
       angle: number;
+    }
+  | {
+      kind: "water_caustics";
+      intensity: number;
+      scale: number;
+      chromatic: number;
+      speed: number;
+      seed: number;
+    }
+  | {
+      kind: "liquid_chrome";
+      amount: number;
+      scale: number;
+      specular: number;
+      tint?: [number, number, number] | null;
+      speed: number;
+      seed: number;
+    }
+  | {
+      kind: "topographic_isolines";
+      levels: number;
+      lineWidth: number;
+      elevationWarp: number;
+      color?: [number, number, number] | null;
+      speed: number;
+      mix: number;
+    }
+  | {
+      kind: "domain_warped_smoke";
+      density: number;
+      scale: number;
+      turbulence: number;
+      tint?: [number, number, number] | null;
+      speed: number;
+      seed: number;
+    }
+  | {
+      kind: "crumpled_paper";
+      depth: number;
+      scale: number;
+      lightAngle: number;
+      sheen: number;
+      seed: number;
+    }
+  | {
+      kind: "dithered_posterize";
+      levels: number;
+      ditherStrength: number;
+      contourBias: number;
+      mix: number;
+    }
+  | {
+      kind: "scan_processor";
+      axis: ScanAxis;
+      lines: number;
+      elevation: number;
+      tiltX: number;
+      tiltY: number;
+      lineWidth: number;
+      beamGlow: number;
+      occlusion: number;
+      colorMode: ScanColorMode;
+      bgDim: number;
+    }
+  | {
+      kind: "crt_monitor";
+      bulge: number;
+      tiltX: number;
+      tiltY: number;
+      screenSize: number;
+      phosphor: number;
+      colourFringe: number;
+      scanlineCount: number;
+      rollBar: number;
+      rollSpeed: number;
+    }
+  | {
+      kind: "analog_studio_chain";
+      tubeLight: number;
+      tubeLag: number;
+      delayOutline: number;
+      colourizer: number;
+      syncPalette: boolean;
+      tapeCopies: number;
+      carrierComets: number;
+      tubeLines: number;
+      refilmExposure: number;
+      lensAperture: number;
+    }
+  | {
+      kind: "signal_faults";
+      mode: SignalFaultMode;
+      amount: number;
+      scale: number;
+      angle: number;
+      speed: number;
+      seed: number;
+    }
+  | {
+      kind: "engine_layer";
+      engine: RenderMode;
+      source: EngineTrackSource;
+      blend: CompositorBlend;
+      mask: CompositorMask;
+      maskThreshold: number;
+      invertMask: boolean;
+      settings?: EngineLayerSettings | null;
     };
+
+export interface EngineLayerSettings {
+  algorithm?: AlgorithmConfig;
+  direct?: DirectConfig;
+  analogSynth?: AnalogSynthConfig;
+  cmykPress?: CmykPressConfig;
+  mosaic?: MosaicConfig;
+  ascii?: AsciiConfig;
+  shapeShifter?: ShapeShifterConfig;
+  riso?: RisoConfig;
+  plotter?: PlotterConfig;
+}
+
+export type EngineTrackSource = "original" | "chain";
 
 export type EffectKind = EffectParams["kind"];
 
@@ -750,10 +885,69 @@ export interface TimelineConfig {
 
 export type RenderMode =
   | "dither"
+  | "direct"
+  | "analog_synth"
+  | "cmyk_press"
+  | "mosaic"
   | "ascii"
   | "shape_shifter"
   | "risograph"
   | "plotter";
+
+export interface DirectConfig {
+  exposure: number;
+  saturation: number;
+  warmth: number;
+  paletteGrade: number;
+  preserveLuma: boolean;
+}
+
+export type AnalogSynthMode = "rutt_etra" | "paik_abe" | "studio_chain" | "oscillator";
+
+export interface AnalogSynthConfig {
+  mode: AnalogSynthMode;
+  scanAxis: ScanAxis;
+  scanLines: number;
+  elevation: number;
+  tiltX: number;
+  tiltY: number;
+  beamGlow: number;
+  colorMode: ScanColorMode;
+  colourizer: number;
+  delayOutline: number;
+  tubeDrive: number;
+  oscMix: number;
+  oscFreq: number;
+  syncPalette: boolean;
+}
+
+export type CmykScreenMode = "rosette" | "stochastic" | "engraving" | "cross_engrave";
+
+export interface CmykPressConfig {
+  screen: CmykScreenMode;
+  lpi: number;
+  dotGain: number;
+  misregistration: number;
+  keyBlack: number;
+  paperStock: RisoPaperStock;
+  paperGrain: number;
+  angleOffset: number;
+  syncPalette: boolean;
+}
+
+export type MosaicStyle = "voronoi" | "delaunay" | "stained_glass" | "isometric";
+
+export interface MosaicConfig {
+  style: MosaicStyle;
+  cellSize: number;
+  jitter: number;
+  edgeAdapt: number;
+  groutWidth: number;
+  groutColor: RgbTriple;
+  bevel: number;
+  syncPalette: boolean;
+  seed: number;
+}
 
 export interface RisoInkSpec {
   id: string;
@@ -912,7 +1106,8 @@ export type PlotterAlgorithm =
   | "line_raster"
   | "flow_field"
   | "voronoi_stipple"
-  | "squiggle_spiral";
+  | "squiggle_spiral"
+  | "scan_lines";
 
 export interface PlotterConfig {
   algorithm: PlotterAlgorithm;
@@ -966,6 +1161,10 @@ export interface PipelineConfig {
   shapeShifter: ShapeShifterConfig;
   riso: RisoConfig;
   plotter: PlotterConfig;
+  direct?: DirectConfig;
+  analogSynth?: AnalogSynthConfig;
+  cmykPress?: CmykPressConfig;
+  mosaic?: MosaicConfig;
   generator: GeneratorConfig;
   compositor: CompositorConfig;
   camera?: CameraConfig;
@@ -1038,6 +1237,40 @@ export interface SourceInfo {
 
 export type AnimationExportFormat = "mp4" | "webm" | "gif" | "png_sequence";
 
+export type HwEncodeMode = "auto" | "off";
+
+export type ComputeBackend = "auto" | "gpu" | "cpu";
+
+export type PreviewQualityTier = "fast" | "light" | "hd";
+
+export interface GpuBackendInfo {
+  compiledWithGpu: boolean;
+  activePreference: ComputeBackend;
+  available: boolean;
+  name: string;
+  backend: string;
+  deviceType: string;
+  driver: string;
+  driverInfo: string;
+  maxTextureDimension2d: number;
+  error?: string | null;
+}
+
+export interface SampleFootageDescriptor {
+  id: string;
+  name: string;
+  shortLabel: string;
+  description: string;
+  animated: boolean;
+  frameCount: number;
+}
+
+export interface HwVideoProbe {
+  codec: string;
+  label: string;
+  hardwareAvailable: boolean;
+}
+
 export interface AnimationExportResponse {
   path: string;
   bytesWritten: number;
@@ -1065,7 +1298,8 @@ export type SvgExportMode =
   | { mode: "black_embroidery"; threshold: number; invert: boolean }
   | { mode: "color_layers" }
   | { mode: "riso_plates"; registrationMarks: boolean }
-  | { mode: "plotter_strokes" };
+  | { mode: "plotter_strokes" }
+  | { mode: "mosaic_polygons" };
 
 export interface SvgExportResponse {
   path: string;
@@ -1092,6 +1326,7 @@ export type BatchOutputFormat =
   | { format: "svg_color" }
   | { format: "svg_riso_plates" }
   | { format: "svg_plotter" }
+  | { format: "svg_mosaic" }
   | { format: "ascii_txt" };
 
 export interface BatchReport {
@@ -1106,6 +1341,7 @@ export interface RenderPreviewResponse {
   generation: number;
   stale: boolean;
   dataUrl: string;
+  rgba?: Uint8ClampedArray | null;
   width: number;
   height: number;
   gridWidth: number;
@@ -1113,6 +1349,9 @@ export interface RenderPreviewResponse {
   renderMs: number;
   isApproximateFeedback?: boolean;
   originalDataUrl?: string | null;
+  originalRgba?: Uint8ClampedArray | null;
+  originalWidth?: number;
+  originalHeight?: number;
 }
 
 export type ExportFormat =

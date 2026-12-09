@@ -210,7 +210,7 @@ impl Default for AlgorithmConfig {
     fn default() -> Self {
         Self {
             id: AlgorithmId::FloydSteinberg,
-            scale: 2,
+            scale: 1,
             cell_size: 4.0,
             threshold: 0.0,
             diffusion_strength: 1.0,
@@ -436,6 +436,7 @@ pub enum LenticularMode {
     #[default]
     Lenticular,
     Fresnel,
+    FlutedGlass,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -509,6 +510,36 @@ pub enum DisplayOpticsMode {
     OledPentile,
     EInkStipple,
     DichroicGlass,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanAxis {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanColorMode {
+    #[default]
+    Source,
+    PhosphorCyan,
+    PaletteRamp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignalFaultMode {
+    #[default]
+    Degauss,
+    SwitchOn,
+    VerticalHoldRoll,
+    HorizontalHoldSlip,
+    RfGhost,
+    ColourLockBands,
+    PictureWall,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -717,6 +748,8 @@ pub enum EffectParams {
         /// Stepped frame cadence (1 = smooth, 2 = on-2s, 3 = on-3s).
         #[serde(default = "default_step_frames")]
         step_frames: u32,
+        #[serde(default)]
+        carrier_comets: f32,
     },
     /// Brutalist & tactical computer-vision HUD: multi-mode detection (luminance, edges, color,
     /// motion, text lines, YuNet faces + landmarks, NanoDet 80-class objects), customizable HUD
@@ -1109,6 +1142,163 @@ pub enum EffectParams {
         /// Optical orientation / dichroic viewing angle in degrees (0.0..=180.0).
         angle: f32,
     },
+    #[serde(rename_all = "camelCase")]
+    WaterCaustics {
+        intensity: f32,
+        scale: f32,
+        chromatic: f32,
+        speed: f32,
+        seed: u32,
+    },
+    #[serde(rename_all = "camelCase")]
+    LiquidChrome {
+        amount: f32,
+        scale: f32,
+        specular: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tint: Option<[u8; 3]>,
+        speed: f32,
+        seed: u32,
+    },
+    #[serde(rename_all = "camelCase")]
+    TopographicIsolines {
+        levels: u32,
+        line_width: f32,
+        elevation_warp: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<[u8; 3]>,
+        speed: f32,
+        mix: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    DomainWarpedSmoke {
+        density: f32,
+        scale: f32,
+        turbulence: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tint: Option<[u8; 3]>,
+        speed: f32,
+        seed: u32,
+    },
+    #[serde(rename_all = "camelCase")]
+    CrumpledPaper {
+        depth: f32,
+        scale: f32,
+        light_angle: f32,
+        sheen: f32,
+        seed: u32,
+    },
+    #[serde(rename_all = "camelCase")]
+    DitheredPosterize {
+        levels: u32,
+        dither_strength: f32,
+        contour_bias: f32,
+        mix: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    ScanProcessor {
+        #[serde(default)]
+        axis: ScanAxis,
+        lines: u32,
+        elevation: f32,
+        tilt_x: f32,
+        tilt_y: f32,
+        line_width: f32,
+        beam_glow: f32,
+        occlusion: f32,
+        #[serde(default)]
+        color_mode: ScanColorMode,
+        #[serde(default)]
+        bg_dim: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    CrtMonitor {
+        bulge: f32,
+        tilt_x: f32,
+        tilt_y: f32,
+        screen_size: f32,
+        phosphor: f32,
+        colour_fringe: f32,
+        scanline_count: u32,
+        roll_bar: f32,
+        roll_speed: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    AnalogStudioChain {
+        tube_light: f32,
+        tube_lag: f32,
+        delay_outline: f32,
+        colourizer: f32,
+        #[serde(default = "default_true")]
+        sync_palette: bool,
+        tape_copies: u32,
+        carrier_comets: f32,
+        tube_lines: u32,
+        refilm_exposure: f32,
+        lens_aperture: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    SignalFaults {
+        #[serde(default)]
+        mode: SignalFaultMode,
+        amount: f32,
+        scale: f32,
+        angle: f32,
+        speed: f32,
+        seed: u32,
+    },
+    #[serde(rename_all = "camelCase")]
+    EngineLayer {
+        #[serde(default)]
+        engine: RenderMode,
+        #[serde(default)]
+        source: EngineTrackSource,
+        #[serde(default)]
+        blend: CompositorBlend,
+        #[serde(default)]
+        mask: CompositorMask,
+        #[serde(default = "default_engine_mask_threshold")]
+        mask_threshold: f32,
+        #[serde(default)]
+        invert_mask: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settings: Option<Box<EngineLayerSettings>>,
+    },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineLayerSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm: Option<AlgorithmConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<DirectConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analog_synth: Option<AnalogSynthConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cmyk_press: Option<CmykPressConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mosaic: Option<MosaicConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ascii: Option<AsciiConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_shifter: Option<ShapeShifterConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub riso: Option<RisoConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plotter: Option<PlotterConfig>,
+}
+
+fn default_engine_mask_threshold() -> f32 {
+    0.45
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineTrackSource {
+    #[default]
+    Original,
+    Chain,
 }
 
 fn default_layer_mix() -> f32 {
@@ -1409,10 +1599,229 @@ impl Default for TimelineConfig {
 pub enum RenderMode {
     #[default]
     Dither,
+    Direct,
+    AnalogSynth,
+    CmykPress,
+    Mosaic,
     Ascii,
     ShapeShifter,
     Risograph,
     Plotter,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectConfig {
+    #[serde(default)]
+    pub exposure: f32,
+    #[serde(default = "default_one")]
+    pub saturation: f32,
+    #[serde(default)]
+    pub warmth: f32,
+    #[serde(default)]
+    pub palette_grade: f32,
+    #[serde(default = "default_true")]
+    pub preserve_luma: bool,
+}
+
+impl Default for DirectConfig {
+    fn default() -> Self {
+        Self {
+            exposure: 0.0,
+            saturation: 1.0,
+            warmth: 0.0,
+            palette_grade: 0.0,
+            preserve_luma: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalogSynthMode {
+    #[default]
+    RuttEtra,
+    PaikAbe,
+    StudioChain,
+    Oscillator,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalogSynthConfig {
+    #[serde(default)]
+    pub mode: AnalogSynthMode,
+    #[serde(default)]
+    pub scan_axis: ScanAxis,
+    #[serde(default = "default_synth_scan_lines")]
+    pub scan_lines: u32,
+    #[serde(default = "default_synth_elevation")]
+    pub elevation: f32,
+    #[serde(default = "default_synth_tilt_x")]
+    pub tilt_x: f32,
+    #[serde(default = "default_synth_tilt_y")]
+    pub tilt_y: f32,
+    #[serde(default = "default_synth_beam_glow")]
+    pub beam_glow: f32,
+    #[serde(default)]
+    pub color_mode: ScanColorMode,
+    #[serde(default = "default_synth_colourizer")]
+    pub colourizer: f32,
+    #[serde(default = "default_synth_delay")]
+    pub delay_outline: f32,
+    #[serde(default = "default_synth_drive")]
+    pub tube_drive: f32,
+    #[serde(default = "default_synth_osc_mix")]
+    pub osc_mix: f32,
+    #[serde(default = "default_synth_osc_freq")]
+    pub osc_freq: f32,
+    #[serde(default = "default_true")]
+    pub sync_palette: bool,
+}
+
+fn default_one() -> f32 { 1.0 }
+fn default_synth_beam_glow() -> f32 { 1.05 }
+fn default_synth_scan_lines() -> u32 { 104 }
+fn default_synth_elevation() -> f32 { 0.90 }
+fn default_synth_tilt_x() -> f32 { -10.0 }
+fn default_synth_tilt_y() -> f32 { 16.0 }
+fn default_synth_colourizer() -> f32 { 0.78 }
+fn default_synth_delay() -> f32 { 0.48 }
+fn default_synth_drive() -> f32 { 1.45 }
+fn default_synth_osc_mix() -> f32 { 0.35 }
+fn default_synth_osc_freq() -> f32 { 6.0 }
+
+impl Default for AnalogSynthConfig {
+    fn default() -> Self {
+        Self {
+            mode: AnalogSynthMode::RuttEtra,
+            scan_axis: ScanAxis::Horizontal,
+            scan_lines: 104,
+            elevation: 0.90,
+            tilt_x: -10.0,
+            tilt_y: 16.0,
+            beam_glow: 1.05,
+            color_mode: ScanColorMode::PhosphorCyan,
+            colourizer: 0.78,
+            delay_outline: 0.48,
+            tube_drive: 1.45,
+            osc_mix: 0.35,
+            osc_freq: 6.0,
+            sync_palette: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CmykScreenMode {
+    #[default]
+    Rosette,
+    Stochastic,
+    Engraving,
+    CrossEngrave,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CmykPressConfig {
+    #[serde(default)]
+    pub screen: CmykScreenMode,
+    #[serde(default = "default_cmyk_lpi")]
+    pub lpi: f32,
+    #[serde(default = "default_cmyk_dot_gain")]
+    pub dot_gain: f32,
+    #[serde(default = "default_cmyk_misreg")]
+    pub misregistration: f32,
+    #[serde(default = "default_cmyk_key")]
+    pub key_black: f32,
+    #[serde(default)]
+    pub paper_stock: RisoPaperStock,
+    #[serde(default = "default_cmyk_grain")]
+    pub paper_grain: f32,
+    #[serde(default)]
+    pub angle_offset: f32,
+    #[serde(default)]
+    pub sync_palette: bool,
+}
+
+fn default_cmyk_lpi() -> f32 { 52.0 }
+fn default_cmyk_dot_gain() -> f32 { 0.28 }
+fn default_cmyk_misreg() -> f32 { 1.4 }
+fn default_cmyk_key() -> f32 { 0.75 }
+fn default_cmyk_grain() -> f32 { 0.28 }
+
+impl Default for CmykPressConfig {
+    fn default() -> Self {
+        Self {
+            screen: CmykScreenMode::Rosette,
+            lpi: 52.0,
+            dot_gain: 0.28,
+            misregistration: 1.4,
+            key_black: 0.75,
+            paper_stock: RisoPaperStock::WarmCream,
+            paper_grain: 0.28,
+            angle_offset: 0.0,
+            sync_palette: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MosaicStyle {
+    #[default]
+    Voronoi,
+    Delaunay,
+    StainedGlass,
+    Isometric,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MosaicConfig {
+    #[serde(default)]
+    pub style: MosaicStyle,
+    #[serde(default = "default_mosaic_cell")]
+    pub cell_size: f32,
+    #[serde(default = "default_mosaic_jitter")]
+    pub jitter: f32,
+    #[serde(default = "default_mosaic_edge")]
+    pub edge_adapt: f32,
+    #[serde(default = "default_mosaic_grout")]
+    pub grout_width: f32,
+    #[serde(default = "default_mosaic_grout_color")]
+    pub grout_color: [u8; 3],
+    #[serde(default = "default_mosaic_bevel")]
+    pub bevel: f32,
+    #[serde(default)]
+    pub sync_palette: bool,
+    #[serde(default = "default_mosaic_seed")]
+    pub seed: u32,
+}
+
+fn default_mosaic_cell() -> f32 { 28.0 }
+fn default_mosaic_jitter() -> f32 { 0.72 }
+fn default_mosaic_edge() -> f32 { 0.55 }
+fn default_mosaic_grout() -> f32 { 1.6 }
+fn default_mosaic_grout_color() -> [u8; 3] { [14, 15, 19] }
+fn default_mosaic_bevel() -> f32 { 0.38 }
+fn default_mosaic_seed() -> u32 { 42 }
+
+impl Default for MosaicConfig {
+    fn default() -> Self {
+        Self {
+            style: MosaicStyle::Voronoi,
+            cell_size: 28.0,
+            jitter: 0.72,
+            edge_adapt: 0.55,
+            grout_width: 1.6,
+            grout_color: [14, 15, 19],
+            bevel: 0.38,
+            sync_palette: false,
+            seed: 42,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1862,6 +2271,7 @@ pub enum PlotterAlgorithm {
     FlowField,
     VoronoiStipple,
     SquiggleSpiral,
+    ScanLines,
 }
 
 fn default_draw_progress() -> f32 {
@@ -2105,6 +2515,14 @@ pub struct PipelineConfig {
     #[serde(default)]
     pub plotter: PlotterConfig,
     #[serde(default)]
+    pub direct: DirectConfig,
+    #[serde(default)]
+    pub analog_synth: AnalogSynthConfig,
+    #[serde(default)]
+    pub cmyk_press: CmykPressConfig,
+    #[serde(default)]
+    pub mosaic: MosaicConfig,
+    #[serde(default)]
     pub generator: GeneratorConfig,
     #[serde(default)]
     pub compositor: CompositorConfig,
@@ -2127,6 +2545,10 @@ impl Default for PipelineConfig {
             shape_shifter: ShapeShifterConfig::default(),
             riso: RisoConfig::default(),
             plotter: PlotterConfig::default(),
+            direct: DirectConfig::default(),
+            analog_synth: AnalogSynthConfig::default(),
+            cmyk_press: CmykPressConfig::default(),
+            mosaic: MosaicConfig::default(),
             generator: GeneratorConfig::default(),
             compositor: CompositorConfig::default(),
             camera: CameraConfig::default(),

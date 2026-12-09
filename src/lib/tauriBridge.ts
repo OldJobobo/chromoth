@@ -8,6 +8,7 @@ import type {
   BatchReport,
   BatchResizeMode,
   ClipboardCopyResponse,
+  ComputeBackend,
   CustomShape,
   CvModelId,
   CvModelInfo,
@@ -15,6 +16,9 @@ import type {
   ExportFormat,
   ExportResponse,
   ExtractPaletteResponse,
+  GpuBackendInfo,
+  HwEncodeMode,
+  HwVideoProbe,
   ImportPalettesResponse,
   LoadedCubeLut,
   OpenProjectResponse,
@@ -24,6 +28,7 @@ import type {
   PipelineConfig,
   Preset,
   RenderPreviewResponse,
+  SampleFootageDescriptor,
   SavePaletteResponse,
   SavePresetResponse,
   SourceInfo,
@@ -313,6 +318,105 @@ export async function clearAudioTrack(): Promise<void> {
   return invoke<void>("clear_audio_track");
 }
 
+const RAW_PREVIEW_HEADER_LEN = 64;
+const RAW_FLAG_STALE = 1 << 0;
+const RAW_FLAG_APPROX_FEEDBACK = 1 << 1;
+const RAW_FLAG_HAS_ORIGINAL = 1 << 2;
+
+export function decodeRawPreviewPacket(raw: ArrayBuffer | Uint8Array): RenderPreviewResponse {
+  const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  if (bytes.byteLength < RAW_PREVIEW_HEADER_LEN) {
+    throw new Error(`Invalid raw preview packet: too short (${bytes.byteLength} bytes)`);
+  }
+  if (
+    bytes[0] !== 0x43 ||
+    bytes[1] !== 0x52 ||
+    bytes[2] !== 0x50 ||
+    bytes[3] !== 0x52
+  ) {
+    throw new Error("Invalid raw preview packet: bad magic header");
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const version = view.getUint32(4, true);
+  if (version !== 1) {
+    throw new Error(`Unsupported raw preview packet version: ${version}`);
+  }
+  const flags = view.getUint32(8, true);
+  const width = view.getUint32(12, true);
+  const height = view.getUint32(16, true);
+  const gridWidth = view.getUint32(20, true);
+  const gridHeight = view.getUint32(24, true);
+  const origWidth = view.getUint32(28, true);
+  const origHeight = view.getUint32(32, true);
+  const sourceId = Number(view.getBigUint64(40, true));
+  const generation = Number(view.getBigUint64(48, true));
+  const renderMs = view.getFloat64(56, true);
+
+  const stale = (flags & RAW_FLAG_STALE) !== 0;
+  const isApproximateFeedback = (flags & RAW_FLAG_APPROX_FEEDBACK) !== 0;
+  const hasOriginal = (flags & RAW_FLAG_HAS_ORIGINAL) !== 0;
+
+  if (stale) {
+    return {
+      sourceId,
+      generation,
+      stale: true,
+      dataUrl: "",
+      rgba: null,
+      width: 0,
+      height: 0,
+      gridWidth,
+      gridHeight,
+      renderMs,
+      isApproximateFeedback,
+      originalDataUrl: null,
+      originalRgba: null,
+      originalWidth: 0,
+      originalHeight: 0,
+    };
+  }
+
+  const outLen = width * height * 4;
+  const origLen = hasOriginal ? origWidth * origHeight * 4 : 0;
+  const expected = RAW_PREVIEW_HEADER_LEN + outLen + origLen;
+  if (bytes.byteLength < expected) {
+    throw new Error(
+      `Truncated raw preview packet: expected ${expected} bytes, got ${bytes.byteLength}`
+    );
+  }
+
+  const rgba =
+    outLen > 0
+      ? new Uint8ClampedArray(bytes.buffer, bytes.byteOffset + RAW_PREVIEW_HEADER_LEN, outLen)
+      : null;
+  const originalRgba =
+    origLen > 0
+      ? new Uint8ClampedArray(
+          bytes.buffer,
+          bytes.byteOffset + RAW_PREVIEW_HEADER_LEN + outLen,
+          origLen
+        )
+      : null;
+
+  return {
+    sourceId,
+    generation,
+    stale: false,
+    dataUrl: "",
+    rgba,
+    width,
+    height,
+    gridWidth,
+    gridHeight,
+    renderMs,
+    isApproximateFeedback,
+    originalDataUrl: null,
+    originalRgba,
+    originalWidth: hasOriginal ? origWidth : 0,
+    originalHeight: hasOriginal ? origHeight : 0,
+  };
+}
+
 export async function renderPreview(params: {
   sourceId: number;
   generation: number;
@@ -321,9 +425,10 @@ export async function renderPreview(params: {
   maxPreviewDim?: number;
   includeOriginal?: boolean;
 }): Promise<RenderPreviewResponse> {
-  return invoke<RenderPreviewResponse>("render_preview", {
+  const raw = await invoke<ArrayBuffer>("render_preview_raw", {
     request: params,
   });
+  return decodeRawPreviewPacket(raw);
 }
 
 export async function copyRenderedToClipboard(
@@ -485,6 +590,10 @@ export async function runBatchJob(params: {
   return invoke<BatchReport>("run_batch_job", { request: params });
 }
 
+export async function getHwVideoProbe(): Promise<HwVideoProbe> {
+  return invoke<HwVideoProbe>("get_hw_video_probe");
+}
+
 export async function exportAnimation(params: {
   sourceId: number;
   path: string;
@@ -493,6 +602,7 @@ export async function exportAnimation(params: {
   fps: number;
   startFrame: number;
   endFrame: number;
+  hwEncode?: HwEncodeMode;
 }): Promise<AnimationExportResponse> {
   return invoke<AnimationExportResponse>("export_animation", {
     request: params,
@@ -549,4 +659,36 @@ export async function openImportCubeLutDialog(): Promise<LoadedCubeLut | null> {
     return null;
   }
   return invoke<LoadedCubeLut>("read_lut_cube_file", { path: selected });
+}
+
+export async function getGpuBackendInfo(): Promise<GpuBackendInfo> {
+  return invoke<GpuBackendInfo>("get_gpu_backend_info");
+}
+
+export async function setComputeBackendPref(backend: ComputeBackend): Promise<GpuBackendInfo> {
+  return invoke<GpuBackendInfo>("set_compute_backend_pref", { backend });
+}
+
+export async function clearGpuVramPools(): Promise<void> {
+  return invoke<void>("clear_gpu_vram_pools");
+}
+
+export async function listSampleFootage(): Promise<SampleFootageDescriptor[]> {
+  return invoke<SampleFootageDescriptor[]>("list_sample_footage");
+}
+
+export async function loadSampleFootage(
+  id: string,
+  width?: number,
+  height?: number
+): Promise<SourceInfo> {
+  return invoke<SourceInfo>("load_sample_footage", { id, width, height });
+}
+
+export async function pinCurrentSource(): Promise<string> {
+  return invoke<string>("pin_current_source");
+}
+
+export async function restorePinnedSource(): Promise<SourceInfo> {
+  return invoke<SourceInfo>("restore_pinned_source");
 }

@@ -624,6 +624,7 @@ pub fn apply_lenticular(
     refraction: f32,
     angle: f32,
     sheen: f32,
+    phase_slide: f32,
     spatial_scale: f32,
 ) {
     let ref_amt = refraction.clamp(0.0, 1.0);
@@ -703,6 +704,23 @@ pub fn apply_lenticular(
                         let spec = crest * lamp * 0.34 * sh;
                         let shade = 1.0 - riser * (0.18 + 0.14 * sh);
                         (dx, dy, cdx, cdy, spec, shade)
+                    }
+                    LenticularMode::FlutedGlass => {
+                        // Cylindrical reeded glass with Fresnel ridge highlight & 1-flute-per-loop slide (Apache-2.0 inspired)
+                        let u = (xf - cx) * cos_a + (yf - cy) * sin_a;
+                        let reed = (u / pitch_px + phase_slide).rem_euclid(1.0) - 0.5;
+                        let theta = reed * std::f32::consts::PI;
+                        let normal_x = theta.sin();
+                        let normal_z = theta.cos().max(0.18);
+                        let fresnel = (1.0 - normal_z).clamp(0.0, 1.0).powf(2.8);
+                        let refr_offset = (normal_x / normal_z) * pitch_px * (0.16 + 0.88 * ref_amt);
+                        let dx = cos_a * refr_offset;
+                        let dy = sin_a * refr_offset;
+                        let cdx = cos_a * normal_x * pitch_px * 0.14 * ref_amt;
+                        let cdy = sin_a * normal_x * pitch_px * 0.14 * ref_amt;
+                        let ridge_hi = (gauss((reed + 0.32) / 0.11) * 0.28 + fresnel * 0.38) * sh;
+                        let groove_dark = smoothstep(0.42, 0.50, reed.abs()) * (0.22 + 0.18 * sh);
+                        (dx, dy, cdx, cdy, ridge_hi, 1.0 - groove_dark)
                     }
                 };
 

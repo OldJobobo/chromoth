@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { useDismissablePopover } from "../lib/useDismissableLayer";
 import {
   Bookmark,
@@ -45,6 +45,7 @@ export interface SignalChainBarProps {
   onToggleGenerator: () => void;
   onToggleEffectEnabled: (id: string) => void;
   onAddEffect: (kind: EffectKind) => void;
+  onAddEngineLayer?: (engine: import("../types").RenderMode) => void;
   onOpenFile: () => void;
   onOpenVideo: () => void;
   onOpenProject: () => void;
@@ -65,6 +66,17 @@ export interface SignalChainBarProps {
 }
 
 const FX_MENU: { kind: EffectKind; label: string; group: string }[] = [
+  { kind: "engine_layer", label: "Engine Mix Track (Layer Any Engine)", group: "MIX" },
+  { kind: "scan_processor", label: "Scan Processor (Rutt-Etra 3D)", group: "SYNTH" },
+  { kind: "crt_monitor", label: "CRT Monitor (Filmed Tube)", group: "SYNTH" },
+  { kind: "analog_studio_chain", label: "Analog Studio Chain (Vidicon/VHS)", group: "SYNTH" },
+  { kind: "signal_faults", label: "Signal Faults (Degauss/Sync/Wall)", group: "SYNTH" },
+  { kind: "water_caustics", label: "Water Caustics", group: "SURFACE" },
+  { kind: "liquid_chrome", label: "Liquid Chrome", group: "SURFACE" },
+  { kind: "topographic_isolines", label: "Topographic Isolines", group: "SURFACE" },
+  { kind: "domain_warped_smoke", label: "Domain-Warped Smoke", group: "SURFACE" },
+  { kind: "crumpled_paper", label: "Crumpled Paper", group: "SURFACE" },
+  { kind: "dithered_posterize", label: "Dithered Posterize", group: "SURFACE" },
   { kind: "pixel_sort", label: "Pixel Sort (Masked)", group: "TIME" },
   { kind: "slit_scan", label: "Slit-Scan (Temporal)", group: "TIME" },
   { kind: "datamosh", label: "Datamosh (Optical Flow)", group: "TIME" },
@@ -183,10 +195,67 @@ function shortEffectLabel(kind: EffectKind): string {
       return "HEAT/FX";
     case "display_optics":
       return "DISPLAY";
+    case "water_caustics":
+      return "CAUSTICS";
+    case "liquid_chrome":
+      return "CHROME";
+    case "topographic_isolines":
+      return "ISOLINES";
+    case "domain_warped_smoke":
+      return "SMOKE";
+    case "crumpled_paper":
+      return "CRUMPLE";
+    case "dithered_posterize":
+      return "POSTERIZE";
+    case "scan_processor":
+      return "RUTT-ETRA";
+    case "crt_monitor":
+      return "CRT TUBE";
+    case "analog_studio_chain":
+      return "VIDICON";
+    case "signal_faults":
+      return "FAULTS";
+    case "engine_layer":
+      return "ENGINE";
   }
 }
 
-export function SignalChainBar({
+function shortEngineBadge(mode: import("../types").RenderMode): string {
+  switch (mode) {
+    case "direct":
+      return "DIRECT";
+    case "dither":
+      return "DITHER";
+    case "analog_synth":
+      return "SYNTH";
+    case "cmyk_press":
+      return "CMYK";
+    case "mosaic":
+      return "MOSAIC";
+    case "ascii":
+      return "ASCII";
+    case "shape_shifter":
+      return "SHAPE";
+    case "risograph":
+      return "RISO";
+    case "plotter":
+      return "PLOT";
+  }
+}
+
+const ENGINE_TRACK_MENU: { id: import("../types").RenderMode; label: string; tag: string }[] = [
+  { id: "analog_synth", label: "Analog Video Synth Track", tag: "SYNTH" },
+  { id: "cmyk_press", label: "CMYK & Engraving Press Track", tag: "CMYK" },
+  { id: "mosaic", label: "Geometric Mosaic Track", tag: "MOSAIC" },
+  { id: "dither", label: "Dither Engine Track", tag: "DITHER" },
+  { id: "plotter", label: "Pen Plotter Stroke Track", tag: "PLOT" },
+  { id: "risograph", label: "Risograph Ink Track", tag: "RISO" },
+  { id: "ascii", label: "ASCII Character Track", tag: "ASCII" },
+  { id: "shape_shifter", label: "Shape Shifter Track", tag: "SHAPE" },
+  { id: "direct", label: "Direct Tone Grade Track", tag: "DIRECT" },
+];
+
+function SignalChainBarImpl({
   source,
   config,
   algorithms,
@@ -201,6 +270,7 @@ export function SignalChainBar({
   onToggleGenerator,
   onToggleEffectEnabled,
   onAddEffect,
+  onAddEngineLayer,
   onOpenFile,
   onOpenVideo,
   onOpenProject,
@@ -219,14 +289,15 @@ export function SignalChainBar({
   onQuickReExportAnim,
   onCopyAgentInfo,
 }: SignalChainBarProps) {
-  const [openMenu, setOpenMenu] = useState<"file" | "fx" | "export" | null>(null);
+  const [openMenu, setOpenMenu] = useState<"file" | "fx" | "engine" | "export" | null>(null);
   const closeMenus = () => setOpenMenu(null);
   const headerRef = useRef<HTMLElement | null>(null);
   const fxBtnRef = useRef<HTMLButtonElement | null>(null);
+  const engineBtnRef = useRef<HTMLButtonElement | null>(null);
   const activeMenuTriggerRef = useRef<HTMLElement | null>(null);
   const [fxMenuPos, setFxMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const [engineMenuPos, setEngineMenuPos] = useState<{ top: number; left: number } | null>(null);
 
-  // Restore focus to the surviving menu trigger BEFORE launching a modal or dialog from a menu item
   const closeMenusForDialog = () => {
     const trigger = activeMenuTriggerRef.current;
     if (trigger && trigger.isConnected) {
@@ -239,6 +310,7 @@ export function SignalChainBar({
     if (!openMenu) {
       activeMenuTriggerRef.current = null;
       setFxMenuPos(null);
+      setEngineMenuPos(null);
       return;
     }
     const trigger = headerRef.current?.querySelector<HTMLElement>(
@@ -246,26 +318,38 @@ export function SignalChainBar({
     );
     activeMenuTriggerRef.current = trigger ?? null;
 
-    if (openMenu !== "fx") {
+    if (openMenu !== "fx" && openMenu !== "engine") {
       setFxMenuPos(null);
+      setEngineMenuPos(null);
       return;
     }
-    const updateFxPos = () => {
-      const rect = fxBtnRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const menuW = 224;
-      const clampedLeft = Math.max(
-        8,
-        Math.min(window.innerWidth - menuW - 8, rect.right - menuW)
-      );
-      setFxMenuPos({ top: rect.bottom + 6, left: clampedLeft });
+    const updateMenuPos = () => {
+      if (openMenu === "fx") {
+        const rect = fxBtnRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const menuW = 240;
+        const clampedLeft = Math.max(
+          8,
+          Math.min(window.innerWidth - menuW - 8, rect.right - menuW)
+        );
+        setFxMenuPos({ top: rect.bottom + 6, left: clampedLeft });
+      } else if (openMenu === "engine") {
+        const rect = engineBtnRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const menuW = 240;
+        const clampedLeft = Math.max(
+          8,
+          Math.min(window.innerWidth - menuW - 8, rect.right - menuW)
+        );
+        setEngineMenuPos({ top: rect.bottom + 6, left: clampedLeft });
+      }
     };
-    updateFxPos();
-    window.addEventListener("resize", updateFxPos);
-    window.addEventListener("scroll", updateFxPos, true);
+    updateMenuPos();
+    window.addEventListener("resize", updateMenuPos);
+    window.addEventListener("scroll", updateMenuPos, true);
     return () => {
-      window.removeEventListener("resize", updateFxPos);
-      window.removeEventListener("scroll", updateFxPos, true);
+      window.removeEventListener("resize", updateMenuPos);
+      window.removeEventListener("scroll", updateMenuPos, true);
     };
   }, [openMenu]);
 
@@ -283,13 +367,22 @@ export function SignalChainBar({
 
   const fileMenuOpen = openMenu === "file";
   const fxMenuOpen = openMenu === "fx";
+  const engineMenuOpen = openMenu === "engine";
   const exportMenuOpen = openMenu === "export";
 
   const activeAlgo = algorithms.find((a) => a.id === config.algorithm.id);
   const activePalette = palettes.find((p) => p.id === config.color.paletteId);
   const activeRisoDrums = config.riso?.drums?.filter((d) => d.enabled).length ?? 0;
   const engineLabel =
-    config.mode === "dither"
+    config.mode === "direct"
+      ? "DIRECT · 24-BIT"
+      : config.mode === "analog_synth"
+      ? `SYNTH · ${(config.analogSynth?.mode ?? "rutt_etra").replace("_", " ").toUpperCase()}`
+      : config.mode === "cmyk_press"
+      ? `CMYK · ${(config.cmykPress?.screen ?? "rosette").replace("_", " ").toUpperCase()}`
+      : config.mode === "mosaic"
+      ? `MOSAIC · ${(config.mosaic?.style ?? "voronoi").replace("_", " ").toUpperCase()}`
+      : config.mode === "dither"
       ? (activeAlgo?.name ?? config.algorithm.id).toUpperCase()
       : config.mode === "ascii"
       ? `ASCII · ${config.ascii.cellSize}PX`
@@ -308,7 +401,6 @@ export function SignalChainBar({
 
   return (
     <header className="rack-patchbar" ref={headerRef}>
-      {/* Left: Brand + File Menu */}
       <div className="pb-left">
         <div className="pb-brand">
           <span className="pb-led" />
@@ -432,8 +524,8 @@ export function SignalChainBar({
         </div>
       </div>
 
-      {/* Center: Interactive Signal-Chain Patchbar */}
-      <nav className="signal-chain" aria-label="Signal Pipeline">
+      <div className="sc-center-wrap">
+        <nav className="signal-chain" aria-label="Signal Pipeline">
         <button
           className={`sc-node ${activeModule === "source" && config.generator?.enabled ? "is-selected" : ""} ${
             config.generator?.enabled ? "" : "is-bypassed"
@@ -525,7 +617,9 @@ export function SignalChainBar({
                 onClick={() => onFocusModule(layer.id)}
                 title={`Focus ${layer.params.kind}`}
               >
-                {shortEffectLabel(layer.params.kind)}
+                {layer.params.kind === "engine_layer"
+                  ? `+${shortEngineBadge(layer.params.engine)}`
+                  : shortEffectLabel(layer.params.kind)}
               </button>
             </div>
           </div>
@@ -547,8 +641,22 @@ export function SignalChainBar({
               : "MIX"}
           </span>
         </button>
+      </nav>
 
-        <span className="sc-wire" aria-hidden="true" />
+      <div className="sc-actions">
+        <div className="pb-dropdown-anchor" data-pb-menu="engine">
+          <button
+            ref={engineBtnRef}
+            className={`sc-add is-engine ${engineMenuOpen ? "is-open" : ""}`}
+            aria-expanded={engineMenuOpen}
+            aria-haspopup="menu"
+            onClick={() => setOpenMenu((v) => (v === "engine" ? null : "engine"))}
+            title="Layer & mix a secondary Engine Track (keyframeable on Timeline)"
+          >
+            <Plus size={11} />
+            <span>ENGINE</span>
+          </button>
+        </div>
 
         <div className="pb-dropdown-anchor" data-pb-menu="fx">
           <button
@@ -563,9 +671,37 @@ export function SignalChainBar({
             <span>FX</span>
           </button>
         </div>
-      </nav>
+      </div>
+      </div>
 
-      {/* Rendered outside the scrolling .signal-chain nav so all 24 FX entries stay unclipped */}
+      {engineMenuOpen && (
+        <div
+          className="pb-popover pb-popover-fx"
+          data-pb-menu="engine"
+          role="menu"
+          style={
+            engineMenuPos
+              ? { top: `${engineMenuPos.top}px`, left: `${engineMenuPos.left}px` }
+              : { top: "48px", right: "16px" }
+          }
+        >
+          <div className="pb-pop-title">LAYER / MIX ENGINE TRACK</div>
+          {ENGINE_TRACK_MENU.map((item) => (
+            <button
+              key={item.id}
+              className="pb-pop-item"
+              onClick={() => {
+                closeMenus();
+                onAddEngineLayer?.(item.id);
+              }}
+            >
+              <span>{item.label}</span>
+              <kbd>{item.tag}</kbd>
+            </button>
+          ))}
+        </div>
+      )}
+
       {fxMenuOpen && (
         <div
           className="pb-popover pb-popover-fx"
@@ -594,7 +730,6 @@ export function SignalChainBar({
         </div>
       )}
 
-      {/* Right: Presets + Agent LED + Export */}
       <div className="pb-right">
         <button className="rk-btn" onClick={onOpenPresets} title="Presets (P)">
           <Bookmark size={12} />
@@ -766,6 +901,18 @@ export function SignalChainBar({
                 disabled={busyAction === "export"}
                 onClick={() => {
                   closeMenus();
+                  onQuickExportSvg({ mode: "mosaic_polygons" });
+                }}
+              >
+                <FileCode2 size={13} />
+                <span>SVG Mosaic Polygons…</span>
+                <kbd>MOS</kbd>
+              </button>
+              <button
+                className="pb-pop-item"
+                disabled={busyAction === "export"}
+                onClick={() => {
+                  closeMenus();
                   onExportAsciiTxt();
                 }}
               >
@@ -805,3 +952,16 @@ export function SignalChainBar({
     </header>
   );
 }
+
+export const SignalChainBar = memo(SignalChainBarImpl, (prev, next) =>
+  prev.source === next.source &&
+  prev.config === next.config &&
+  prev.algorithms === next.algorithms &&
+  prev.palettes === next.palettes &&
+  prev.activeModule === next.activeModule &&
+  prev.agentAction === next.agentAction &&
+  prev.controlSocket === next.controlSocket &&
+  prev.busyAction === next.busyAction &&
+  prev.lastAnimExport === next.lastAnimExport &&
+  prev.animExportProgress === next.animExportProgress
+);

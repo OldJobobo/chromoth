@@ -556,7 +556,7 @@ fn v020_json_without_camera_field_deserializes_with_camera_disabled() {
 #[test]
 fn cinema_presets_and_modulators_and_control_builders_work() {
     let presets = builtin_presets();
-    assert_eq!(presets.len(), 41);
+    assert_eq!(presets.len(), 55);
 
     let cinema_ids = [
         "builtin_cinestill_anamorphic",

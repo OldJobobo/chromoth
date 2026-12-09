@@ -13,7 +13,8 @@ use crate::types::{
     DitherError, EffectLayer, EffectParams, FilmGateFormat, FilmStockLook, GraphiteBrushMode,
     HeatFractureMode, HudBoxStyle, HudDetectMode, HudFillMode, HudProfile, LenticularMode,
     NoirAtmosphereMode, PaperFoldLayout, PipelineConfig, PixelSortAxis, PixelSortKey,
-    PrintWearMode, SlitScanMode, ThermalPalette, TintBlendMode,
+    PrintWearMode, ScanAxis, ScanColorMode, SignalFaultMode, SlitScanMode, ThermalPalette,
+    TintBlendMode,
 };
 
 /// Default local user-scoped Unix socket path for Chromoth Live Desktop Control.
@@ -395,6 +396,7 @@ pub fn build_effect_layer(
             snow: 0.22,
             crt_curve: 0.25,
             step_frames: 1,
+            carrier_comets: 0.0,
         },
         "blob_track" | "blob" | "hud" => EffectParams::BlobTrack {
             threshold: 0.42,
@@ -522,11 +524,11 @@ pub fn build_effect_layer(
             warmth: 0.65,
             seed: 42,
         },
-        "lenticular" | "fresnel" => EffectParams::Lenticular {
-            mode: if kind == "fresnel" {
-                LenticularMode::Fresnel
-            } else {
-                LenticularMode::Lenticular
+        "lenticular" | "fresnel" | "fluted_glass" => EffectParams::Lenticular {
+            mode: match kind {
+                "fresnel" => LenticularMode::Fresnel,
+                "fluted_glass" => LenticularMode::FlutedGlass,
+                _ => LenticularMode::Lenticular,
             },
             pitch: 18.0,
             refraction: 0.58,
@@ -611,9 +613,114 @@ pub fn build_effect_layer(
                 angle: 24.0,
             }
         }
+        "water_caustics" | "caustics" => EffectParams::WaterCaustics {
+            intensity: 0.68,
+            scale: 1.0,
+            chromatic: 0.45,
+            speed: 1.0,
+            seed: 42,
+        },
+        "liquid_chrome" | "chrome" => EffectParams::LiquidChrome {
+            amount: 0.72,
+            scale: 1.0,
+            specular: 0.85,
+            tint: None,
+            speed: 1.0,
+            seed: 42,
+        },
+        "topographic_isolines" | "isolines" | "topo" => EffectParams::TopographicIsolines {
+            levels: 12,
+            line_width: 1.25,
+            elevation_warp: 0.35,
+            color: None,
+            speed: 1.0,
+            mix: 0.85,
+        },
+        "domain_warped_smoke" | "smoke" => EffectParams::DomainWarpedSmoke {
+            density: 0.55,
+            scale: 1.0,
+            turbulence: 0.55,
+            tint: None,
+            speed: 1.0,
+            seed: 42,
+        },
+        "crumpled_paper" | "crumple" => EffectParams::CrumpledPaper {
+            depth: 0.62,
+            scale: 1.0,
+            light_angle: 315.0,
+            sheen: 0.45,
+            seed: 42,
+        },
+        "dithered_posterize" | "posterize" => EffectParams::DitheredPosterize {
+            levels: 6,
+            dither_strength: 0.65,
+            contour_bias: 0.25,
+            mix: 1.0,
+        },
+        "scan_processor" | "rutt_etra" | "scanlines" => EffectParams::ScanProcessor {
+            axis: ScanAxis::Horizontal,
+            lines: 96,
+            elevation: 0.75,
+            tilt_x: 0.0,
+            tilt_y: 14.0,
+            line_width: 1.35,
+            beam_glow: 0.85,
+            occlusion: 0.75,
+            color_mode: ScanColorMode::PhosphorCyan,
+            bg_dim: 0.0,
+        },
+        "crt_monitor" | "crt_tube" | "pvm" => EffectParams::CrtMonitor {
+            bulge: 0.28,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            screen_size: 0.94,
+            phosphor: 0.55,
+            colour_fringe: 0.35,
+            scanline_count: 270,
+            roll_bar: 0.30,
+            roll_speed: 1.0,
+        },
+        "analog_studio_chain" | "vidicon" | "colourizer" | "studio_chain" => {
+            EffectParams::AnalogStudioChain {
+                tube_light: 1.5,
+                tube_lag: 0.62,
+                delay_outline: 0.45,
+                colourizer: 0.75,
+                sync_palette: true,
+                tape_copies: 4,
+                carrier_comets: 0.65,
+                tube_lines: 110,
+                refilm_exposure: 6.0,
+                lens_aperture: 0.35,
+            }
+        }
+        "signal_faults" | "degauss" | "switch_on" | "picture_wall" | "rf_ghost" => {
+            EffectParams::SignalFaults {
+                mode: match kind {
+                    "switch_on" => SignalFaultMode::SwitchOn,
+                    "picture_wall" => SignalFaultMode::PictureWall,
+                    "rf_ghost" => SignalFaultMode::RfGhost,
+                    _ => SignalFaultMode::Degauss,
+                },
+                amount: 0.65,
+                scale: 1.0,
+                angle: 0.0,
+                speed: 1.0,
+                seed: 42,
+            }
+        }
+        "engine_layer" | "engine_track" | "engine_mix" => EffectParams::EngineLayer {
+            engine: crate::types::RenderMode::Dither,
+            source: crate::types::EngineTrackSource::Original,
+            blend: crate::types::CompositorBlend::Screen,
+            mask: crate::types::CompositorMask::None,
+            mask_threshold: 0.45,
+            invert_mask: false,
+            settings: None,
+        },
         other => {
             return Err(DitherError::DecodeError(format!(
-                "Unknown effect kind '{other}'. Expected one of: epsilon_glow, chromatic_aberration, jpeg_glitch, blur, sharpen, tint, lick, stress_relief, ink_bleed, copyscan, ntsc_vhs, blob_track, displacement, thermal, low_poly, pixel_sort, slit_scan, datamosh, feedback_loop, pixel_disintegrate, corona_pulse, scanline_melt, echo_trail, ascii_overlay, letterpress, pigment_pool, graphite_dry_brush, paper_fold_edge, scuff_scratches, print_wear, lenticular, diffraction, calcite_split, film_stock, anamorphic_lens, noir_atmosphere, heat_fracture, display_optics"
+                "Unknown effect kind '{other}'. Expected one of: epsilon_glow, chromatic_aberration, jpeg_glitch, blur, sharpen, tint, lick, stress_relief, ink_bleed, copyscan, ntsc_vhs, blob_track, displacement, thermal, low_poly, pixel_sort, slit_scan, datamosh, feedback_loop, pixel_disintegrate, corona_pulse, scanline_melt, echo_trail, ascii_overlay, letterpress, pigment_pool, graphite_dry_brush, paper_fold_edge, scuff_scratches, print_wear, lenticular, diffraction, calcite_split, film_stock, anamorphic_lens, noir_atmosphere, heat_fracture, display_optics, water_caustics, liquid_chrome, topographic_isolines, domain_warped_smoke, crumpled_paper, dithered_posterize, scan_processor, crt_monitor, analog_studio_chain, signal_faults, engine_layer"
             )));
         }
     };
@@ -645,8 +752,8 @@ pub fn engine_schema_json() -> Value {
     let mut schema = serde_json::json!({
         "app": "Chromoth",
         "version": env!("CARGO_PKG_VERSION"),
-        "renderModes": ["dither", "ascii", "shape_shifter", "risograph", "plotter"],
-        "plotterAlgorithms": ["line_raster", "flow_field", "voronoi_stipple", "squiggle_spiral"],
+        "renderModes": ["dither", "direct", "analog_synth", "cmyk_press", "mosaic", "ascii", "shape_shifter", "risograph", "plotter"],
+        "plotterAlgorithms": ["line_raster", "flow_field", "voronoi_stipple", "squiggle_spiral", "scan_lines"],
         "shapeDistributions": ["grid", "hex", "jittered", "wave", "twist", "radial", "polar", "perlin_flow"],
         "generatorKinds": ["kinetic_type", "mesh_gradient", "simplex_noise", "optical_moire", "combed_marbling", "contour_strata"],
         "kineticTypeLayouts": ["wave", "ribbon", "repeat_grid", "swiss_poster"],
@@ -676,7 +783,14 @@ pub fn engine_schema_json() -> Value {
         obj.insert("graphiteBrushModes".into(), serde_json::json!(["graphite", "dry_brush"]));
         obj.insert("paperFoldLayouts".into(), serde_json::json!(["none", "half", "quarter", "trifold"]));
         obj.insert("printWearModes".into(), serde_json::json!(["water_stain", "water_rings", "char_front", "fingerprint"]));
-        obj.insert("lenticularModes".into(), serde_json::json!(["lenticular", "fresnel"]));
+        obj.insert("lenticularModes".into(), serde_json::json!(["lenticular", "fresnel", "fluted_glass"]));
+        obj.insert("analogSynthModes".into(), serde_json::json!(["rutt_etra", "paik_abe", "studio_chain", "oscillator"]));
+        obj.insert("cmykScreenModes".into(), serde_json::json!(["rosette", "stochastic", "engraving", "cross_engrave"]));
+        obj.insert("mosaicStyles".into(), serde_json::json!(["voronoi", "delaunay", "stained_glass", "isometric"]));
+        obj.insert("engineTrackSources".into(), serde_json::json!(["original", "chain"]));
+        obj.insert("scanAxes".into(), serde_json::json!(["horizontal", "vertical"]));
+        obj.insert("scanColorModes".into(), serde_json::json!(["source", "phosphor_cyan", "palette_ramp"]));
+        obj.insert("signalFaultModes".into(), serde_json::json!(["degauss", "switch_on", "vertical_hold_roll", "horizontal_hold_slip", "rf_ghost", "colour_lock_bands", "picture_wall"]));
         obj.insert("diffractionModes".into(), serde_json::json!(["grating", "polarizer_stress"]));
         obj.insert("filmStockLooks".into(), serde_json::json!(["kodak2383", "cinestill800_t", "fuji_eterna", "bleach_bypass", "technicolor2_strip", "tri_x400", "none"]));
         obj.insert("filmGateFormats".into(), serde_json::json!(["none", "scope239", "flat185", "academy43", "super16_sprockets", "film35_sprockets"]));
@@ -733,7 +847,18 @@ pub fn engine_schema_json() -> Value {
             "anamorphic_lens",
             "noir_atmosphere",
             "heat_fracture",
-            "display_optics"
+            "display_optics",
+            "water_caustics",
+            "liquid_chrome",
+            "topographic_isolines",
+            "domain_warped_smoke",
+            "crumpled_paper",
+            "dithered_posterize",
+            "scan_processor",
+            "crt_monitor",
+            "analog_studio_chain",
+            "signal_faults",
+            "engine_layer"
         ]));
         obj.insert("builtinShapes".into(), serde_json::json!([
             "dot", "ring", "square", "hollow_square", "diamond",

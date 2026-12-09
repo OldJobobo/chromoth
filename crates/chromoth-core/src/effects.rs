@@ -1,4 +1,7 @@
+use std::time::Instant;
+
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::adjust::{canonical_grid_dim, compute_spatial_scale};
 use crate::ascii::{ascii_charsets, sample_glyph_8x8};
@@ -8,6 +11,71 @@ use crate::types::{
     EffectLayer, EffectParams, ImageFrame, PixelSortAxis, PixelSortKey, SlitScanMode,
     ThermalPalette, TintBlendMode,
 };
+
+/// Timing breakdown for a single enabled Post-FX layer in a profiled render.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectStageProfile {
+    pub layer_index: usize,
+    pub effect: String,
+    pub backend: String,
+    pub elapsed_ms: f64,
+}
+
+/// Stable snake_case identifier for any `EffectParams` variant.
+pub fn effect_params_kind(params: &EffectParams) -> &'static str {
+    match params {
+        EffectParams::EpsilonGlow { .. } => "epsilon_glow",
+        EffectParams::ChromaticAberration { .. } => "chromatic_aberration",
+        EffectParams::JpegGlitch { .. } => "jpeg_glitch",
+        EffectParams::Blur { .. } => "blur",
+        EffectParams::Sharpen { .. } => "sharpen",
+        EffectParams::Tint { .. } => "tint",
+        EffectParams::Lick { .. } => "lick",
+        EffectParams::StressRelief { .. } => "stress_relief",
+        EffectParams::PixelDisintegrate { .. } => "pixel_disintegrate",
+        EffectParams::CoronaPulse { .. } => "corona_pulse",
+        EffectParams::ScanlineMelt { .. } => "scanline_melt",
+        EffectParams::EchoTrail { .. } => "echo_trail",
+        EffectParams::AsciiOverlay { .. } => "ascii_overlay",
+        EffectParams::InkBleed { .. } => "ink_bleed",
+        EffectParams::Copyscan { .. } => "copyscan",
+        EffectParams::NtscVhs { .. } => "ntsc_vhs",
+        EffectParams::BlobTrack { .. } => "blob_track",
+        EffectParams::Displacement { .. } => "displacement",
+        EffectParams::Thermal { .. } => "thermal",
+        EffectParams::LowPoly { .. } => "low_poly",
+        EffectParams::PixelSort { .. } => "pixel_sort",
+        EffectParams::SlitScan { .. } => "slit_scan",
+        EffectParams::Datamosh { .. } => "datamosh",
+        EffectParams::FeedbackLoop { .. } => "feedback_loop",
+        EffectParams::Letterpress { .. } => "letterpress",
+        EffectParams::PigmentPool { .. } => "pigment_pool",
+        EffectParams::GraphiteDryBrush { .. } => "graphite_dry_brush",
+        EffectParams::PaperFoldEdge { .. } => "paper_fold_edge",
+        EffectParams::ScuffScratches { .. } => "scuff_scratches",
+        EffectParams::PrintWear { .. } => "print_wear",
+        EffectParams::Lenticular { .. } => "lenticular",
+        EffectParams::Diffraction { .. } => "diffraction",
+        EffectParams::CalciteSplit { .. } => "calcite_split",
+        EffectParams::FilmStock { .. } => "film_stock",
+        EffectParams::AnamorphicLens { .. } => "anamorphic_lens",
+        EffectParams::NoirAtmosphere { .. } => "noir_atmosphere",
+        EffectParams::HeatFracture { .. } => "heat_fracture",
+        EffectParams::DisplayOptics { .. } => "display_optics",
+        EffectParams::WaterCaustics { .. } => "water_caustics",
+        EffectParams::LiquidChrome { .. } => "liquid_chrome",
+        EffectParams::TopographicIsolines { .. } => "topographic_isolines",
+        EffectParams::DomainWarpedSmoke { .. } => "domain_warped_smoke",
+        EffectParams::CrumpledPaper { .. } => "crumpled_paper",
+        EffectParams::DitheredPosterize { .. } => "dithered_posterize",
+        EffectParams::ScanProcessor { .. } => "scan_processor",
+        EffectParams::CrtMonitor { .. } => "crt_monitor",
+        EffectParams::AnalogStudioChain { .. } => "analog_studio_chain",
+        EffectParams::SignalFaults { .. } => "signal_faults",
+        EffectParams::EngineLayer { .. } => "engine_layer",
+    }
+}
 
 /// Multi-frame video & audio context passed into time-sculpting FX (`SlitScan`, `Datamosh`, `FeedbackLoop`).
 #[derive(Debug, Clone, Copy)]
@@ -126,6 +194,61 @@ pub fn apply_effect_stack_with_sources(
     raw_source: Option<&ImageFrame>,
     prev_source_override: Option<&ImageFrame>,
 ) {
+    apply_effect_stack_with_sources_profiled(
+        frame,
+        stack,
+        frame_index,
+        total_frames,
+        grid_scale,
+        spatial_scale,
+        video_ctx,
+        raw_source,
+        prev_source_override,
+        None,
+    );
+}
+
+pub fn apply_effect_stack_with_sources_profiled(
+    frame: &mut ImageFrame,
+    stack: &[EffectLayer],
+    frame_index: u32,
+    total_frames: u32,
+    grid_scale: u32,
+    spatial_scale: f32,
+    video_ctx: Option<&VideoFrameContext<'_>>,
+    raw_source: Option<&ImageFrame>,
+    prev_source_override: Option<&ImageFrame>,
+    profile_out: Option<&mut Vec<EffectStageProfile>>,
+) {
+    apply_effect_stack_with_palette_profiled(
+        frame,
+        stack,
+        frame_index,
+        total_frames,
+        grid_scale,
+        spatial_scale,
+        video_ctx,
+        raw_source,
+        prev_source_override,
+        &[],
+        profile_out,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_effect_stack_with_palette_profiled(
+    frame: &mut ImageFrame,
+    stack: &[EffectLayer],
+    frame_index: u32,
+    total_frames: u32,
+    grid_scale: u32,
+    spatial_scale: f32,
+    video_ctx: Option<&VideoFrameContext<'_>>,
+    raw_source: Option<&ImageFrame>,
+    prev_source_override: Option<&ImageFrame>,
+    palette_ramp: &[[u8; 3]],
+    mut profile_out: Option<&mut Vec<EffectStageProfile>>,
+) {
     if stack.is_empty() {
         return;
     }
@@ -141,19 +264,64 @@ pub fn apply_effect_stack_with_sources(
         })
     });
     let s = spatial_scale.max(0.05);
-    for layer in stack {
-        if !layer.enabled {
-            continue;
-        }
-        let layer_mix = layer.mix.clamp(0.0, 1.0);
-        if layer_mix <= 1e-3 {
-            continue;
-        }
-        let before = if layer_mix < 0.999 {
-            Some(frame.rgba.clone())
-        } else {
-            None
+    let gpu_enabled = crate::gpu_bridge::should_use_gpu_for_size(frame.width, frame.height);
+    let segments = crate::gpu_bridge::plan_hybrid_effect_stack(
+        stack,
+        gpu_enabled,
+        crate::gpu_bridge::effect_supports_gpu,
+    );
+
+    for seg in segments {
+        let fallback_indices: Vec<usize> = match seg {
+            crate::gpu_bridge::StackSegment::GpuRun(indices) => {
+                #[cfg(feature = "gpu")]
+                {
+                    let seg_start = profile_out.as_ref().map(|_| Instant::now());
+                    match crate::gpu_bridge::run_gpu_effect_segment(
+                        frame,
+                        stack,
+                        &indices,
+                        frame_index,
+                        total_frames,
+                        s,
+                        video_ctx,
+                        palette_ramp,
+                    ) {
+                        Ok(()) => {
+                            if let (Some(out), Some(t0)) = (profile_out.as_deref_mut(), seg_start) {
+                                let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                                let per_layer = total_ms / (indices.len().max(1) as f64);
+                                for &li in &indices {
+                                    out.push(EffectStageProfile {
+                                        layer_index: li,
+                                        effect: effect_params_kind(&stack[li].params).to_string(),
+                                        backend: "gpu".to_string(),
+                                        elapsed_ms: per_layer,
+                                    });
+                                }
+                            }
+                            continue;
+                        }
+                        Err(_) => indices,
+                    }
+                }
+                #[cfg(not(feature = "gpu"))]
+                {
+                    indices
+                }
+            }
+            crate::gpu_bridge::StackSegment::CpuLayer(li) => vec![li],
         };
+
+        for layer_index in fallback_indices {
+            let layer = &stack[layer_index];
+            let layer_mix = layer.mix.clamp(0.0, 1.0);
+            let layer_start = profile_out.as_ref().map(|_| Instant::now());
+            let before = if layer_mix < 0.999 {
+                Some(frame.rgba.clone())
+            } else {
+                None
+            };
         match &layer.params {
             EffectParams::EpsilonGlow {
                 threshold,
@@ -341,6 +509,7 @@ pub fn apply_effect_stack_with_sources(
                 snow,
                 crt_curve,
                 step_frames,
+                carrier_comets,
             } => apply_ntsc_vhs(
                 frame,
                 frame_index,
@@ -353,6 +522,7 @@ pub fn apply_effect_stack_with_sources(
                 *snow,
                 *crt_curve,
                 *step_frames,
+                *carrier_comets,
                 s,
             ),
             EffectParams::BlobTrack {
@@ -634,6 +804,7 @@ pub fn apply_effect_stack_with_sources(
                 *refraction,
                 *angle,
                 *sheen,
+                (frame_index % total_frames.max(1)) as f32 / total_frames.max(1) as f32,
                 s,
             ),
             EffectParams::Diffraction {
@@ -770,6 +941,207 @@ pub fn apply_effect_stack_with_sources(
                 *angle,
                 s,
             ),
+            EffectParams::WaterCaustics {
+                intensity,
+                scale,
+                chromatic,
+                speed,
+                seed,
+            } => crate::surface_fx::apply_water_caustics(
+                frame,
+                *intensity,
+                *scale,
+                *chromatic,
+                *speed,
+                *seed,
+                frame_index,
+                total_frames,
+                s,
+            ),
+            EffectParams::LiquidChrome {
+                amount,
+                scale,
+                specular,
+                tint,
+                speed,
+                seed,
+            } => crate::surface_fx::apply_liquid_chrome(
+                frame,
+                *amount,
+                *scale,
+                *specular,
+                *tint,
+                *speed,
+                *seed,
+                frame_index,
+                total_frames,
+                s,
+            ),
+            EffectParams::TopographicIsolines {
+                levels,
+                line_width,
+                elevation_warp,
+                color,
+                speed,
+                mix,
+            } => crate::surface_fx::apply_topographic_isolines(
+                frame,
+                *levels,
+                *line_width,
+                *elevation_warp,
+                *color,
+                *speed,
+                *mix,
+                frame_index,
+                total_frames,
+                s,
+            ),
+            EffectParams::DomainWarpedSmoke {
+                density,
+                scale,
+                turbulence,
+                tint,
+                speed,
+                seed,
+            } => crate::surface_fx::apply_domain_warped_smoke(
+                frame,
+                *density,
+                *scale,
+                *turbulence,
+                *tint,
+                *speed,
+                *seed,
+                frame_index,
+                total_frames,
+            ),
+            EffectParams::CrumpledPaper {
+                depth,
+                scale,
+                light_angle,
+                sheen,
+                seed,
+            } => crate::surface_fx::apply_crumpled_paper(
+                frame,
+                *depth,
+                *scale,
+                *light_angle,
+                *sheen,
+                *seed,
+                s,
+            ),
+            EffectParams::DitheredPosterize {
+                levels,
+                dither_strength,
+                contour_bias,
+                mix,
+            } => crate::surface_fx::apply_dithered_posterize(
+                frame,
+                *levels,
+                *dither_strength,
+                *contour_bias,
+                *mix,
+            ),
+            EffectParams::ScanProcessor {
+                axis,
+                lines,
+                elevation,
+                tilt_x,
+                tilt_y,
+                line_width,
+                beam_glow,
+                occlusion,
+                color_mode,
+                bg_dim,
+            } => crate::analog_synth_fx::apply_scan_processor(
+                frame,
+                *axis,
+                *lines,
+                *elevation,
+                *tilt_x,
+                *tilt_y,
+                *line_width,
+                *beam_glow,
+                *occlusion,
+                *color_mode,
+                *bg_dim,
+                palette_ramp,
+                s,
+            ),
+            EffectParams::CrtMonitor {
+                bulge,
+                tilt_x,
+                tilt_y,
+                screen_size,
+                phosphor,
+                colour_fringe,
+                scanline_count,
+                roll_bar,
+                roll_speed,
+            } => crate::analog_synth_fx::apply_crt_monitor(
+                frame,
+                *bulge,
+                *tilt_x,
+                *tilt_y,
+                *screen_size,
+                *phosphor,
+                *colour_fringe,
+                *scanline_count,
+                *roll_bar,
+                *roll_speed,
+                frame_index,
+                total_frames,
+            ),
+            EffectParams::AnalogStudioChain {
+                tube_light,
+                tube_lag,
+                delay_outline,
+                colourizer,
+                sync_palette,
+                tape_copies,
+                carrier_comets,
+                tube_lines,
+                refilm_exposure,
+                lens_aperture,
+            } => crate::analog_synth_fx::apply_analog_studio_chain(
+                frame,
+                *tube_light,
+                *tube_lag,
+                *delay_outline,
+                *colourizer,
+                *sync_palette,
+                *tape_copies,
+                *carrier_comets,
+                *tube_lines,
+                *refilm_exposure,
+                *lens_aperture,
+                frame_index,
+                total_frames,
+                palette_ramp,
+                video_ctx,
+                s,
+            ),
+            EffectParams::SignalFaults {
+                mode,
+                amount,
+                scale,
+                angle,
+                speed,
+                seed,
+            } => crate::analog_synth_fx::apply_signal_faults(
+                frame,
+                *mode,
+                *amount,
+                *scale,
+                *angle,
+                *speed,
+                *seed,
+                frame_index,
+                total_frames,
+                s,
+            ),
+            // EngineLayer tracks are orchestrated directly by pipeline.rs (with access to
+            // pre-adjusted original source + full primary engines + CompositorBlend/Mask).
+            EffectParams::EngineLayer { .. } => {}
         }
         if let Some(orig) = before {
             let inv = 1.0 - layer_mix;
@@ -789,6 +1161,15 @@ pub fn apply_effect_stack_with_sources(
                     crate::cinema_fx::apply_film_gate(frame, *gate);
                 }
             }
+        }
+        if let (Some(out), Some(t0)) = (profile_out.as_deref_mut(), layer_start) {
+            out.push(EffectStageProfile {
+                layer_index,
+                effect: effect_params_kind(&layer.params).to_string(),
+                backend: "cpu".to_string(),
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            });
+        }
         }
     }
 }
@@ -2590,6 +2971,118 @@ pub fn apply_compositor_with_scale(
         });
 }
 
+pub fn composite_engine_layer_with_alpha(
+    layer_frame: &mut ImageFrame,
+    base: &ImageFrame,
+    cfg: &CompositorConfig,
+    spatial_scale: f32,
+) {
+    let has_transparency = layer_frame
+        .rgba
+        .chunks_exact(4)
+        .any(|px| px[3] < 255);
+    if !has_transparency {
+        apply_compositor_with_scale(layer_frame, base, cfg, spatial_scale);
+        return;
+    }
+    if layer_frame.width != base.width || layer_frame.height != base.height {
+        return;
+    }
+    let w = layer_frame.width as usize;
+    let h = layer_frame.height as usize;
+    let edge_step = (spatial_scale.max(0.05).round() as usize).max(1);
+    let opacity = cfg.opacity.clamp(0.0, 1.0);
+    let thresh = cfg.mask_threshold.clamp(0.0, 1.0);
+    let soft = cfg.mask_softness.clamp(0.02, 0.6);
+    let blend = cfg.blend;
+    let mask_mode = cfg.mask;
+    let invert = cfg.invert_mask;
+    let src_luma: Option<Vec<f32>> = if mask_mode != CompositorMask::None {
+        Some(
+            base.rgba
+                .par_chunks_exact(4)
+                .map(|px| luminance(px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0))
+                .collect(),
+        )
+    } else {
+        None
+    };
+    let src_rgba = base.rgba.as_slice();
+    let luma_ref = src_luma.as_deref();
+
+    layer_frame
+        .rgba
+        .par_chunks_exact_mut(w * 4)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            for x in 0..w {
+                let idx = (y * w + x) * 4;
+                let di = x * 4;
+                let sr = src_rgba[idx] as f32 / 255.0;
+                let sg = src_rgba[idx + 1] as f32 / 255.0;
+                let sb = src_rgba[idx + 2] as f32 / 255.0;
+                let sa = src_rgba[idx + 3] as f32 / 255.0;
+                let fr = out_row[di] as f32 / 255.0;
+                let fg = out_row[di + 1] as f32 / 255.0;
+                let fb = out_row[di + 2] as f32 / 255.0;
+                let fa = out_row[di + 3] as f32 / 255.0;
+
+                let mut mask_val = match mask_mode {
+                    CompositorMask::None => 1.0,
+                    CompositorMask::Highlights => {
+                        let l = luma_ref.unwrap()[y * w + x];
+                        let t = ((l - (thresh - soft)) / (2.0 * soft)).clamp(0.0, 1.0);
+                        t * t * (3.0 - 2.0 * t)
+                    }
+                    CompositorMask::Shadows => {
+                        let l = 1.0 - luma_ref.unwrap()[y * w + x];
+                        let t = ((l - (thresh - soft)) / (2.0 * soft)).clamp(0.0, 1.0);
+                        t * t * (3.0 - 2.0 * t)
+                    }
+                    CompositorMask::Edges => {
+                        let lum = luma_ref.unwrap();
+                        let xm = x.saturating_sub(edge_step);
+                        let xp = (x + edge_step).min(w - 1);
+                        let ym = y.saturating_sub(edge_step);
+                        let yp = (y + edge_step).min(h - 1);
+                        let gx = -lum[ym * w + xm] + lum[ym * w + xp]
+                            - 2.0 * lum[y * w + xm] + 2.0 * lum[y * w + xp]
+                            - lum[yp * w + xm] + lum[yp * w + xp];
+                        let gy = -lum[ym * w + xm] - 2.0 * lum[ym * w + x] - lum[ym * w + xp]
+                            + lum[yp * w + xm] + 2.0 * lum[yp * w + x] + lum[yp * w + xp];
+                        let mag = ((gx * gx + gy * gy).sqrt() * 0.5).clamp(0.0, 1.0);
+                        let t = ((mag - (thresh * 0.5 - soft * 0.5)) / soft).clamp(0.0, 1.0);
+                        t * t * (3.0 - 2.0 * t)
+                    }
+                };
+                if invert && mask_mode != CompositorMask::None {
+                    mask_val = 1.0 - mask_val;
+                }
+                let eff = (opacity * mask_val * fa).clamp(0.0, 1.0);
+                let (br, bg, bb) = match blend {
+                    CompositorBlend::Normal => (fr, fg, fb),
+                    CompositorBlend::Multiply => (sr * fr, sg * fg, sb * fb),
+                    CompositorBlend::Screen => (
+                        1.0 - (1.0 - sr) * (1.0 - fr),
+                        1.0 - (1.0 - sg) * (1.0 - fg),
+                        1.0 - (1.0 - sb) * (1.0 - fb),
+                    ),
+                    CompositorBlend::Overlay => (overlay_ch(sr, fr), overlay_ch(sg, fg), overlay_ch(sb, fb)),
+                    CompositorBlend::Difference => ((sr - fr).abs(), (sg - fg).abs(), (sb - fb).abs()),
+                    CompositorBlend::Exclusion => (
+                        sr + fr - 2.0 * sr * fr,
+                        sg + fg - 2.0 * sg * fg,
+                        sb + fb - 2.0 * sb * fb,
+                    ),
+                };
+                out_row[di] = ((sr * (1.0 - eff) + br.clamp(0.0, 1.0) * eff) * 255.0).round() as u8;
+                out_row[di + 1] = ((sg * (1.0 - eff) + bg.clamp(0.0, 1.0) * eff) * 255.0).round() as u8;
+                out_row[di + 2] = ((sb * (1.0 - eff) + bb.clamp(0.0, 1.0) * eff) * 255.0).round() as u8;
+                out_row[di + 3] = ((sa + eff * (1.0 - sa)).clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        });
+}
+
 #[inline]
 fn ntsc_hash(a: u32, b: u32, seed: u32) -> f32 {
     let mut x = a
@@ -2635,6 +3128,7 @@ fn apply_ntsc_vhs(
     snow: f32,
     crt_curve: f32,
     step_frames: u32,
+    carrier_comets: f32,
     s: f32,
 ) {
     let bleed = chroma_bleed.clamp(0.0, 1.0);
@@ -2644,6 +3138,7 @@ fn apply_ntsc_vhs(
     let head = head_switch.clamp(0.0, 1.0);
     let snow_amt = snow.clamp(0.0, 1.0);
     let curve = crt_curve.clamp(0.0, 1.0);
+    let comets = carrier_comets.clamp(0.0, 1.0);
 
     if bleed <= 0.001
         && ring <= 0.001
@@ -2652,6 +3147,7 @@ fn apply_ntsc_vhs(
         && head <= 0.001
         && snow_amt <= 0.001
         && curve <= 0.001
+        && comets <= 0.001
     {
         return;
     }
@@ -2855,6 +3351,41 @@ fn apply_ntsc_vhs(
                             * snow_amt
                             * gate;
                         yv = (yv + n).clamp(0.0, 1.0);
+                    }
+                }
+
+                // FM carrier-loss comets shooting rightward off steep bright edges
+                if comets > 0.001 {
+                    let comet_step = (2.75 * res_scale).max(1.0);
+                    let mut best_comet = 0.0f32;
+                    let mut best_decay = 0.0f32;
+                    for k in 1..=16usize {
+                        let back = (k as f32 * comet_step).round() as usize;
+                        if back > x {
+                            break;
+                        }
+                        let xk = x - back;
+                        let xk_prev = xk.saturating_sub(d1);
+                        let yk = y_ch[xk];
+                        let edge = yk - y_ch[xk_prev];
+                        if yk > 0.52 && edge > 0.14 {
+                            let trigger = ntsc_hash(vhs_row, (xk as f32 / s).floor() as u32, stepped.wrapping_add(733));
+                            if trigger < 0.25 + 0.70 * comets {
+                                let t_c = k as f32 / 16.0;
+                                let decay = (-t_c * (3.6 - 1.5 * comets)).exp();
+                                let strength = ((edge - 0.14) * 2.4).min(1.0) * comets * decay;
+                                if strength > best_comet {
+                                    best_comet = strength;
+                                    best_decay = t_c;
+                                }
+                            }
+                        }
+                    }
+                    if best_comet > 0.005 {
+                        let core = (1.0 - best_decay * 2.2).clamp(0.0, 1.0);
+                        yv = (yv + best_comet * (0.72 + 0.28 * core)).clamp(0.0, 1.0);
+                        iv += best_comet * 0.34 * (1.0 - core * 0.75);
+                        qv += best_comet * 0.14 * (1.0 - core * 0.75);
                     }
                 }
 

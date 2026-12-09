@@ -497,16 +497,120 @@ pub fn generate_plotter_drawing_with_palette(
         PlotterAlgorithm::SquiggleSpiral => {
             generate_squiggle_spiral(adjusted, w, h, cfg, &resolved, quantize_mode, s)
         }
+        PlotterAlgorithm::ScanLines => {
+            generate_scan_lines(adjusted, w, h, cfg, &resolved, quantize_mode, s)
+        }
     };
 
     if matches!(
         cfg.algorithm,
-        PlotterAlgorithm::LineRaster | PlotterAlgorithm::FlowField
+        PlotterAlgorithm::LineRaster | PlotterAlgorithm::FlowField | PlotterAlgorithm::ScanLines
     ) {
         drawing.optimize_stroke_order();
     }
     drawing.apply_draw_progress(cfg.draw_progress);
     drawing
+}
+
+/// 5. Rutt-Etra / Joy Division Scanline Relief (5th AxiDraw Vector Mode).
+/// Deflects horizontal scanlines upward by local luminance/ink density with true front-to-back
+/// hidden-line horizon occlusion and Palette Bank pen segmentation.
+fn generate_scan_lines(
+    pixels: &[[f32; 4]],
+    w: usize,
+    h: usize,
+    cfg: &PlotterConfig,
+    resolved: &ResolvedPlotterColors,
+    quantize_mode: QuantizeMode,
+    s: f32,
+) -> VectorDrawing {
+    let wf = w as f32;
+    let hf = h as f32;
+    let spacing = (cfg.spacing.clamp(3.0, 32.0) * s).max(2.0);
+    let base_min = cfg.min_stroke.clamp(0.2, 4.0);
+    let stroke_w = ((base_min + cfg.max_stroke.clamp(base_min, 12.0)) * 0.5) * s;
+    let thresh = cfg.threshold.clamp(0.0, 0.9);
+    let elev_px = (0.28 + cfg.curvature.clamp(0.0, 1.0) * 1.45) * (hf * 0.14);
+    let step_x = (spacing * 0.42).clamp((2.0 * s).max(1.0), (6.0 * s).max(2.0));
+    let cols = ((wf / step_x).ceil() as usize).max(2);
+    let rows = ((hf / spacing).round() as usize).clamp(12, 260);
+
+    // Front-to-back horizon array: tracks highest (smallest Y) foreground ridge drawn at each column
+    let mut horizon = vec![hf + 64.0f32; cols];
+    let mut polylines: Vec<PlotterPolyline> = Vec::with_capacity(rows * 2);
+
+    // Scan bottom-to-top so foreground ridges naturally occlude background scanlines
+    for row_idx in (0..rows).rev() {
+        let base_y = ((row_idx as f32 + 0.5) / rows as f32) * (hf - 1.0);
+        let mut cur_pts: Vec<[f32; 2]> = Vec::new();
+        let mut cur_col = resolved.mono_ink;
+
+        for c in 0..cols {
+            let x = ((c as f32) / (cols - 1) as f32) * (wf - 1.0);
+            let xi = (x.round() as usize).min(w - 1);
+            let yi = (base_y.round() as usize).min(h - 1);
+            let p = pixels[yi * w + xi];
+            let lum = luminance(p[0], p[1], p[2]);
+            let signal = if cfg.invert_tone { lum } else { 1.0 - lum };
+            let active = signal >= thresh * 0.45 && p[3] > 0.1;
+
+            let y_proj = (base_y - signal * elev_px).clamp(0.0, hf - 1.0);
+            let visible = y_proj <= horizon[c];
+            if y_proj < horizon[c] {
+                horizon[c] = y_proj;
+            }
+
+            if active && visible {
+                let sampled_u8 = [
+                    (p[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (p[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (p[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                ];
+                let col = pick_stroke_color(cfg, resolved, quantize_mode, sampled_u8);
+                if !cur_pts.is_empty() && col != cur_col {
+                    cur_pts.push([x, y_proj]);
+                    if cur_pts.len() >= 2 {
+                        polylines.push(PlotterPolyline {
+                            points: std::mem::take(&mut cur_pts),
+                            stroke_width: stroke_w,
+                            color: cur_col,
+                        });
+                    }
+                    cur_pts.push([x, y_proj]);
+                    cur_col = col;
+                } else {
+                    if cur_pts.is_empty() {
+                        cur_col = col;
+                    }
+                    cur_pts.push([x, y_proj]);
+                }
+            } else if cur_pts.len() >= 2 {
+                polylines.push(PlotterPolyline {
+                    points: std::mem::take(&mut cur_pts),
+                    stroke_width: stroke_w,
+                    color: cur_col,
+                });
+            } else {
+                cur_pts.clear();
+            }
+        }
+
+        if cur_pts.len() >= 2 {
+            polylines.push(PlotterPolyline {
+                points: cur_pts,
+                stroke_width: stroke_w,
+                color: cur_col,
+            });
+        }
+    }
+
+    VectorDrawing {
+        width: w as u32,
+        height: h as u32,
+        bg_color: resolved.bg_color,
+        polylines,
+        circles: Vec::new(),
+    }
 }
 
 /// 1. Variable-Width & Wavy Line Raster (DrawingBot / copperplate engraving style).

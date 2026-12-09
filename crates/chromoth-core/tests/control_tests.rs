@@ -1,6 +1,7 @@
 use chromoth_core::{
-    apply_config_patch, build_effect_layer, engine_schema_json, AlgorithmId, EffectParams,
-    PipelineConfig, RenderMode,
+    apply_config_patch, build_effect_layer, engine_schema_json, AlgorithmId, AnalogSynthMode,
+    CmykScreenMode, EffectParams, EngineTrackSource, LenticularMode, MosaicStyle, PipelineConfig,
+    PlotterAlgorithm, RenderMode, ScanAxis, ScanColorMode, SignalFaultMode,
 };
 use serde_json::json;
 
@@ -55,7 +56,7 @@ fn schema_exposes_full_agent_capabilities() {
     assert_eq!(schema["algorithms"].as_array().unwrap().len(), 67);
     assert_eq!(schema["asciiCharsets"].as_array().unwrap().len(), 48);
     assert_eq!(schema["temporalPatterns"].as_array().unwrap().len(), 9);
-    assert_eq!(schema["effectKinds"].as_array().unwrap().len(), 38);
+    assert_eq!(schema["effectKinds"].as_array().unwrap().len(), 49);
     assert_eq!(schema["generatorKinds"].as_array().unwrap().len(), 6);
     assert_eq!(schema["builtinPalettes"].as_array().unwrap().len(), 24);
     assert_eq!(schema["filmStockLooks"].as_array().unwrap().len(), 7);
@@ -64,4 +65,53 @@ fn schema_exposes_full_agent_capabilities() {
     assert_eq!(schema["noirAtmosphereModes"].as_array().unwrap().len(), 5);
     assert_eq!(schema["heatFractureModes"].as_array().unwrap().len(), 3);
     assert_eq!(schema["displayOpticsModes"].as_array().unwrap().len(), 5);
+    assert_eq!(schema["renderModes"].as_array().unwrap().len(), 9);
+    assert_eq!(schema["plotterAlgorithms"].as_array().unwrap().len(), 5);
+    assert_eq!(schema["builtinPresets"].as_array().unwrap().len(), 55);
+}
+
+#[test]
+fn v040_schema_enums_and_effect_kinds_roundtrip_serde() {
+    let schema = engine_schema_json();
+
+    fn assert_enum_list<T: serde::de::DeserializeOwned + serde::Serialize>(
+        schema: &serde_json::Value,
+        key: &str,
+    ) {
+        let arr = schema[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("missing schema array '{key}'"));
+        assert!(!arr.is_empty(), "empty schema array '{key}'");
+        for item in arr {
+            let parsed: T = serde_json::from_value(item.clone())
+                .unwrap_or_else(|e| panic!("schema '{key}' entry {item} failed deserialize: {e}"));
+            let roundtrip = serde_json::to_value(&parsed).unwrap();
+            assert_eq!(&roundtrip, item, "schema '{key}' entry roundtrip mismatch");
+        }
+    }
+
+    assert_enum_list::<RenderMode>(&schema, "renderModes");
+    assert_enum_list::<PlotterAlgorithm>(&schema, "plotterAlgorithms");
+    assert_enum_list::<LenticularMode>(&schema, "lenticularModes");
+    assert_enum_list::<AnalogSynthMode>(&schema, "analogSynthModes");
+    assert_enum_list::<CmykScreenMode>(&schema, "cmykScreenModes");
+    assert_enum_list::<MosaicStyle>(&schema, "mosaicStyles");
+    assert_enum_list::<EngineTrackSource>(&schema, "engineTrackSources");
+    assert_enum_list::<ScanAxis>(&schema, "scanAxes");
+    assert_enum_list::<ScanColorMode>(&schema, "scanColorModes");
+    assert_enum_list::<SignalFaultMode>(&schema, "signalFaultModes");
+
+    for kind in schema["effectKinds"].as_array().unwrap() {
+        let kind_str = kind.as_str().unwrap();
+        build_effect_layer(kind_str, format!("test_{kind_str}"), None)
+            .unwrap_or_else(|e| panic!("effectKinds entry '{kind_str}' failed to build: {e}"));
+    }
+
+    let svg_mode: chromoth_core::SvgExportMode =
+        serde_json::from_value(json!({ "mode": "mosaic_polygons" })).unwrap();
+    assert_eq!(svg_mode, chromoth_core::SvgExportMode::MosaicPolygons);
+
+    let batch_fmt: chromoth_core::BatchOutputFormat =
+        serde_json::from_value(json!({ "format": "svg_mosaic" })).unwrap();
+    assert_eq!(batch_fmt, chromoth_core::BatchOutputFormat::SvgMosaic);
 }

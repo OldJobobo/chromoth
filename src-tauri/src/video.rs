@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::thread::JoinHandle;
 
-use chromoth_core::{encode_png_bytes, AudioFrameEnvelope, ImageFrame};
+use chromoth_core::{
+    build_rawvideo_mp4_ffmpeg_command, encode_png_bytes, AudioFrameEnvelope, HwEncodeMode,
+    ImageFrame,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone)]
@@ -138,10 +141,20 @@ fn probe_video_stream(path: &Path) -> Result<(u32, u32, f32), String> {
 const MAX_VIDEO_DECODE_BYTES_DEFAULT: usize = 512 * 1024 * 1024; // 512 MiB
 const MAX_VIDEO_DECODE_BYTES_EXPERT: usize = 1536 * 1024 * 1024; // 1.5 GiB
 
-/// Decodes video frames into RGBA8 frames via piped `ffmpeg` with concurrent stderr draining.
-/// Enforces both frame-count and resident-memory byte budgets unless overridden safely.
 pub fn decode_video_frames(path: &Path, expert_mode: bool) -> Result<DecodedVideo, String> {
-    let (src_w, src_h, fps) = probe_video_stream(path)?;
+    let probed = probe_video_stream(path)?;
+    match decode_video_frames_inner(path, probed, expert_mode, true) {
+        Ok(v) => Ok(v),
+        Err(_hw_err) => decode_video_frames_inner(path, probed, expert_mode, false),
+    }
+}
+
+fn decode_video_frames_inner(
+    path: &Path,
+    (src_w, src_h, fps): (u32, u32, f32),
+    expert_mode: bool,
+    try_hwaccel: bool,
+) -> Result<DecodedVideo, String> {
     let max_dim: u32 = if expert_mode { 1920 } else { 960 };
     let max_frames_cfg: usize = if expert_mode { 1200 } else { 240 };
     let byte_budget: usize = if expert_mode {
@@ -173,8 +186,13 @@ pub fn decode_video_frames(path: &Path, expert_mode: bool) -> Result<DecodedVide
     let max_frames = (byte_budget / frame_bytes).max(1).min(max_frames_cfg);
 
     let vf = format!("scale={out_w}:{out_h}:flags=bilinear");
-    let mut child = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-v", "error"]);
+    if try_hwaccel {
+        cmd.args(["-hwaccel", "auto"]);
+    }
+    let mut child = cmd
+        .arg("-i")
         .arg(ffmpeg_file_arg(path))
         .args([
             "-vf",
@@ -454,12 +472,24 @@ fn is_chromoth_sequence_frame_name(name: &str) -> bool {
 }
 
 impl AnimationStreamEncoder {
+    #[allow(dead_code)]
     pub fn start(
         width: u32,
         height: u32,
         fps: f32,
         out_path: &Path,
         format: AnimationExportFormat,
+    ) -> Result<Self, String> {
+        Self::start_with_hw(width, height, fps, out_path, format, HwEncodeMode::Auto)
+    }
+
+    pub fn start_with_hw(
+        width: u32,
+        height: u32,
+        fps: f32,
+        out_path: &Path,
+        format: AnimationExportFormat,
+        hw_encode: HwEncodeMode,
     ) -> Result<Self, String> {
         if format == AnimationExportFormat::PngSequence {
             std::fs::create_dir_all(out_path)
@@ -545,45 +575,41 @@ impl AnimationStreamEncoder {
             }
         }
 
-        let mut cmd = Command::new("ffmpeg");
-        cmd.args([
-            "-y",
-            "-v",
-            "error",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgba",
-            "-s",
-            &size_arg,
-            "-r",
-            &fps_str,
-            "-i",
-            "-",
-        ]);
-
-        match format {
+        let mut cmd = match format {
             AnimationExportFormat::Mp4 => {
                 let vf = format!("pad={even_w}:{even_h}:0:0:black");
-                cmd.args([
-                    "-vf",
+                let (c, _enc) = build_rawvideo_mp4_ffmpeg_command(
+                    width,
+                    height,
+                    even_w,
+                    even_h,
+                    &fps_str,
                     &vf,
-                    "-c:v",
-                    "libx264",
-                    "-crf",
-                    "16",
-                    "-preset",
+                    16,
                     "medium",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-movflags",
-                    "+faststart",
-                ])
-                .arg(&temp_path);
+                    None,
+                    hw_encode,
+                    &temp_path,
+                );
+                c
             }
             AnimationExportFormat::Webm => {
+                let mut c = Command::new("ffmpeg");
                 let vf = format!("pad={even_w}:{even_h}:0:0:black");
-                cmd.args([
+                c.args([
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgba",
+                    "-s",
+                    &size_arg,
+                    "-r",
+                    &fps_str,
+                    "-i",
+                    "-",
                     "-vf",
                     &vf,
                     "-c:v",
@@ -596,16 +622,32 @@ impl AnimationStreamEncoder {
                     "yuv420p",
                 ])
                 .arg(&temp_path);
+                c
             }
             AnimationExportFormat::Gif => {
-                cmd.args([
+                let mut c = Command::new("ffmpeg");
+                c.args([
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgba",
+                    "-s",
+                    &size_arg,
+                    "-r",
+                    &fps_str,
+                    "-i",
+                    "-",
                     "-filter_complex",
                     "[0:v] split [a][b];[a] palettegen=stats_mode=diff [p];[b][p] paletteuse=dither=none",
                 ])
                 .arg(&temp_path);
+                c
             }
             AnimationExportFormat::PngSequence => unreachable!(),
-        }
+        };
 
         let mut child = cmd
             .stdin(Stdio::piped())
@@ -1126,6 +1168,45 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "re-export must preserve existing destination file mode");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffmpeg_mp4_hardware_auto_and_software_fallback_both_encode_and_decode() {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "chromoth_video_hw_test_{}_{}",
+            std::process::id(),
+            ts
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let frame = ImageFrame::new(256, 144, vec![120u8; 256 * 144 * 4]).unwrap();
+
+        for (label, mode) in [("auto", HwEncodeMode::Auto), ("off", HwEncodeMode::Off)] {
+            let dest = dir.join(format!("clip_{label}.mp4"));
+            let mut enc = AnimationStreamEncoder::start_with_hw(
+                256,
+                144,
+                24.0,
+                &dest,
+                AnimationExportFormat::Mp4,
+                mode,
+            )
+            .unwrap();
+            for _ in 0..4 {
+                enc.write_frame(&frame).unwrap();
+            }
+            let bytes = enc.finish().unwrap();
+            assert!(bytes > 0, "expected non-empty MP4 for mode={label}");
+            let decoded = decode_video_frames(&dest, false).unwrap();
+            assert_eq!(decoded.frames.len(), 4);
+            assert_eq!(decoded.frames[0].width, 256);
+            assert_eq!(decoded.frames[0].height, 144);
         }
 
         let _ = std::fs::remove_dir_all(&dir);
