@@ -3036,3 +3036,132 @@ body.is-scrubbing {
   background: rgba(255, 255, 255, 0.12);
   color: var(--text-primary);
 }
+
+/* --- Live Print Marks & Bleed Preview Sheet + Popover --- */
+.vp-print-sheet {
+  position: relative;
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  box-shadow:
+    0 24px 72px rgba(0, 0, 0, 0.78),
+    0 0 0 1px rgba(255, 255, 255, 0.12);
+  pointer-events: auto;
+  overflow: hidden;
+}
+
+.vp-bleed-canvas {
+  position: absolute;
+  display: block;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.vp-bleed-canvas.pixelated {
+  image-rendering: pixelated;
+}
+
+.canvas-frame.is-in-sheet {
+  box-shadow: none;
+  background: transparent;
+  z-index: 2;
+}
+
+.vp-print-marks-svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.vp-marks-popover {
+  position: absolute;
+  top: 44px;
+  right: 12px;
+  width: 278px;
+  background: rgba(19, 22, 28, 0.96);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--rack-border-hi);
+  border-radius: 7px;
+  padding: 9px 10px;
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.78);
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-family: var(--font-rack);
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.vp-marks-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-primary);
+}
+
+.vp-marks-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vp-marks-row.vp-marks-inline {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.vp-marks-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--acid);
+  margin: 0;
+}
+
+.vp-marks-lbl {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.vp-marks-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.vp-marks-swatches {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.vp-marks-swatch {
+  width: 18px;
+  height: 16px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+  padding: 0;
+}
+
+.vp-marks-swatch.is-active {
+  border-color: var(--acid);
+  box-shadow: 0 0 0 1.5px var(--acid);
+}
+
+.vp-marks-meta {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  padding-top: 5px;
+  font-variant-numeric: tabular-nums;
+}

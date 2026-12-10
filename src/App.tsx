@@ -15,6 +15,7 @@ import { SignalChainBar } from "./components/SignalChainBar";
 import { TimelineDock } from "./components/TimelineDock";
 import { Viewport } from "./components/Viewport";
 import { effectiveLoopBlend, snapConfigToSeamlessLoop } from "./lib/loopUtils";
+import { isPrintMarksActive } from "./lib/printMarksLayout";
 import { resizeTimelineTracksWithFades } from "./lib/ditherFade";
 import {
   cancelAnimationExport,
@@ -81,6 +82,7 @@ import type {
   PipelineConfig,
   Preset,
   PreviewQualityTier,
+  PrintMarksConfig,
   RenderPreviewResponse,
   RgbTriple,
   RisoInkSpec,
@@ -759,6 +761,15 @@ export function App() {
 
   const [isRendering, setIsRendering] = useState(false);
   const [splitCompare, setSplitCompare] = useState(false);
+  const [printMarksEnabled, setPrintMarksEnabled] = useState(false);
+  const [printMarks, setPrintMarks] = useState<PrintMarksConfig>({
+    cropMarks: "japanese_tonbo",
+    bleedMm: 3,
+    dpi: 300,
+    registrationMarks: true,
+    showTrimBox: true,
+    paperColor: [255, 255, 255],
+  });
   const [showExport, setShowExport] = useState(false);
   const [showAnimExport, setShowAnimExport] = useState(false);
   const [showBatch, setShowBatch] = useState(false);
@@ -1794,7 +1805,12 @@ export function App() {
   const exportInFlightRef = useRef(false);
 
   const handleExport = useCallback(
-    async (format: ExportFormat, upscaleFactor: number, closeModalOnSuccess = true) => {
+    async (
+      format: ExportFormat,
+      upscaleFactor: number,
+      closeModalOnSuccess = true,
+      printMarks?: PrintMarksConfig | null
+    ) => {
       if (!source || exportInFlightRef.current) return;
       const modalSession = exportModalSessionRef.current;
       exportInFlightRef.current = true;
@@ -1810,6 +1826,7 @@ export function App() {
           format,
           upscaleFactor,
           frameIndex: currentFrameRef.current,
+          printMarks: printMarks ?? null,
         });
         if (closeModalOnSuccess && exportModalSessionRef.current === modalSession) {
           setShowExport(false);
@@ -2343,6 +2360,7 @@ export function App() {
         busyAction={isAnimExporting ? "anim_export" : isStillExporting ? "export" : busyAction}
         lastAnimExport={lastAnimExport}
         animExportProgress={animExportProgress}
+        printMarksEnabled={printMarksEnabled}
         onFocusModule={handleFocusModule}
         onToggleGenerator={handleToggleGenerator}
         onToggleEffectEnabled={handleToggleEffectEnabled}
@@ -2359,8 +2377,29 @@ export function App() {
         onNewGeneratorCanvas={() => void handleNewGeneratorCanvas()}
         onOpenPresets={() => setShowPresets(true)}
         onOpenExport={openExportStudio}
-        onQuickExportPng={() => void handleExport({ format: "png" }, 1, false)}
-        onQuickExportSvg={(mode) => void handleExportSvg(mode, false)}
+        onQuickExportPng={() =>
+          void handleExport(
+            { format: "png" },
+            1,
+            false,
+            printMarksEnabled && isPrintMarksActive(printMarks) ? printMarks : null
+          )
+        }
+        onQuickExportSvg={(mode) =>
+          void handleExportSvg(
+            mode.mode === "riso_plates" && printMarksEnabled
+              ? {
+                  mode: "riso_plates",
+                  registrationMarks: printMarks.registrationMarks,
+                  cropMarks: printMarks.cropMarks,
+                  bleedMm: printMarks.bleedMm,
+                  dpi: printMarks.dpi,
+                  showTrimBox: printMarks.showTrimBox,
+                }
+              : mode,
+            false
+          )
+        }
         onExportAsciiTxt={() => void handleExportAsciiTxt()}
         onOpenAnimExport={() => setShowAnimExport(true)}
         onQuickReExportAnim={handleQuickReExportAnim}
@@ -2402,6 +2441,10 @@ export function App() {
             currentFrame={currentFrame}
             totalFrames={config.timeline.totalFrames}
             externalDragOver={isNativeDragOver}
+            printMarks={printMarks}
+            printMarksEnabled={printMarksEnabled}
+            onTogglePrintMarksEnabled={() => setPrintMarksEnabled((v) => !v)}
+            onChangePrintMarks={setPrintMarks}
             onToggleSplit={() => setSplitCompare((v) => !v)}
             onChangePreviewTier={(tier) => setPreviewTier(tier)}
             onTogglePerfPopover={() => setPerfPopoverOpen((v) => !v)}
@@ -2565,12 +2608,16 @@ export function App() {
         <ExportModal
           source={source}
           isExporting={isStillExporting}
+          printMarks={printMarks}
+          printMarksEnabled={printMarksEnabled}
+          onChangePrintMarks={setPrintMarks}
+          onTogglePrintMarksEnabled={() => setPrintMarksEnabled((v) => !v)}
           onClose={() => setShowExport(false)}
           onSwitchToVideo={() => {
             setShowExport(false);
             setShowAnimExport(true);
           }}
-          onExportRaster={(f, u) => void handleExport(f, u)}
+          onExportRaster={(f, u, pm) => void handleExport(f, u, true, pm)}
           onExportSvg={(m) => void handleExportSvg(m)}
           onExportAsciiTxt={() => handleExportAsciiTxt()}
         />

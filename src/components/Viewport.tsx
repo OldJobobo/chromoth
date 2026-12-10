@@ -4,6 +4,7 @@ import {
   ChevronRight,
   ChevronUp,
   Columns2,
+  Crop,
   Film,
   Maximize2,
   Minus,
@@ -15,12 +16,21 @@ import {
   Plus,
 } from "lucide-react";
 import type {
+  CropMarkStyle,
   GpuBackendInfo,
   PreviewQualityTier,
+  PrintMarksConfig,
   RenderPreviewResponse,
+  RgbTriple,
   SampleFootageDescriptor,
   SourceInfo,
 } from "../types";
+import {
+  buildPrintMarksSvgGeometry,
+  computePrintSheetLayout,
+  isPrintMarksActive,
+} from "../lib/printMarksLayout";
+import { useDismissablePopover } from "../lib/useDismissableLayer";
 import {
   computeFitTransform,
   computeSplitRatio,
@@ -46,6 +56,10 @@ interface ViewportProps {
   currentFrame: number;
   totalFrames: number;
   externalDragOver?: boolean;
+  printMarks: PrintMarksConfig;
+  printMarksEnabled: boolean;
+  onTogglePrintMarksEnabled: () => void;
+  onChangePrintMarks: (updater: (prev: PrintMarksConfig) => PrintMarksConfig) => void;
   onToggleSplit: () => void;
   onChangePreviewTier: (tier: PreviewQualityTier) => void;
   onTogglePerfPopover: () => void;
@@ -78,6 +92,10 @@ export function Viewport({
   currentFrame,
   totalFrames,
   externalDragOver = false,
+  printMarks,
+  printMarksEnabled,
+  onTogglePrintMarksEnabled,
+  onChangePrintMarks,
   onToggleSplit,
   onChangePreviewTier,
   onTogglePerfPopover,
@@ -97,9 +115,13 @@ export function Viewport({
   const splitCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const outBufferCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const origBufferCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bleedCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const origImgRef = useRef<HTMLImageElement | null>(null);
   const outImgRef = useRef<HTMLImageElement | null>(null);
+  const mainImgRef = useRef<HTMLImageElement | null>(null);
   const splitHandleRef = useRef<HTMLDivElement | null>(null);
+  const marksBtnRef = useRef<HTMLButtonElement | null>(null);
+  const marksPopoverRef = useRef<HTMLDivElement | null>(null);
   const splitRatioRef = useRef(0.5);
   const splitRafRef = useRef<number | null>(null);
 
@@ -112,6 +134,25 @@ export function Viewport({
   const [splitRatio, setSplitRatio] = useState(0.5);
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
   const [isFileDragOver, setIsFileDragOver] = useState(false);
+  const [showMarksPopover, setShowMarksPopover] = useState(false);
+
+  const sheetActive = Boolean(source && printMarksEnabled && isPrintMarksActive(printMarks));
+  const sheetLayout =
+    source && sheetActive
+      ? computePrintSheetLayout(source.width, source.height, printMarks)
+      : null;
+  const svgGeom = sheetLayout ? buildPrintMarksSvgGeometry(sheetLayout, printMarks) : null;
+
+  useDismissablePopover({
+    open: showMarksPopover,
+    onClose: () => setShowMarksPopover(false),
+    isInside: (target) =>
+      target instanceof Node &&
+      Boolean(
+        marksBtnRef.current?.contains(target) || marksPopoverRef.current?.contains(target)
+      ),
+    returnFocusRef: marksBtnRef,
+  });
 
   const panStartRef = useRef<{
     pointerId: number;
@@ -128,20 +169,32 @@ export function Viewport({
     const el = containerRef.current;
     if (!el || !source) return;
     const rect = el.getBoundingClientRect();
+    const fitW = sheetLayout ? sheetLayout.totalW : source.width;
+    const fitH = sheetLayout ? sheetLayout.totalH : source.height;
+    // Reserve breathing margin so floating top HUD pills never crowd the canvas
     setTransform(
       computeFitTransform(
         { width: rect.width, height: rect.height },
-        { width: source.width, height: source.height },
+        { width: fitW, height: fitH },
         36
       )
     );
-  }, [source]);
+  }, [source, sheetLayout?.totalW, sheetLayout?.totalH]);
 
+  // Auto-fit when a new source image is loaded, print sheet toggles, or rack/timeline changes
   useEffect(() => {
     if (!source) return;
     const id = window.requestAnimationFrame(() => fitToViewport());
     return () => window.cancelAnimationFrame(id);
-  }, [source?.sourceId, showRack, rackLayout, showTimeline, fitToViewport]);
+  }, [
+    source?.sourceId,
+    showRack,
+    rackLayout,
+    showTimeline,
+    sheetLayout?.totalW,
+    sheetLayout?.totalH,
+    fitToViewport,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -155,7 +208,7 @@ export function Viewport({
       }
       if (
         document.querySelector(
-          ".modal-backdrop, .pb-popover, .rk-up-popover, .tl-dd-menu, .tl-add-menu"
+          ".modal-backdrop, .pb-popover, .rk-up-popover, .vp-marks-popover, .tl-dd-menu, .tl-add-menu"
         )
       ) {
         return;
@@ -175,7 +228,11 @@ export function Viewport({
     if (!el) return;
     const onNativeWheel = (e: WheelEvent) => {
       if (!source) return;
-      if ((e.target as HTMLElement | null)?.closest(".vp-float-tl, .vp-float-tr, .vp-float-bl, .vp-float-br")) {
+      if (
+        (e.target as HTMLElement | null)?.closest(
+          ".vp-float-tl, .vp-float-tr, .vp-float-bl, .vp-float-br, .vp-marks-popover"
+        )
+      ) {
         return;
       }
       e.preventDefault();
@@ -202,7 +259,7 @@ export function Viewport({
     if (e.button !== 0 || isDraggingSplit) return;
     if (
       (e.target as HTMLElement | null)?.closest(
-        ".vp-float-tl, .vp-float-tr, .vp-float-bl, .vp-float-br, .split-handle, button, input, select"
+        ".vp-float-tl, .vp-float-tr, .vp-float-bl, .vp-float-br, .vp-marks-popover, .split-handle, button, input, select"
       )
     ) {
       return;
@@ -222,7 +279,7 @@ export function Viewport({
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (
       (e.target as HTMLElement | null)?.closest(
-        ".vp-float-tl, .vp-float-tr, .vp-float-bl, .vp-float-br, .split-handle, button, input, select"
+        ".vp-float-tl, .vp-float-tr, .vp-float-bl, .vp-float-br, .vp-marks-popover, .split-handle, button, input, select"
       )
     ) {
       return;
@@ -240,6 +297,91 @@ export function Viewport({
   const activeOriginalSrc = preview?.originalDataUrl || source?.originalDataUrl || "";
   const isPixelated = transform.zoom >= 1;
 
+  const drawBleedCanvas = useCallback(
+    (imgEl?: HTMLImageElement | null) => {
+      const canvas = bleedCanvasRef.current;
+      if (!canvas || !source || !sheetLayout || sheetLayout.bleedPx <= 0) return;
+      const img = imgEl ?? (splitCompare ? outImgRef.current : mainImgRef.current);
+      if (!img || !img.complete || img.naturalWidth === 0 || img.naturalHeight === 0) return;
+
+      const pw = img.naturalWidth;
+      const ph = img.naturalHeight;
+      const bx = Math.max(1, Math.round(sheetLayout.bleedPx * (pw / Math.max(1, source.width))));
+      const by = Math.max(1, Math.round(sheetLayout.bleedPx * (ph / Math.max(1, source.height))));
+      const cw = Math.min(pw, bx);
+      const ch = Math.min(ph, by);
+      const targetW = pw + 2 * bx;
+      const targetH = ph + 2 * by;
+
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      const ctx = canvas.getContext("2d", { alpha: true });
+      if (!ctx) return;
+      ctx.imageSmoothingEnabled = !isPixelated;
+      ctx.clearRect(0, 0, targetW, targetH);
+
+      ctx.drawImage(img, 0, 0, pw, ph, bx, by, pw, ph);
+
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.scale(-1, 1);
+      ctx.drawImage(img, 0, 0, cw, ph, 0, 0, bx, ph);
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(bx + pw, by);
+      ctx.scale(-1, 1);
+      ctx.drawImage(img, pw - cw, 0, cw, ph, -bx, 0, bx, ph);
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.scale(1, -1);
+      ctx.drawImage(img, 0, 0, pw, ch, 0, 0, pw, by);
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(bx, by + ph);
+      ctx.scale(1, -1);
+      ctx.drawImage(img, 0, ph - ch, pw, ch, 0, -by, pw, by);
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.scale(-1, -1);
+      ctx.drawImage(img, 0, 0, cw, ch, 0, 0, bx, by);
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(bx + pw, by);
+      ctx.scale(-1, -1);
+      ctx.drawImage(img, pw - cw, 0, cw, ch, -bx, 0, bx, by);
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(bx, by + ph);
+      ctx.scale(-1, -1);
+      ctx.drawImage(img, 0, ph - ch, cw, ch, 0, -by, bx, by);
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(bx + pw, by + ph);
+      ctx.scale(-1, -1);
+      ctx.drawImage(img, pw - cw, ph - ch, cw, ch, -bx, -by, bx, by);
+      ctx.restore();
+    },
+    [source, sheetLayout, splitCompare, isPixelated]
+  );
+
+  useEffect(() => {
+    if (sheetLayout && sheetLayout.bleedPx > 0) {
+      drawBleedCanvas();
+    }
+  }, [displaySrc, sheetLayout, drawBleedCanvas]);
+
+  // Atomic single-canvas split composite sized to the decoded preview (avoids 4K-6K full-source canvas clears)
   const drawSplitCanvas = useCallback(
     (ratio: number) => {
       const canvas = splitCanvasRef.current;
@@ -419,12 +561,13 @@ export function Viewport({
       if (cancelled) return;
       outImgRef.current = img;
       drawSplitCanvas(splitRatioRef.current);
+      drawBleedCanvas(img);
     };
     img.src = displaySrc;
     return () => {
       cancelled = true;
     };
-  }, [displaySrc, splitCompare, hasRawOutput, drawSplitCanvas]);
+  }, [displaySrc, splitCompare, hasRawOutput, drawSplitCanvas, drawBleedCanvas]);
 
   useEffect(() => {
     if (splitCompare) {
@@ -565,17 +708,27 @@ export function Viewport({
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {source && (
-        <div className="viewport-stage">
+      {source && (() => {
+        const canvasInner = (
           <div
             ref={frameRef}
-            className="canvas-frame"
-            style={{
-              width: source.width,
-              height: source.height,
-              transform: `translate(${transform.panX}px, ${transform.panY}px) scale(${transform.zoom})`,
-              transformOrigin: "center center",
-            }}
+            className={`canvas-frame ${sheetLayout ? "is-in-sheet" : ""}`}
+            style={
+              sheetLayout
+                ? {
+                    position: "absolute",
+                    left: sheetLayout.trimX0,
+                    top: sheetLayout.trimY0,
+                    width: source.width,
+                    height: source.height,
+                  }
+                : {
+                    width: source.width,
+                    height: source.height,
+                    transform: `translate(${transform.panX}px, ${transform.panY}px) scale(${transform.zoom})`,
+                    transformOrigin: "center center",
+                  }
+            }
           >
             {splitCompare && source.originalDataUrl ? (
               <>
@@ -613,17 +766,98 @@ export function Viewport({
             ) : (
               displaySrc && (
                 <img
+                  ref={mainImgRef}
                   className={`canvas-img ${isPixelated ? "pixelated" : ""}`}
                   src={displaySrc}
                   alt="Chromoth output"
                   decoding="sync"
                   draggable={false}
+                  onLoad={(e) => drawBleedCanvas(e.currentTarget)}
                 />
               )
             )}
           </div>
-        </div>
-      )}
+        );
+
+        return (
+          <div className="viewport-stage">
+            {sheetLayout && svgGeom ? (
+              <div
+                className="vp-print-sheet"
+                style={{
+                  width: sheetLayout.totalW,
+                  height: sheetLayout.totalH,
+                  backgroundColor: svgGeom.paperColor,
+                  transform: `translate(${transform.panX}px, ${transform.panY}px) scale(${transform.zoom})`,
+                  transformOrigin: "center center",
+                }}
+              >
+                {sheetLayout.bleedPx > 0 && (
+                  <canvas
+                    ref={bleedCanvasRef}
+                    className={`vp-bleed-canvas ${isPixelated ? "pixelated" : ""}`}
+                    style={{
+                      left: sheetLayout.bleedX0,
+                      top: sheetLayout.bleedY0,
+                      width: sheetLayout.bleedW,
+                      height: sheetLayout.bleedH,
+                    }}
+                  />
+                )}
+                {canvasInner}
+                <svg
+                  className="vp-print-marks-svg"
+                  viewBox={`0 0 ${sheetLayout.totalW} ${sheetLayout.totalH}`}
+                  width={sheetLayout.totalW}
+                  height={sheetLayout.totalH}
+                  aria-hidden="true"
+                >
+                  {svgGeom.cropPaths.length > 0 && (
+                    <g
+                      stroke={svgGeom.markColor}
+                      strokeWidth={svgGeom.strokeWidth}
+                      fill="none"
+                    >
+                      {svgGeom.cropPaths.map((d, idx) => (
+                        <path key={`crop_${idx}`} d={d} />
+                      ))}
+                    </g>
+                  )}
+                  {(svgGeom.registrationPaths.length > 0 ||
+                    svgGeom.registrationCircles.length > 0) && (
+                    <g
+                      stroke={svgGeom.markColor}
+                      strokeWidth={svgGeom.strokeWidth}
+                      fill="none"
+                    >
+                      {svgGeom.registrationCircles.map((c, idx) => (
+                        <circle key={`reg_c_${idx}`} cx={c.cx} cy={c.cy} r={c.r} />
+                      ))}
+                      {svgGeom.registrationPaths.map((d, idx) => (
+                        <path key={`reg_p_${idx}`} d={d} />
+                      ))}
+                    </g>
+                  )}
+                  {svgGeom.trimBox && (
+                    <rect
+                      x={svgGeom.trimBox.x}
+                      y={svgGeom.trimBox.y}
+                      width={svgGeom.trimBox.width}
+                      height={svgGeom.trimBox.height}
+                      stroke="#00AEEF"
+                      strokeWidth={Math.max(1, svgGeom.strokeWidth * 0.75)}
+                      strokeDasharray="6 4"
+                      fill="none"
+                    />
+                  )}
+                </svg>
+              </div>
+            ) : (
+              canvasInner
+            )}
+          </div>
+        );
+      })()}
 
       <div className="vp-hud-top">
         {source && (
@@ -697,6 +931,19 @@ export function Viewport({
             </button>
           ))}
         </div>
+
+        <button
+          ref={marksBtnRef}
+          className={`vp-pill-btn ${printMarksEnabled ? "is-acid" : ""}`}
+          aria-expanded={showMarksPopover}
+          aria-haspopup="dialog"
+          onClick={() => setShowMarksPopover((v) => !v)}
+          title="Live Print Marks, Bleed & Japanese Tonbo Sheet Preview"
+        >
+          <Crop size={11} />
+          <span>MARKS</span>
+        </button>
+
 
         <span className="vp-div" />
 
@@ -774,6 +1021,182 @@ export function Viewport({
         </button>
         </div>
       </div>
+
+      {showMarksPopover && (
+        <div
+          ref={marksPopoverRef}
+          className="vp-marks-popover"
+          role="dialog"
+          aria-label="Live Print Marks & Bleed Preview"
+        >
+          <div className="vp-marks-hdr">
+            <span>PRINT SHEET PROOF</span>
+            <button
+              type="button"
+              className={`rk-chip-btn ${printMarksEnabled ? "is-on" : ""}`}
+              onClick={onTogglePrintMarksEnabled}
+            >
+              {printMarksEnabled ? "ON" : "OFF"}
+            </button>
+          </div>
+
+          <div className="vp-marks-row">
+            <span className="vp-marks-lbl">MARKS</span>
+            <div className="vp-marks-pills">
+              {(
+                [
+                  { id: "none", label: "NONE" },
+                  { id: "standard", label: "STD" },
+                  { id: "japanese_tonbo", label: "TONBO" },
+                ] as { id: CropMarkStyle; label: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`rk-seg-btn ${printMarks.cropMarks === opt.id ? "is-acid" : ""}`}
+                  onClick={() => {
+                    onChangePrintMarks((p) => ({ ...p, cropMarks: opt.id }));
+                    if (opt.id !== "none" && !printMarksEnabled) {
+                      onTogglePrintMarksEnabled();
+                    }
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="vp-marks-row">
+            <div className="vp-marks-hdr">
+              <span className="vp-marks-lbl">BLEED {printMarks.bleedMm.toFixed(1)}mm</span>
+              <div className="vp-marks-pills">
+                {[0, 3, 5].map((mm) => (
+                  <button
+                    key={mm}
+                    type="button"
+                    className={`rk-seg-btn ${printMarks.bleedMm === mm ? "is-acid" : ""}`}
+                    onClick={() => {
+                      onChangePrintMarks((p) => ({ ...p, bleedMm: mm }));
+                      if (mm > 0 && !printMarksEnabled) {
+                        onTogglePrintMarksEnabled();
+                      }
+                    }}
+                  >
+                    {mm}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={15}
+              step={0.5}
+              value={printMarks.bleedMm}
+              aria-label="Print bleed in millimeters"
+              onChange={(e) => {
+                const bleedMm = parseFloat(e.target.value);
+                onChangePrintMarks((p) => ({ ...p, bleedMm }));
+                if (bleedMm > 0 && !printMarksEnabled) {
+                  onTogglePrintMarksEnabled();
+                }
+              }}
+            />
+          </div>
+
+          <div className="vp-marks-row">
+            <span className="vp-marks-lbl">DPI</span>
+            <div className="vp-marks-pills">
+              {[150, 300, 600].map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  className={`rk-seg-btn ${printMarks.dpi === d ? "is-acid" : ""}`}
+                  onClick={() => onChangePrintMarks((p) => ({ ...p, dpi: d }))}
+                >
+                  {d}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="vp-marks-row vp-marks-inline">
+            <button
+              type="button"
+              className={`rk-seg-btn ${printMarks.registrationMarks ? "is-acid" : ""}`}
+              onClick={() =>
+                onChangePrintMarks((p) => ({
+                  ...p,
+                  registrationMarks: !p.registrationMarks,
+                }))
+              }
+            >
+              REG MARKS
+            </button>
+            <button
+              type="button"
+              className={`rk-seg-btn ${printMarks.showTrimBox ? "is-acid" : ""}`}
+              onClick={() => {
+                const next = !printMarks.showTrimBox;
+                onChangePrintMarks((p) => ({ ...p, showTrimBox: next }));
+                if (next && !printMarksEnabled) {
+                  onTogglePrintMarksEnabled();
+                }
+              }}
+            >
+              TRIM BOX
+            </button>
+          </div>
+
+          <div className="vp-marks-row vp-marks-inline">
+            <span className="vp-marks-lbl">SHEET</span>
+            <div className="vp-marks-swatches">
+              {(
+                [
+                  { label: "White", rgb: [255, 255, 255] },
+                  { label: "Cream", rgb: [245, 239, 224] },
+                  { label: "Newsprint", rgb: [227, 221, 206] },
+                  { label: "Dark", rgb: [18, 20, 24] },
+                ] as { label: string; rgb: RgbTriple }[]
+              ).map((sw) => {
+                const cur = printMarks.paperColor ?? [255, 255, 255];
+                const active =
+                  cur[0] === sw.rgb[0] && cur[1] === sw.rgb[1] && cur[2] === sw.rgb[2];
+                return (
+                  <button
+                    key={sw.label}
+                    type="button"
+                    title={`${sw.label} sheet`}
+                    aria-label={`${sw.label} paper sheet`}
+                    className={`vp-marks-swatch ${active ? "is-active" : ""}`}
+                    style={{
+                      background: `rgb(${sw.rgb[0]}, ${sw.rgb[1]}, ${sw.rgb[2]})`,
+                    }}
+                    onClick={() =>
+                      onChangePrintMarks((p) => ({ ...p, paperColor: sw.rgb }))
+                    }
+                  />
+                );
+              })}
+            </div>
+          </div>
+
+          {source && (() => {
+            const previewLayout = computePrintSheetLayout(
+              source.width,
+              source.height,
+              printMarks
+            );
+            return (
+              <div className="vp-marks-meta">
+                Trim {source.width}×{source.height} · Sheet {previewLayout.totalW}×
+                {previewLayout.totalH} px
+              </div>
+            );
+          })()}
+        </div>
+      )}
 
       <div className="vp-hud-bottom">
         {!showRack && source && (

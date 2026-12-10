@@ -15,19 +15,20 @@ use base64::Engine;
 use chromoth_core::{
     algorithm_registry, ascii_charsets, blend_frames_rgba, config_needs_sequential_frames,
     cv_models_status, decode_image_bytes, download_cv_model, effective_loop_blend,
-    encode_png_bytes, export_frame_to_svg, export_image_to_path, export_mosaic_to_svg,
+    encode_png_bytes, export_frame_to_svg, export_image_to_path_with_marks, export_mosaic_to_svg,
     export_palette_bytes, export_palettes_zip_bytes,
     export_plotter_to_svg_with_context,
-    export_preset_bytes, export_riso_plates_to_svg_with_context, extract_palette,
+    export_preset_bytes, export_riso_plates_to_svg_with_print_marks, extract_palette,
     generate_sample_image, import_palette_bytes, import_preset_bytes,
     import_shape_mask_from_image, load_project_file, ping_pong_sequence, probe_hw_h264_encoder,
     render_ascii_text, render_frame_deterministic, render_frame_with_context, riso_ink_catalog,
     run_batch_processing, save_project_bytes, seamless_blend_weight,
     validate_export_memory_budget as core_validate_export_memory_budget, write_bytes_atomic,
     AlgorithmDescriptor, AsciiCharset, AudioFrameEnvelope, BatchOutputFormat, BatchReport,
-    BatchResizeMode, CustomShape, CvModelId, CvModelInfo, ExportFormat, HwEncodeMode, HwVideoProbe,
-    ImageFrame, LoopMode, Palette, PaletteExtractionMethod, PaletteFileFormat, PipelineConfig,
-    Preset, RenderMode, RenderOutput, RisoInkSpec, SvgExportMode, VideoFrameContext,
+    BatchResizeMode, CropMarkStyle, CustomShape, CvModelId, CvModelInfo, ExportFormat,
+    HwEncodeMode, HwVideoProbe, ImageFrame, LoopMode, Palette, PaletteExtractionMethod,
+    PaletteFileFormat, PipelineConfig, Preset, PrintMarksConfig, RenderMode, RenderOutput,
+    RisoInkSpec, SvgExportMode, VideoFrameContext,
 };
 use palette_store::PaletteStore;
 use preset_store::PresetStore;
@@ -312,6 +313,8 @@ struct ExportRequest {
     upscale_factor: u32,
     #[serde(default)]
     frame_index: Option<u32>,
+    #[serde(default)]
+    print_marks: Option<PrintMarksConfig>,
 }
 
 #[derive(Debug, Serialize)]
@@ -625,15 +628,33 @@ async fn export_svg_file(
 
     tokio::task::spawn_blocking(move || {
         let res = match mode {
-            SvgExportMode::RisoPlates { registration_marks } => {
+            SvgExportMode::RisoPlates {
+                registration_marks,
+                crop_marks,
+                bleed_mm,
+                dpi,
+                show_trim_box,
+            } => {
                 let source = inputs.frame_for(fidx)?;
-                export_riso_plates_to_svg_with_context(
+                let marks = PrintMarksConfig {
+                    crop_marks: crop_marks.unwrap_or(if registration_marks {
+                        CropMarkStyle::Standard
+                    } else {
+                        CropMarkStyle::None
+                    }),
+                    bleed_mm,
+                    dpi,
+                    registration_marks,
+                    show_trim_box,
+                    paper_color: None,
+                };
+                export_riso_plates_to_svg_with_print_marks(
                     source,
                     &config,
                     &user_palettes,
                     fidx,
                     inputs.audio_envs.as_deref(),
-                    registration_marks,
+                    &marks,
                     1,
                 )
                 .map_err(|e| e.to_string())?
@@ -1840,22 +1861,24 @@ async fn export_rendered_image(
 
     let user_palettes = snapshot_user_palettes(&state)?;
 
+    let print_marks = request.print_marks;
     tokio::task::spawn_blocking(move || {
         let out =
             render_session_frame_deterministic(&inputs, &request.config, &user_palettes, fidx, None)?;
         validate_export_memory_budget(out.frame.width, out.frame.height, factor)?;
-        let bytes_written = export_image_to_path(
+        let (bytes_written, final_w, final_h) = export_image_to_path_with_marks(
             &out.frame,
             &PathBuf::from(&request.path),
             request.format,
             factor,
+            print_marks.as_ref(),
         )
         .map_err(|e| e.to_string())?;
         Ok(ExportResponse {
             path: request.path,
             bytes_written,
-            width: out.frame.width * factor,
-            height: out.frame.height * factor,
+            width: final_w,
+            height: final_h,
         })
     })
     .await

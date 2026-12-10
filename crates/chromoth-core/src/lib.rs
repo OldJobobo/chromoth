@@ -20,6 +20,7 @@ pub mod pipeline;
 pub mod plotter;
 pub mod preset;
 pub mod print_fx;
+pub mod print_marks;
 pub mod project;
 pub mod risograph;
 pub mod sample;
@@ -65,9 +66,9 @@ pub use palette_io::{
 };
 pub use pipeline::{
     config_needs_sequential_frames, decode_image_bytes, encode_png_bytes, export_image_to_path,
-    read_regular_file_bounded, render_frame, render_frame_at_time, render_frame_deterministic,
-    render_frame_profiled, render_frame_with_context, render_frame_with_palettes,
-    validate_export_memory_budget, write_bytes_atomic, StageProfile,
+    export_image_to_path_with_marks, read_regular_file_bounded, render_frame, render_frame_at_time,
+    render_frame_deterministic, render_frame_profiled, render_frame_with_context,
+    render_frame_with_palettes, validate_export_memory_budget, write_bytes_atomic, StageProfile,
     FEEDBACK_EXPORT_LOOKBACK_FRAMES, MAX_EXPORT_RGBA_BYTES,
 };
 pub use plotter::{
@@ -76,6 +77,9 @@ pub use plotter::{
 };
 pub use preset::{
     builtin_presets, export_preset_bytes, import_preset_bytes, Preset, MAX_PRESET_FILE_BYTES,
+};
+pub use print_marks::{
+    apply_print_marks_to_frame, compute_print_sheet_layout, PrintSheetLayout,
 };
 pub use project::{
     load_project_bytes, load_project_file, save_project_bytes, LoadedProject,
@@ -96,5 +100,5 @@ pub use vector_export::{
     export_frame_to_svg, export_plotter_to_svg, export_plotter_to_svg_with_context,
     export_plotter_to_svg_with_palettes, export_riso_plates_to_svg,
     export_riso_plates_to_svg_with_context, export_riso_plates_to_svg_with_palettes,
-    SvgExportMode, SvgExportResult,
+    export_riso_plates_to_svg_with_print_marks, SvgExportMode, SvgExportResult,
 };

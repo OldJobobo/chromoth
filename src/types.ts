@@ -310,6 +310,17 @@ export type DisplayOpticsMode =
   | "e_ink_stipple"
   | "dichroic_glass";
 
+export type CropMarkStyle = "none" | "standard" | "japanese_tonbo";
+
+export interface PrintMarksConfig {
+  cropMarks: CropMarkStyle;
+  bleedMm: number;
+  dpi: number;
+  registrationMarks: boolean;
+  showTrimBox: boolean;
+  paperColor?: RgbTriple | null;
+}
+
 export interface LoadedCubeLut {
   name: string;
   size: number;
@@ -1297,7 +1308,14 @@ export interface LastAnimExport {
 export type SvgExportMode =
   | { mode: "black_embroidery"; threshold: number; invert: boolean }
   | { mode: "color_layers" }
-  | { mode: "riso_plates"; registrationMarks: boolean }
+  | {
+      mode: "riso_plates";
+      registrationMarks: boolean;
+      cropMarks?: CropMarkStyle;
+      bleedMm?: number;
+      dpi?: number;
+      showTrimBox?: boolean;
+    }
   | { mode: "plotter_strokes" }
   | { mode: "mosaic_polygons" };
 

@@ -8,9 +8,19 @@ use crate::modulators::apply_modulators_to_config;
 use crate::palette::{luminance, luminance_u8, PaletteSampler};
 use crate::palette_io::{format_hex_color, slugify_id};
 use crate::plotter::generate_plotter_drawing_with_palette;
+use crate::print_marks::{
+    compute_print_sheet_layout, pad_adjusted_for_bleed, render_svg_print_marks,
+};
 use crate::risograph::{extract_riso_plate_masks_scaled, paper_stock_rgb};
 use crate::temporal::evaluate_config_at_frame;
-use crate::types::{AudioFrameEnvelope, DitherError, ImageFrame, Palette, PipelineConfig, QuantizeMode};
+use crate::types::{
+    AudioFrameEnvelope, CropMarkStyle, DitherError, ImageFrame, Palette, PipelineConfig,
+    PrintMarksConfig, QuantizeMode,
+};
+
+fn default_riso_dpi() -> f32 {
+    300.0
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -20,9 +30,19 @@ pub enum SvgExportMode {
     BlackEmbroidery { threshold: f32, invert: bool },
     /// Separates every distinct color into its own merged `<path>` layer.
     ColorLayers,
-    /// Multi-drum Risograph spot-color plate export with optional registration & crop marks.
+    /// Multi-drum Risograph spot-color plate export with optional bleed, crop marks & registration targets.
     #[serde(rename_all = "camelCase")]
-    RisoPlates { registration_marks: bool },
+    RisoPlates {
+        registration_marks: bool,
+        #[serde(default)]
+        crop_marks: Option<CropMarkStyle>,
+        #[serde(default)]
+        bleed_mm: f32,
+        #[serde(default = "default_riso_dpi")]
+        dpi: f32,
+        #[serde(default)]
+        show_trim_box: bool,
+    },
     /// Native pen-plotter stroke SVG (`<path fill="none" stroke="...">` & `<circle>`) with nearest-neighbor path sorting.
     PlotterStrokes,
     /// Native geometric mosaic polygon SVG (Voronoi / Delaunay / Stained Glass / Isometric facets).
@@ -211,6 +231,40 @@ pub fn export_riso_plates_to_svg_with_context(
     registration_marks: bool,
     grid_stride: u32,
 ) -> Result<SvgExportResult, DitherError> {
+    let marks = PrintMarksConfig {
+        crop_marks: if registration_marks {
+            CropMarkStyle::Standard
+        } else {
+            CropMarkStyle::None
+        },
+        bleed_mm: 0.0,
+        dpi: 300.0,
+        registration_marks,
+        show_trim_box: false,
+        paper_color: None,
+    };
+    export_riso_plates_to_svg_with_print_marks(
+        source,
+        config,
+        extra_palettes,
+        frame_index,
+        audio,
+        &marks,
+        grid_stride,
+    )
+}
+
+/// Full print-ready Risograph SVG plate export with configurable bleed (mm/DPI), trim-box guide,
+/// and Standard or Japanese double-line (*tonbo*) crop marks.
+pub fn export_riso_plates_to_svg_with_print_marks(
+    source: &ImageFrame,
+    config: &PipelineConfig,
+    extra_palettes: &[crate::types::Palette],
+    frame_index: u32,
+    audio: Option<&[AudioFrameEnvelope]>,
+    marks: &PrintMarksConfig,
+    grid_stride: u32,
+) -> Result<SvgExportResult, DitherError> {
     let stride = grid_stride.clamp(1, 32) as usize;
     let mut effective = evaluate_config_at_frame(config, frame_index);
     apply_modulators_to_config(&mut effective, frame_index, audio);
@@ -230,10 +284,22 @@ pub fn export_riso_plates_to_svg_with_context(
     };
     let spatial_scale =
         compute_spatial_scale(source.width, source.height, working.width, working.height);
+
+    let layout = compute_print_sheet_layout(working.width, working.height, marks);
+    let plate_adjusted = if layout.bleed_px > 0 {
+        std::borrow::Cow::Owned(pad_adjusted_for_bleed(
+            &adjusted,
+            working.width as usize,
+            working.height as usize,
+            layout.bleed_px,
+        ))
+    } else {
+        std::borrow::Cow::Borrowed(adjusted.as_slice())
+    };
     let (plates, gw, gh) = extract_riso_plate_masks_scaled(
-        &adjusted,
-        working.width,
-        working.height,
+        plate_adjusted.as_ref(),
+        layout.bleed_w as u32,
+        layout.bleed_h as u32,
         &effective,
         palette_ramp.as_deref(),
         frame_index,
@@ -245,15 +311,20 @@ pub fn export_riso_plates_to_svg_with_context(
     let dark_paper = luminance(paper[0], paper[1], paper[2]) < 0.22;
     let blend_mode = if dark_paper { "screen" } else { "multiply" };
 
-    let margin = if registration_marks { 28usize } else { 0usize };
-    let total_w = working.width as usize + margin * 2;
-    let total_h = working.height as usize + margin * 2;
+    let total_w = layout.total_w;
+    let total_h = layout.total_h;
 
     let mut svg = String::with_capacity(gw * gh * 2);
     let _ = writeln!(
         svg,
         r#"<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total_w} {total_h}" width="{total_w}" height="{total_h}" shape-rendering="crispEdges">"#
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total_w} {total_h}" width="{total_w}" height="{total_h}" data-trim-box="{} {} {} {}" data-bleed-mm="{:.2}" data-dpi="{:.0}" shape-rendering="crispEdges">"#,
+        layout.trim_x0,
+        layout.trim_y0,
+        layout.trim_w,
+        layout.trim_h,
+        layout.bleed_mm,
+        layout.dpi,
     );
 
     let mut layer_count = 0usize;
@@ -265,8 +336,8 @@ pub fn export_riso_plates_to_svg_with_context(
             gw,
             gh,
             stride,
-            working.width as usize,
-            working.height as usize,
+            layout.bleed_w,
+            layout.bleed_h,
         );
         if d.is_empty() {
             continue;
@@ -276,8 +347,8 @@ pub fn export_riso_plates_to_svg_with_context(
         let hex = format_hex_color(plate.color);
         let slug = slugify_id(&plate.name);
         let escaped_name = escape_xml_attr(&plate.name);
-        let tx = margin;
-        let ty = margin;
+        let tx = layout.bleed_x0;
+        let ty = layout.bleed_y0;
         let _ = writeln!(
             svg,
             r#"  <g id="drum_{}_{slug}" data-ink="{escaped_name}" style="mix-blend-mode:{blend_mode}" transform="translate({tx},{ty})"><path fill="{hex}" fill-rule="evenodd" d="{d}"/></g>"#,
@@ -285,43 +356,7 @@ pub fn export_riso_plates_to_svg_with_context(
         );
     }
 
-    if registration_marks {
-        let m = margin as f32;
-        let w = working.width as f32;
-        let h = working.height as f32;
-        let cx = m + w * 0.5;
-        let cy = m + h * 0.5;
-        let _ = writeln!(
-            svg,
-            r##"  <g id="registration_marks" stroke="#000000" stroke-width="1" fill="none">
-    <!-- Corner crop marks -->
-    <path d="M{m} 4 V{c1} M4 {m} H{c1} M{rx} 4 V{c1} M{rx2} {m} H{rxe} M{m} {by2} V{bye} M4 {by} H{c1} M{rx} {by2} V{bye} M{rx2} {by} H{rxe}"/>
-    <!-- Top / Bottom / Left / Right registration targets -->
-    <circle cx="{cx}" cy="14" r="6"/><path d="M{cxm} 14 H{cxp} M{cx} 5 V23"/>
-    <circle cx="{cx}" cy="{bty}" r="6"/><path d="M{cxm} {bty} H{cxp} M{cx} {bty1} V{bty2}"/>
-    <circle cx="14" cy="{cy}" r="6"/><path d="M5 {cy} H23 M14 {cym} V{cyp}"/>
-    <circle cx="{rtx}" cy="{cy}" r="6"/><path d="M{rtx1} {cy} H{rtx2} M{rtx} {cym} V{cyp}"/>
-  </g>"##,
-            c1 = m - 6.0,
-            rx = m + w,
-            rx2 = m + w + 6.0,
-            rxe = total_w as f32 - 4.0,
-            by = m + h,
-            by2 = m + h + 6.0,
-            bye = total_h as f32 - 4.0,
-            cxm = cx - 9.0,
-            cxp = cx + 9.0,
-            bty = total_h as f32 - 14.0,
-            bty1 = total_h as f32 - 23.0,
-            bty2 = total_h as f32 - 5.0,
-            cym = cy - 9.0,
-            cyp = cy + 9.0,
-            rtx = total_w as f32 - 14.0,
-            rtx1 = total_w as f32 - 23.0,
-            rtx2 = total_w as f32 - 5.0,
-        );
-    }
-
+    svg.push_str(&render_svg_print_marks(&layout, marks));
     svg.push_str("</svg>\n");
 
     Ok(SvgExportResult {

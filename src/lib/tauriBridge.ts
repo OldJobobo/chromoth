@@ -27,6 +27,7 @@ import type {
   PaletteFileFormat,
   PipelineConfig,
   Preset,
+  PrintMarksConfig,
   RenderPreviewResponse,
   SampleFootageDescriptor,
   SavePaletteResponse,
@@ -635,6 +636,7 @@ export async function exportRenderedImage(params: {
   format: ExportFormat;
   upscaleFactor: number;
   frameIndex?: number;
+  printMarks?: PrintMarksConfig | null;
 }): Promise<ExportResponse> {
   return invoke<ExportResponse>("export_rendered_image", {
     request: params,
