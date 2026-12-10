@@ -829,5 +829,68 @@ fn modulate_effect_params(params: &mut EffectParams, slot: EffectModParam, delta
         EffectParams::EngineLayer { mask_threshold, .. } => {
             *mask_threshold = (*mask_threshold + delta * 0.5).clamp(0.0, 1.0);
         }
+        EffectParams::DarkroomPrint {
+            exposure,
+            contrast,
+            chemistry,
+            paper_tooth,
+            warmth,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *contrast = (*contrast + delta * 0.6).clamp(-0.5, 1.0),
+            EffectModParam::Scale => *chemistry = (*chemistry + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Angle => *warmth = (*warmth + delta * 1.0).clamp(-1.0, 1.0),
+            EffectModParam::Speed => *paper_tooth = (*paper_tooth + delta * 0.6).clamp(0.0, 1.0),
+            _ => *exposure = (*exposure + delta * 0.8).clamp(-1.0, 1.0),
+        },
+        EffectParams::Vignette {
+            amount,
+            midpoint,
+            roundness,
+            feather,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *midpoint = (*midpoint + delta * 0.5).clamp(0.1, 0.95),
+            EffectModParam::Scale => *feather = (*feather + delta * 0.5).clamp(0.05, 1.0),
+            EffectModParam::Angle => *roundness = (*roundness + delta * 0.6).clamp(0.0, 1.0),
+            _ => *amount = (*amount + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::LensDistortion {
+            strength,
+            fisheye,
+            zoom,
+            chromatic,
+        } => match slot {
+            EffectModParam::Secondary => *fisheye = (*fisheye + delta * 0.6).clamp(0.0, 1.0),
+            EffectModParam::Scale => *zoom = (*zoom + delta * 0.6).clamp(0.5, 2.0),
+            EffectModParam::Speed => *chromatic = (*chromatic + delta * 0.6).clamp(0.0, 1.0),
+            _ => *strength = (*strength + delta * 0.9).clamp(-1.0, 1.0),
+        },
+        EffectParams::MotionBlur {
+            amount,
+            angle,
+            center_x,
+            center_y,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => *center_x = (*center_x + delta * 0.4).clamp(0.0, 1.0),
+            EffectModParam::Scale => *center_y = (*center_y + delta * 0.4).clamp(0.0, 1.0),
+            EffectModParam::Angle => *angle = (*angle + delta * 180.0).rem_euclid(360.0),
+            _ => *amount = (*amount + delta * 0.6).clamp(0.0, 1.0),
+        },
+        EffectParams::SelectiveColor {
+            tolerance,
+            softness,
+            desaturate_bg,
+            boost_target,
+            ..
+        } => match slot {
+            EffectModParam::Secondary => {
+                *desaturate_bg = (*desaturate_bg + delta * 0.6).clamp(0.0, 1.0);
+            }
+            EffectModParam::Scale => *softness = (*softness + delta * 0.3).clamp(0.02, 0.6),
+            EffectModParam::Speed => *boost_target = (*boost_target + delta * 0.7).clamp(-0.5, 1.0),
+            _ => *tolerance = (*tolerance + delta * 0.4).clamp(0.03, 0.8),
+        },
     }
 }

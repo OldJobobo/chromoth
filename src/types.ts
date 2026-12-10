@@ -310,6 +310,15 @@ export type DisplayOpticsMode =
   | "e_ink_stipple"
   | "dichroic_glass";
 
+export type DarkroomProcess =
+  | "cyanotype"
+  | "lith_print"
+  | "gum_bichromate"
+  | "sepia_tone"
+  | "selenium_tone";
+
+export type MotionBlurMode = "linear" | "radial_zoom" | "radial_spin";
+
 export interface LoadedCubeLut {
   name: string;
   size: number;
@@ -785,6 +794,49 @@ export type EffectParams =
       maskThreshold: number;
       invertMask: boolean;
       settings?: EngineLayerSettings | null;
+    }
+  | {
+      kind: "darkroom_print";
+      process: DarkroomProcess;
+      exposure: number;
+      contrast: number;
+      chemistry: number;
+      paperTooth: number;
+      warmth: number;
+      seed: number;
+    }
+  | {
+      kind: "vignette";
+      amount: number;
+      midpoint: number;
+      roundness: number;
+      feather: number;
+      color?: RgbTriple | null;
+    }
+  | {
+      kind: "lens_distortion";
+      strength: number;
+      fisheye: number;
+      zoom: number;
+      chromatic: number;
+    }
+  | {
+      kind: "motion_blur";
+      mode: MotionBlurMode;
+      amount: number;
+      angle: number;
+      centerX: number;
+      centerY: number;
+      samples: number;
+    }
+  | {
+      kind: "selective_color";
+      targetColor: RgbTriple;
+      tolerance: number;
+      softness: number;
+      desaturateBg: number;
+      boostTarget: number;
+      invert: boolean;
     };
 
 export interface EngineLayerSettings {
