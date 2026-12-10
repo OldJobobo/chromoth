@@ -2,8 +2,8 @@ use chromoth_core::{
     build_effect_layer, builtin_presets, engine_schema_json, generate_sample_image, render_frame,
     render_frame_at_time, render_frame_with_context, render_generator_frame, DisplacementMode,
     EffectLayer, EffectParams, GeneratorConfig, GeneratorKind, HudBoxStyle, HudDetectMode,
-    HudFillMode, HudProfile, ImageFrame, KineticTypeLayout, PipelineConfig, ThermalPalette,
-    VideoFrameContext,
+    HudFillMode, HudProfile, ImageFrame, KineticTypeLayout, LichtenbergLayout, PipelineConfig,
+    ThermalPalette, VideoFrameContext,
 };
 use serde_json::json;
 
@@ -137,6 +137,7 @@ fn procedural_and_kinetic_type_generators_synthesize_and_animate() {
             color_b: [208, 255, 68],
             bg_color: [0, 0, 0],
             seed: 42,
+            ..GeneratorConfig::default()
         };
         let f0 = render_generator_frame(160, 160, &gen_cfg, 0, 48);
         let f12 = render_generator_frame(160, 160, &gen_cfg, 12, 48);
@@ -172,7 +173,7 @@ fn phase4_presets_and_schema_are_valid() {
     for k in ["blob_track", "displacement", "thermal", "low_poly"] {
         assert!(kinds.iter().any(|v| v == k), "Missing effect kind {k}");
     }
-    assert_eq!(schema["generatorKinds"].as_array().unwrap().len(), 6);
+    assert_eq!(schema["generatorKinds"].as_array().unwrap().len(), 7);
     assert_eq!(schema["kineticTypeLayouts"].as_array().unwrap().len(), 4);
 
     let sample = generate_sample_image(128, 96);
@@ -327,4 +328,95 @@ fn cv_hud_v2_supports_all_detectors_profiles_styles_fills_and_legacy_json() {
     assert_eq!(schema["hudProfiles"].as_array().unwrap().len(), 5);
     assert_eq!(schema["hudBoxStyles"].as_array().unwrap().len(), 6);
     assert_eq!(schema["hudFillModes"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn lichtenberg_generator_layouts_determinism_loop_and_legacy_json() {
+    let layouts = [
+        LichtenbergLayout::Radial,
+        LichtenbergLayout::Bipolar,
+        LichtenbergLayout::Cascade,
+    ];
+    let mut gen_outputs = Vec::with_capacity(layouts.len());
+
+    for layout in layouts {
+        let gen_cfg = GeneratorConfig {
+            enabled: true,
+            kind: GeneratorKind::Lichtenberg,
+            lichtenberg_layout: layout,
+            scale: 1.0,
+            speed: 1.0,
+            distortion: 0.65,
+            angle: 0.0,
+            color_a: [245, 250, 255],
+            color_b: [95, 190, 255],
+            bg_color: [0, 0, 0],
+            seed: 42,
+            ..GeneratorConfig::default()
+        };
+
+        let f0 = render_generator_frame(160, 120, &gen_cfg, 0, 24);
+        let f0_repeat = render_generator_frame(160, 120, &gen_cfg, 0, 24);
+        let f24 = render_generator_frame(160, 120, &gen_cfg, 24, 24);
+
+        assert_eq!(f0.width, 160);
+        assert_eq!(f0.height, 120);
+        assert_eq!(
+            f0.rgba, f0_repeat.rgba,
+            "Lichtenberg generator ({layout:?}) must be seed-deterministic"
+        );
+        assert_eq!(
+            f0.rgba, f24.rgba,
+            "Lichtenberg generator ({layout:?}) must loop seamlessly at frame 24 == frame 0"
+        );
+        assert!(
+            f0.rgba
+                .chunks_exact(4)
+                .any(|px| px[0] > 40 || px[1] > 40 || px[2] > 40),
+            "Lichtenberg generator ({layout:?}) output must not be blank"
+        );
+        gen_outputs.push(f0);
+    }
+
+    for i in 0..gen_outputs.len() {
+        for j in (i + 1)..gen_outputs.len() {
+            let sum: f64 = gen_outputs[i]
+                .rgba
+                .chunks_exact(4)
+                .zip(gen_outputs[j].rgba.chunks_exact(4))
+                .map(|(pa, pb)| {
+                    (pa[0] as f64 - pb[0] as f64).abs()
+                        + (pa[1] as f64 - pb[1] as f64).abs()
+                        + (pa[2] as f64 - pb[2] as f64).abs()
+                })
+                .sum();
+            let diff = (sum / (gen_outputs[i].width * gen_outputs[i].height * 3) as f64) as f32;
+            assert!(
+                diff > 0.5,
+                "Layouts {:?} and {:?} must be mutually distinct (MAD={diff:.2})",
+                layouts[i],
+                layouts[j]
+            );
+        }
+    }
+
+    // Legacy GeneratorConfig JSON (missing lichtenbergLayout) deserializes cleanly
+    let legacy_gen_json = json!({
+        "enabled": true,
+        "kind": "kinetic_type",
+        "layout": "wave",
+        "text": "CHROMOTH",
+        "subtext": "LEGACY",
+        "scale": 1.0,
+        "speed": 1.0,
+        "distortion": 0.45,
+        "angle": 12.0,
+        "colorA": [244, 244, 240],
+        "colorB": [208, 255, 68],
+        "bgColor": [0, 0, 0],
+        "seed": 42
+    });
+    let legacy_gen: GeneratorConfig =
+        serde_json::from_value(legacy_gen_json).expect("legacy GeneratorConfig deserialize");
+    assert_eq!(legacy_gen.lichtenberg_layout, LichtenbergLayout::Radial);
 }

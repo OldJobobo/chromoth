@@ -559,6 +559,80 @@ function createDefaultEffectParams(kind: EffectKind): EffectParams {
         maskThreshold: 0.45,
         invertMask: false,
       };
+    case "darkroom_print":
+      return {
+        kind: "darkroom_print",
+        process: "cyanotype",
+        exposure: 0.0,
+        contrast: 0.25,
+        chemistry: 0.55,
+        paperTooth: 0.45,
+        warmth: 0.0,
+        seed: 42,
+      };
+    case "vignette":
+      return {
+        kind: "vignette",
+        amount: 0.55,
+        midpoint: 0.52,
+        roundness: 0.35,
+        feather: 0.45,
+        color: null,
+      };
+    case "lens_distortion":
+      return {
+        kind: "lens_distortion",
+        strength: -0.35,
+        fisheye: 0.2,
+        zoom: 1.0,
+        chromatic: 0.25,
+      };
+    case "motion_blur":
+      return {
+        kind: "motion_blur",
+        mode: "linear",
+        amount: 0.45,
+        angle: 0,
+        centerX: 0.5,
+        centerY: 0.5,
+        samples: 14,
+      };
+    case "selective_color":
+      return {
+        kind: "selective_color",
+        targetColor: [235, 58, 72],
+        tolerance: 0.32,
+        softness: 0.18,
+        desaturateBg: 0.92,
+        boostTarget: 0.22,
+        invert: false,
+      };
+    case "oil_slick":
+      return {
+        kind: "oil_slick",
+        thickness: 1.0,
+        swirl: 0.65,
+        scale: 1.0,
+        iridescence: 0.85,
+        edgeFlow: 0.55,
+        wetContrast: 0.45,
+        speed: 1.0,
+        seed: 42,
+      };
+    case "lichtenberg":
+      return {
+        kind: "lichtenberg",
+        style: "plasma_arc",
+        layout: "radial",
+        branching: 0.65,
+        thickness: 1.8,
+        growth: 1.0,
+        imageGuide: 0.55,
+        glow: 0.85,
+        speed: 1.0,
+        color: null,
+        seed: 42,
+      };
   }
 }
 
@@ -664,6 +738,7 @@ const FALLBACK_CONFIG: PipelineConfig = {
     enabled: false,
     kind: "kinetic_type",
     layout: "wave",
+    lichtenbergLayout: "radial",
     text: "CHROMOTH",
     subtext: "SIGNAL LAB 04",
     scale: 1.0,

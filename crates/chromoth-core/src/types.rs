@@ -522,6 +522,26 @@ pub enum ScanAxis {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum LichtenbergStyle {
+    #[default]
+    PlasmaArc,
+    WoodBurn,
+    InkCrack,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DarkroomProcess {
+    #[default]
+    Cyanotype,
+    LithPrint,
+    GumBichromate,
+    SepiaTone,
+    SeleniumTone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ScanColorMode {
     #[default]
     Source,
@@ -540,6 +560,24 @@ pub enum SignalFaultMode {
     RfGhost,
     ColourLockBands,
     PictureWall,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionBlurMode {
+    #[default]
+    Linear,
+    RadialZoom,
+    RadialSpin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LichtenbergLayout {
+    #[default]
+    Radial,
+    Bipolar,
+    Cascade,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1263,6 +1301,130 @@ pub enum EffectParams {
         invert_mask: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         settings: Option<Box<EngineLayerSettings>>,
+    },
+    /// Alternative darkroom & historical photographic printing processes:
+    /// Cyanotype, Lith Print, Gum Bichromate, Sepia Tone, and Selenium Tone.
+    #[serde(rename_all = "camelCase")]
+    DarkroomPrint {
+        #[serde(default)]
+        process: DarkroomProcess,
+        /// Exposure offset (-1.0..=1.0).
+        exposure: f32,
+        /// Process contrast & characteristic curve steepness (-0.5..=1.0).
+        contrast: f32,
+        /// Chemistry strength / infectious bloom / split-toning balance (0.0..=1.0).
+        chemistry: f32,
+        /// Sensitizer brush texture & cotton paper tooth breakthrough (0.0..=1.0).
+        paper_tooth: f32,
+        /// Color temperature / chemical hue shift (-1.0..=1.0).
+        warmth: f32,
+        /// Deterministic sensitizer brush layout seed.
+        seed: u32,
+    },
+    /// Standalone optical edge vignette with configurable midpoint, roundness, feather, and tint color.
+    #[serde(rename_all = "camelCase")]
+    Vignette {
+        /// Vignette falloff intensity (0.0..=1.0).
+        amount: f32,
+        /// Radial midpoint (0.1..=0.95).
+        midpoint: f32,
+        /// Frame-ellipse (0.0) to pure circle (1.0) geometry blend.
+        roundness: f32,
+        /// Falloff softness around midpoint (0.05..=1.0).
+        feather: f32,
+        /// Optional vignette RGB tint color (None = pure black optical falloff).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<[u8; 3]>,
+    },
+    /// Optical Brown-Conrady barrel/pincushion & equidistant fisheye distortion with lateral chromatic dispersion.
+    #[serde(rename_all = "camelCase")]
+    LensDistortion {
+        /// Radial distortion (-1.0 = barrel bulge, 0.0 = neutral, +1.0 = pincushion).
+        strength: f32,
+        /// Equidistant hemispherical fisheye projection blend (0.0..=1.0).
+        fisheye: f32,
+        /// Optical framing zoom factor (0.5..=2.0).
+        zoom: f32,
+        /// Lateral R/B chromatic dispersion along radial edges (0.0..=1.0).
+        chromatic: f32,
+    },
+    /// Directional linear, radial zoom, or rotational spin motion blur.
+    #[serde(rename_all = "camelCase")]
+    MotionBlur {
+        #[serde(default)]
+        mode: MotionBlurMode,
+        /// Blur travel intensity (0.0..=1.0).
+        amount: f32,
+        /// Linear motion angle in degrees (0.0..=360.0).
+        angle: f32,
+        /// Normalized radial focal center X (0.0..=1.0).
+        center_x: f32,
+        /// Normalized radial focal center Y (0.0..=1.0).
+        center_y: f32,
+        /// Number of centered integration taps (4..=32).
+        samples: u32,
+    },
+    /// HSV hue-targeted color splash / selective color isolation or inversion.
+    #[serde(rename_all = "camelCase")]
+    SelectiveColor {
+        /// Target RGB hue/color to isolate.
+        target_color: [u8; 3],
+        /// Hue/chroma match radius (0.03..=0.8).
+        tolerance: f32,
+        /// Transition feather softness (0.02..=0.6).
+        softness: f32,
+        /// Background desaturation strength (0.0..=1.0).
+        desaturate_bg: f32,
+        /// Selected color saturation / vibrance boost (-0.5..=1.0).
+        boost_target: f32,
+        /// Invert selection (keep background colored and desaturate target color).
+        #[serde(default)]
+        invert: bool,
+    },
+    /// Swirling thin-film hydrocarbon / soap-bubble Newton optical interference coating.
+    #[serde(rename_all = "camelCase")]
+    OilSlick {
+        /// Optical film thickness multiplier in nanometers (0.2..=3.0).
+        thickness: f32,
+        /// Curl/fBm fluid swirl advection intensity (0.0..=1.0).
+        swirl: f32,
+        /// Spatial vortex scale (0.3..=3.0).
+        scale: f32,
+        /// Iridescent multi-order spectral blend strength (0.0..=1.0).
+        iridescence: f32,
+        /// Coupling from image contours & luminance into film thickness variation (0.0..=1.0).
+        edge_flow: f32,
+        /// Wet asphalt dark-substrate gloss contrast (0.0..=1.0).
+        wet_contrast: f32,
+        /// Seamless loop advection speed (0.0..=4.0).
+        speed: f32,
+        /// Deterministic fluid swirl seed.
+        seed: u32,
+    },
+    /// High-voltage dielectric breakdown Lichtenberg figures (plasma arc, pyrography burn, or crisp ink veins).
+    #[serde(rename_all = "camelCase")]
+    Lichtenberg {
+        #[serde(default)]
+        style: LichtenbergStyle,
+        #[serde(default)]
+        layout: LichtenbergLayout,
+        /// Dendritic bifurcation richness & twig count (0.1..=1.0).
+        branching: f32,
+        /// Primary leader trunk width in canonical pixels (0.5..=6.0).
+        thickness: f32,
+        /// Progressive strike expansion from electrode root to twigs (0.05..=1.0).
+        growth: f32,
+        /// Image edge & highlight attraction guidance (0.0..=1.0).
+        image_guide: f32,
+        /// Corona bloom or scorch halo spread (0.0..=1.5).
+        glow: f32,
+        /// Seamless discharge pulse animation speed (0.0..=4.0).
+        speed: f32,
+        /// Optional RGB discharge/scorch/ink tint override.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<[u8; 3]>,
+        /// Deterministic discharge tree seed.
+        seed: u32,
     },
 }
 
@@ -2355,6 +2517,7 @@ pub enum GeneratorKind {
     OpticalMoire,
     CombedMarbling,
     ContourStrata,
+    Lichtenberg,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -2388,6 +2551,9 @@ pub struct GeneratorConfig {
     /// Layout mode when `kind == GeneratorKind::ContourStrata` (`damascus` vs `agate_cavity`).
     #[serde(default)]
     pub strata_layout: StrataLayout,
+    /// Electrode geometry when `kind == GeneratorKind::Lichtenberg` (`radial`, `bipolar`, `cascade`).
+    #[serde(default)]
+    pub lichtenberg_layout: LichtenbergLayout,
     /// Primary headline text for Kinetic Type mode.
     pub text: String,
     /// Optional secondary line / poster caption.
@@ -2417,6 +2583,7 @@ impl Default for GeneratorConfig {
             kind: GeneratorKind::KineticType,
             layout: KineticTypeLayout::Wave,
             strata_layout: StrataLayout::Damascus,
+            lichtenberg_layout: LichtenbergLayout::Radial,
             text: "CHROMOTH".into(),
             subtext: "SIGNAL LAB 04".into(),
             scale: 1.0,

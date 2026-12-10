@@ -1024,6 +1024,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                     color_b: [208, 255, 68],
                     bg_color: [0, 0, 0],
                     seed: 42,
+                    ..GeneratorConfig::default()
                 },
                 ..PipelineConfig::default()
             },

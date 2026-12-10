@@ -277,7 +277,7 @@ impl CelluloseTile {
 }
 
 /// Fast separable box blur on a single-channel `f32` buffer (2-pass tent/near-Gaussian).
-fn blur_scalar_2pass(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
+pub(crate) fn blur_scalar_2pass(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
     if radius == 0 || w == 0 || h == 0 {
         return src.to_vec();
     }

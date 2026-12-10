@@ -143,7 +143,11 @@ export type GeneratorKind =
   | "simplex_noise"
   | "optical_moire"
   | "combed_marbling"
-  | "contour_strata";
+  | "contour_strata"
+  | "lichtenberg";
+
+export type LichtenbergStyle = "plasma_arc" | "wood_burn" | "ink_crack";
+export type LichtenbergLayout = "radial" | "bipolar" | "cascade";
 
 export type KineticTypeLayout =
   | "wave"
@@ -309,6 +313,15 @@ export type DisplayOpticsMode =
   | "oled_pentile"
   | "e_ink_stipple"
   | "dichroic_glass";
+
+export type DarkroomProcess =
+  | "cyanotype"
+  | "lith_print"
+  | "gum_bichromate"
+  | "sepia_tone"
+  | "selenium_tone";
+
+export type MotionBlurMode = "linear" | "radial_zoom" | "radial_spin";
 
 export interface LoadedCubeLut {
   name: string;
@@ -785,6 +798,73 @@ export type EffectParams =
       maskThreshold: number;
       invertMask: boolean;
       settings?: EngineLayerSettings | null;
+    }
+  | {
+      kind: "darkroom_print";
+      process: DarkroomProcess;
+      exposure: number;
+      contrast: number;
+      chemistry: number;
+      paperTooth: number;
+      warmth: number;
+      seed: number;
+    }
+  | {
+      kind: "vignette";
+      amount: number;
+      midpoint: number;
+      roundness: number;
+      feather: number;
+      color?: RgbTriple | null;
+    }
+  | {
+      kind: "lens_distortion";
+      strength: number;
+      fisheye: number;
+      zoom: number;
+      chromatic: number;
+    }
+  | {
+      kind: "motion_blur";
+      mode: MotionBlurMode;
+      amount: number;
+      angle: number;
+      centerX: number;
+      centerY: number;
+      samples: number;
+    }
+  | {
+      kind: "selective_color";
+      targetColor: RgbTriple;
+      tolerance: number;
+      softness: number;
+      desaturateBg: number;
+      boostTarget: number;
+      invert: boolean;
+    }
+  | {
+      kind: "oil_slick";
+      thickness: number;
+      swirl: number;
+      scale: number;
+      iridescence: number;
+      edgeFlow: number;
+      wetContrast: number;
+      speed: number;
+      seed: number;
+    }
+  | {
+      kind: "lichtenberg";
+      style: LichtenbergStyle;
+      layout: LichtenbergLayout;
+      branching: number;
+      thickness: number;
+      growth: number;
+      imageGuide: number;
+      glow: number;
+      speed: number;
+      color?: RgbTriple | null;
+      seed: number;
     };
 
 export interface EngineLayerSettings {
@@ -1136,6 +1216,7 @@ export interface GeneratorConfig {
   kind: GeneratorKind;
   layout: KineticTypeLayout;
   strataLayout?: StrataLayout;
+  lichtenbergLayout?: LichtenbergLayout;
   text: string;
   subtext: string;
   scale: number;

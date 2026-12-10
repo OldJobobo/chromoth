@@ -9,12 +9,12 @@ use crate::palette::builtin_palettes;
 use crate::preset::builtin_presets;
 use crate::risograph::riso_ink_catalog;
 use crate::types::{
-    AnamorphicFlareTint, CompositorBlend, DiffractionMode, DisplacementMode, DisplayOpticsMode,
-    DitherError, EffectLayer, EffectParams, FilmGateFormat, FilmStockLook, GraphiteBrushMode,
-    HeatFractureMode, HudBoxStyle, HudDetectMode, HudFillMode, HudProfile, LenticularMode,
-    NoirAtmosphereMode, PaperFoldLayout, PipelineConfig, PixelSortAxis, PixelSortKey,
-    PrintWearMode, ScanAxis, ScanColorMode, SignalFaultMode, SlitScanMode, ThermalPalette,
-    TintBlendMode,
+    AnamorphicFlareTint, CompositorBlend, DarkroomProcess, DiffractionMode, DisplacementMode,
+    DisplayOpticsMode, DitherError, EffectLayer, EffectParams, FilmGateFormat, FilmStockLook,
+    GraphiteBrushMode, HeatFractureMode, HudBoxStyle, HudDetectMode, HudFillMode, HudProfile,
+    LenticularMode, MotionBlurMode, LichtenbergLayout, LichtenbergStyle, NoirAtmosphereMode, PaperFoldLayout, PipelineConfig,
+    PixelSortAxis, PixelSortKey, PrintWearMode, ScanAxis, ScanColorMode, SignalFaultMode,
+    SlitScanMode, ThermalPalette, TintBlendMode,
 };
 
 /// Default local user-scoped Unix socket path for Chromoth Live Desktop Control.
@@ -718,9 +718,91 @@ pub fn build_effect_layer(
             invert_mask: false,
             settings: None,
         },
+        "darkroom_print"
+        | "darkroom"
+        | "cyanotype"
+        | "lith"
+        | "lith_print"
+        | "gum_bichromate"
+        | "gum"
+        | "sepia"
+        | "selenium" => EffectParams::DarkroomPrint {
+            process: match kind {
+                "lith" | "lith_print" => DarkroomProcess::LithPrint,
+                "gum_bichromate" | "gum" => DarkroomProcess::GumBichromate,
+                "sepia" => DarkroomProcess::SepiaTone,
+                "selenium" => DarkroomProcess::SeleniumTone,
+                _ => DarkroomProcess::Cyanotype,
+            },
+            exposure: 0.0,
+            contrast: 0.25,
+            chemistry: 0.55,
+            paper_tooth: 0.45,
+            warmth: 0.0,
+            seed: 42,
+        },
+        "vignette" => EffectParams::Vignette {
+            amount: 0.55,
+            midpoint: 0.52,
+            roundness: 0.35,
+            feather: 0.45,
+            color: None,
+        },
+        "lens_distortion" | "fisheye" | "barrel" => EffectParams::LensDistortion {
+            strength: if kind == "fisheye" { -0.45 } else { -0.35 },
+            fisheye: if kind == "fisheye" { 0.65 } else { 0.2 },
+            zoom: 1.0,
+            chromatic: 0.25,
+        },
+        "motion_blur" | "radial_blur" | "zoom_blur" | "spin_blur" => EffectParams::MotionBlur {
+            mode: match kind {
+                "radial_blur" | "zoom_blur" => MotionBlurMode::RadialZoom,
+                "spin_blur" => MotionBlurMode::RadialSpin,
+                _ => MotionBlurMode::Linear,
+            },
+            amount: 0.45,
+            angle: 0.0,
+            center_x: 0.5,
+            center_y: 0.5,
+            samples: 14,
+        },
+        "selective_color" | "color_splash" => EffectParams::SelectiveColor {
+            target_color: [235, 58, 72],
+            tolerance: 0.32,
+            softness: 0.18,
+            desaturate_bg: 0.92,
+            boost_target: 0.22,
+            invert: false,
+        },
+        "oil_slick" | "oil" | "thin_film" => EffectParams::OilSlick {
+            thickness: 1.0,
+            swirl: 0.65,
+            scale: 1.0,
+            iridescence: 0.85,
+            edge_flow: 0.55,
+            wet_contrast: 0.45,
+            speed: 1.0,
+            seed: 42,
+        },
+        "lichtenberg" | "lightning" | "wood_burn" => EffectParams::Lichtenberg {
+            style: if kind == "wood_burn" {
+                LichtenbergStyle::WoodBurn
+            } else {
+                LichtenbergStyle::PlasmaArc
+            },
+            layout: LichtenbergLayout::Radial,
+            branching: 0.65,
+            thickness: 1.8,
+            growth: 1.0,
+            image_guide: 0.55,
+            glow: 0.85,
+            speed: 1.0,
+            color: None,
+            seed: 42,
+        },
         other => {
             return Err(DitherError::DecodeError(format!(
-                "Unknown effect kind '{other}'. Expected one of: epsilon_glow, chromatic_aberration, jpeg_glitch, blur, sharpen, tint, lick, stress_relief, ink_bleed, copyscan, ntsc_vhs, blob_track, displacement, thermal, low_poly, pixel_sort, slit_scan, datamosh, feedback_loop, pixel_disintegrate, corona_pulse, scanline_melt, echo_trail, ascii_overlay, letterpress, pigment_pool, graphite_dry_brush, paper_fold_edge, scuff_scratches, print_wear, lenticular, diffraction, calcite_split, film_stock, anamorphic_lens, noir_atmosphere, heat_fracture, display_optics, water_caustics, liquid_chrome, topographic_isolines, domain_warped_smoke, crumpled_paper, dithered_posterize, scan_processor, crt_monitor, analog_studio_chain, signal_faults, engine_layer"
+                "Unknown effect kind '{other}'. Expected one of: epsilon_glow, chromatic_aberration, jpeg_glitch, blur, sharpen, tint, lick, stress_relief, ink_bleed, copyscan, ntsc_vhs, blob_track, displacement, thermal, low_poly, pixel_sort, slit_scan, datamosh, feedback_loop, pixel_disintegrate, corona_pulse, scanline_melt, echo_trail, ascii_overlay, letterpress, pigment_pool, graphite_dry_brush, paper_fold_edge, scuff_scratches, print_wear, lenticular, diffraction, calcite_split, film_stock, anamorphic_lens, noir_atmosphere, heat_fracture, display_optics, water_caustics, liquid_chrome, topographic_isolines, domain_warped_smoke, crumpled_paper, dithered_posterize, scan_processor, crt_monitor, analog_studio_chain, signal_faults, engine_layer, darkroom_print, vignette, lens_distortion, motion_blur, selective_color, oil_slick, lichtenberg"
             )));
         }
     };
@@ -755,7 +837,7 @@ pub fn engine_schema_json() -> Value {
         "renderModes": ["dither", "direct", "analog_synth", "cmyk_press", "mosaic", "ascii", "shape_shifter", "risograph", "plotter"],
         "plotterAlgorithms": ["line_raster", "flow_field", "voronoi_stipple", "squiggle_spiral", "scan_lines"],
         "shapeDistributions": ["grid", "hex", "jittered", "wave", "twist", "radial", "polar", "perlin_flow"],
-        "generatorKinds": ["kinetic_type", "mesh_gradient", "simplex_noise", "optical_moire", "combed_marbling", "contour_strata"],
+        "generatorKinds": ["kinetic_type", "mesh_gradient", "simplex_noise", "optical_moire", "combed_marbling", "contour_strata", "lichtenberg"],
         "kineticTypeLayouts": ["wave", "ribbon", "repeat_grid", "swiss_poster"],
         "strataLayouts": ["damascus", "agate_cavity"],
         "displacementModes": ["fluted_glass", "liquid", "ripple", "kaleidoscope"],
@@ -798,6 +880,10 @@ pub fn engine_schema_json() -> Value {
         obj.insert("noirAtmosphereModes".into(), serde_json::json!(["venetian_blinds", "searchlight", "light_pillars", "rain_lens", "light_leak"]));
         obj.insert("heatFractureModes".into(), serde_json::json!(["schlieren_haze", "shattered_glass", "kintsugi_gold"]));
         obj.insert("displayOpticsModes".into(), serde_json::json!(["fiber_optic", "trinitron_grille", "oled_pentile", "e_ink_stipple", "dichroic_glass"]));
+        obj.insert("darkroomProcesses".into(), serde_json::json!(["cyanotype", "lith_print", "gum_bichromate", "sepia_tone", "selenium_tone"]));
+        obj.insert("motionBlurModes".into(), serde_json::json!(["linear", "radial_zoom", "radial_spin"]));
+        obj.insert("lichtenbergStyles".into(), serde_json::json!(["plasma_arc", "wood_burn", "ink_crack"]));
+        obj.insert("lichtenbergLayouts".into(), serde_json::json!(["radial", "bipolar", "cascade"]));
         obj.insert("temporalPatterns".into(), serde_json::json!([
             "blue_noise_shift",
             "bayer_phase_offset",
@@ -858,7 +944,14 @@ pub fn engine_schema_json() -> Value {
             "crt_monitor",
             "analog_studio_chain",
             "signal_faults",
-            "engine_layer"
+            "engine_layer",
+            "darkroom_print",
+            "vignette",
+            "lens_distortion",
+            "motion_blur",
+            "selective_color",
+            "oil_slick",
+            "lichtenberg"
         ]));
         obj.insert("builtinShapes".into(), serde_json::json!([
             "dot", "ring", "square", "hollow_square", "diamond",
