@@ -1,5 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { getFxShortLabel } from "../lib/fxCatalog";
 import { useDismissablePopover } from "../lib/useDismissableLayer";
+import { FxSearchMenu } from "./FxSearchMenu";
 import {
   Bookmark,
   Bot,
@@ -63,161 +65,6 @@ export interface SignalChainBarProps {
   onOpenAnimExport: () => void;
   onQuickReExportAnim: () => void;
   onCopyAgentInfo: () => void;
-}
-
-const FX_MENU: { kind: EffectKind; label: string; group: string }[] = [
-  { kind: "engine_layer", label: "Engine Mix Track (Layer Any Engine)", group: "MIX" },
-  { kind: "scan_processor", label: "Scan Processor (Rutt-Etra 3D)", group: "SYNTH" },
-  { kind: "crt_monitor", label: "CRT Monitor (Filmed Tube)", group: "SYNTH" },
-  { kind: "analog_studio_chain", label: "Analog Studio Chain (Vidicon/VHS)", group: "SYNTH" },
-  { kind: "signal_faults", label: "Signal Faults (Degauss/Sync/Wall)", group: "SYNTH" },
-  { kind: "water_caustics", label: "Water Caustics", group: "SURFACE" },
-  { kind: "liquid_chrome", label: "Liquid Chrome", group: "SURFACE" },
-  { kind: "topographic_isolines", label: "Topographic Isolines", group: "SURFACE" },
-  { kind: "domain_warped_smoke", label: "Domain-Warped Smoke", group: "SURFACE" },
-  { kind: "crumpled_paper", label: "Crumpled Paper", group: "SURFACE" },
-  { kind: "dithered_posterize", label: "Dithered Posterize", group: "SURFACE" },
-  { kind: "pixel_sort", label: "Pixel Sort (Masked)", group: "TIME" },
-  { kind: "slit_scan", label: "Slit-Scan (Temporal)", group: "TIME" },
-  { kind: "datamosh", label: "Datamosh (Optical Flow)", group: "TIME" },
-  { kind: "feedback_loop", label: "Feedback Loop (Tunnel)", group: "TIME" },
-  { kind: "blob_track", label: "Blob Track (CV HUD)", group: "HUD" },
-  { kind: "displacement", label: "Displacement (Glass/Warp)", group: "OPTICS" },
-  { kind: "thermal", label: "Thermal / FLIR", group: "COLOR" },
-  { kind: "low_poly", label: "Low Poly (Crystal)", group: "VECTOR" },
-  { kind: "ntsc_vhs", label: "NTSC / VHS Signal", group: "ANALOG" },
-  { kind: "letterpress", label: "Letterpress (Deboss)", group: "PRINT" },
-  { kind: "pigment_pool", label: "Pigment Pool (Watercolor)", group: "PRINT" },
-  { kind: "graphite_dry_brush", label: "Graphite / Dry Brush", group: "PRINT" },
-  { kind: "paper_fold_edge", label: "Paper Fold & Deckle", group: "PRINT" },
-  { kind: "ink_bleed", label: "Ink Bleed (Trash Press)", group: "PRINT" },
-  { kind: "copyscan", label: "Copyscan (Photocopy)", group: "PRINT" },
-  { kind: "scuff_scratches", label: "Scuff Scratches", group: "WEAR" },
-  { kind: "print_wear", label: "Print Wear (Stain/Char/FP)", group: "WEAR" },
-  { kind: "lenticular", label: "Lenticular / Fresnel", group: "OPTICS" },
-  { kind: "diffraction", label: "Diffraction / Polarizer", group: "OPTICS" },
-  { kind: "calcite_split", label: "Calcite Double-Image", group: "OPTICS" },
-  { kind: "film_stock", label: "Film Stock & 3D LUT", group: "CINEMA" },
-  { kind: "anamorphic_lens", label: "Anamorphic & Iris", group: "CINEMA" },
-  { kind: "noir_atmosphere", label: "Noir & Rain Atmosphere", group: "CINEMA" },
-  { kind: "heat_fracture", label: "Heat Mirage / Fracture", group: "CINEMA" },
-  { kind: "display_optics", label: "Display & Dichroic Optics", group: "OPTICS" },
-  { kind: "pixel_disintegrate", label: "Pixel Disintegrate", group: "ANIM" },
-  { kind: "corona_pulse", label: "Corona Pulse", group: "ANIM" },
-  { kind: "scanline_melt", label: "Scanline Melt", group: "ANIM" },
-  { kind: "echo_trail", label: "Echo Trail", group: "ANIM" },
-  { kind: "ascii_overlay", label: "ASCII Overlay", group: "ANIM" },
-  { kind: "epsilon_glow", label: "Epsilon Glow", group: "OPTICS" },
-  { kind: "chromatic_aberration", label: "Chromatic Aberration", group: "OPTICS" },
-  { kind: "jpeg_glitch", label: "JPEG Glitch", group: "GLITCH" },
-  { kind: "lick", label: "Lick (Wet Smear)", group: "MEDIA" },
-  { kind: "stress_relief", label: "Stress Relief", group: "MEDIA" },
-  { kind: "tint", label: "Tint / Wash", group: "COLOR" },
-  { kind: "blur", label: "Blur", group: "FILTER" },
-  { kind: "sharpen", label: "Sharpen", group: "FILTER" },
-];
-
-function shortEffectLabel(kind: EffectKind): string {
-  switch (kind) {
-    case "ink_bleed":
-      return "INK BLEED";
-    case "copyscan":
-      return "COPYSCAN";
-    case "ntsc_vhs":
-      return "NTSC/VHS";
-    case "blob_track":
-      return "BLOB HUD";
-    case "displacement":
-      return "DISPLACE";
-    case "thermal":
-      return "THERMAL";
-    case "low_poly":
-      return "LOW POLY";
-    case "pixel_sort":
-      return "PX SORT";
-    case "slit_scan":
-      return "SLIT-SCAN";
-    case "datamosh":
-      return "DATAMOSH";
-    case "feedback_loop":
-      return "FEEDBACK";
-    case "epsilon_glow":
-      return "GLOW";
-    case "chromatic_aberration":
-      return "CHROMA";
-    case "jpeg_glitch":
-      return "JPEG";
-    case "blur":
-      return "BLUR";
-    case "sharpen":
-      return "SHARP";
-    case "tint":
-      return "TINT";
-    case "lick":
-      return "LICK";
-    case "stress_relief":
-      return "STRESS";
-    case "pixel_disintegrate":
-      return "DISINTEGRATE";
-    case "corona_pulse":
-      return "CORONA";
-    case "scanline_melt":
-      return "MELT";
-    case "echo_trail":
-      return "ECHO";
-    case "ascii_overlay":
-      return "ASCII FX";
-    case "letterpress":
-      return "PRESS";
-    case "pigment_pool":
-      return "PIGMENT";
-    case "graphite_dry_brush":
-      return "GRAPHITE";
-    case "paper_fold_edge":
-      return "FOLD/EDGE";
-    case "scuff_scratches":
-      return "SCUFF";
-    case "print_wear":
-      return "WEAR";
-    case "lenticular":
-      return "LENS";
-    case "diffraction":
-      return "DIFFRACT";
-    case "calcite_split":
-      return "CALCITE";
-    case "film_stock":
-      return "FILM";
-    case "anamorphic_lens":
-      return "ANAMORPH";
-    case "noir_atmosphere":
-      return "NOIR";
-    case "heat_fracture":
-      return "HEAT/FX";
-    case "display_optics":
-      return "DISPLAY";
-    case "water_caustics":
-      return "CAUSTICS";
-    case "liquid_chrome":
-      return "CHROME";
-    case "topographic_isolines":
-      return "ISOLINES";
-    case "domain_warped_smoke":
-      return "SMOKE";
-    case "crumpled_paper":
-      return "CRUMPLE";
-    case "dithered_posterize":
-      return "POSTERIZE";
-    case "scan_processor":
-      return "RUTT-ETRA";
-    case "crt_monitor":
-      return "CRT TUBE";
-    case "analog_studio_chain":
-      return "VIDICON";
-    case "signal_faults":
-      return "FAULTS";
-    case "engine_layer":
-      return "ENGINE";
-  }
 }
 
 function shortEngineBadge(mode: import("../types").RenderMode): string {
@@ -327,7 +174,7 @@ function SignalChainBarImpl({
       if (openMenu === "fx") {
         const rect = fxBtnRef.current?.getBoundingClientRect();
         if (!rect) return;
-        const menuW = 240;
+        const menuW = 304;
         const clampedLeft = Math.max(
           8,
           Math.min(window.innerWidth - menuW - 8, rect.right - menuW)
@@ -344,12 +191,18 @@ function SignalChainBarImpl({
         setEngineMenuPos({ top: rect.bottom + 6, left: clampedLeft });
       }
     };
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Element && e.target.closest(".pb-popover-fx")) {
+        return;
+      }
+      updateMenuPos();
+    };
     updateMenuPos();
     window.addEventListener("resize", updateMenuPos);
-    window.addEventListener("scroll", updateMenuPos, true);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       window.removeEventListener("resize", updateMenuPos);
-      window.removeEventListener("scroll", updateMenuPos, true);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [openMenu]);
 
@@ -619,7 +472,7 @@ function SignalChainBarImpl({
               >
                 {layer.params.kind === "engine_layer"
                   ? `+${shortEngineBadge(layer.params.engine)}`
-                  : shortEffectLabel(layer.params.kind)}
+                  : getFxShortLabel(layer.params.kind)}
               </button>
             </div>
           </div>
@@ -702,6 +555,7 @@ function SignalChainBarImpl({
         </div>
       )}
 
+      {/* Rendered outside the scrolling .signal-chain nav so all FX entries stay unclipped */}
       {fxMenuOpen && (
         <div
           className="pb-popover pb-popover-fx"
@@ -713,20 +567,13 @@ function SignalChainBarImpl({
               : { top: "48px", right: "16px" }
           }
         >
-          <div className="pb-pop-title">PATCH POST-FX MODULE</div>
-          {FX_MENU.map((item) => (
-            <button
-              key={item.kind}
-              className="pb-pop-item"
-              onClick={() => {
-                closeMenus();
-                onAddEffect(item.kind);
-              }}
-            >
-              <span>{item.label}</span>
-              <kbd>{item.group}</kbd>
-            </button>
-          ))}
+          <FxSearchMenu
+            title="PATCH POST-FX MODULE"
+            onSelect={(kind, keepOpen) => {
+              onAddEffect(kind);
+              if (!keepOpen) closeMenus();
+            }}
+          />
         </div>
       )}
 

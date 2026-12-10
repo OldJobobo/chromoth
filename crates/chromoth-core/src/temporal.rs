@@ -351,7 +351,8 @@ pub fn snap_config_to_seamless_loop(cfg: &mut PipelineConfig) -> usize {
             | EffectParams::SlitScan { speed, .. }
             | EffectParams::Diffraction { speed, .. }
             | EffectParams::NoirAtmosphere { speed, .. }
-            | EffectParams::HeatFracture { speed, .. } => {
+            | EffectParams::HeatFracture { speed, .. }
+            | EffectParams::OilSlick { speed, .. } => {
                 if snap_nonzero_int(speed, 4.0) {
                     changes += 1;
                 }
