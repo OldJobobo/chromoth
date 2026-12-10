@@ -1446,6 +1446,9 @@ fn cmd_render(args: RenderArgs) -> Result<(), String> {
             return Err(format!("Invalid --cell-size '{cs}' (must be finite)"));
         }
         cfg.algorithm.cell_size = cs.clamp(1.0, 32.0);
+        if cfg.mode == RenderMode::Risograph {
+            cfg.riso.cell_size = cs.clamp(2.0, 24.0);
+        }
     }
     if let Some(d) = args.depth {
         cfg.color.depth = d.clamp(2, 32);

@@ -2,7 +2,7 @@ use chromoth_core::{
     adjust::resize_frame_if_needed, build_effect_layer, compute_spatial_scale,
     generate_sample_image, render_frame, render_frame_at_time, AlgorithmId, EffectLayer,
     EffectParams, ImageFrame, PipelineConfig, PixelSortAxis, PixelSortKey, RenderMode,
-    TintBlendMode, CANONICAL_REF_DIM,
+    RisoScreenMode, TintBlendMode, CANONICAL_REF_DIM,
 };
 
 #[test]
@@ -386,4 +386,25 @@ fn wysiwyg_grid_parity_for_ascii_shape_shifter_riso_and_plotter() {
             "Mode {mode:?} paused (1600px) vs full (2400px) perceptual drift too high: MAD={mad:.2}"
         );
     }
+
+    // Risograph Stipple screen + mixed per-drum cell_size overrides maintains WYSIWYG parity
+    let mut stipple_cfg = PipelineConfig::default();
+    stipple_cfg.mode = RenderMode::Risograph;
+    stipple_cfg.riso.sync_palette = false;
+    stipple_cfg.riso.drums[0].screen = RisoScreenMode::Stipple;
+    stipple_cfg.riso.drums[0].cell_size = Some(4.0);
+    stipple_cfg.riso.drums[1].screen = RisoScreenMode::Stipple;
+    stipple_cfg.riso.drums[1].cell_size = Some(11.0);
+    stipple_cfg.riso.drums[2].screen = RisoScreenMode::Stipple;
+    stipple_cfg.riso.drums[2].cell_size = None;
+    let stipple_pause = render_frame(&src, &stipple_cfg, Some(1600)).unwrap();
+    let stipple_full = render_frame(&src, &stipple_cfg, None).unwrap();
+    let stipple_p_thumb = resize_frame_if_needed(&stipple_pause.frame, 160);
+    let stipple_f_thumb = resize_frame_if_needed(&stipple_full.frame, 160);
+    let stipple_mad = mean_abs_rgb_diff(&stipple_p_thumb, &stipple_f_thumb);
+    println!("Riso Stipple mixed cell_size WYSIWYG MAD (1600px vs 2400px): {stipple_mad:.4}");
+    assert!(
+        stipple_mad < 10.0,
+        "Risograph Stipple paused (1600px) vs full (2400px) perceptual drift too high: MAD={stipple_mad:.2}"
+    );
 }

@@ -280,6 +280,79 @@ describe("paletteUtils", () => {
     expect(unlinked[0].color).toEqual([255, 72, 176]);
   });
 
+  it("preserves stipple screen mode and per-drum cellSize overrides across synced and unlinked modes", () => {
+    const drums: RisoDrum[] = [
+      {
+        ...makeDrum("d1", [255, 72, 176], true),
+        screen: "stipple",
+        cellSize: 11.5,
+      },
+      {
+        ...makeDrum("d2", [61, 85, 136], true),
+        screen: "halftone_dot",
+        cellSize: null,
+      },
+      {
+        ...makeDrum("d3", [255, 181, 17], true),
+        screen: "stipple",
+        cellSize: 7.5,
+        paletteSlot: 2,
+      },
+      {
+        ...makeDrum("d4", [20, 220, 120], true),
+        screen: "halftone_line",
+        cellSize: null,
+        paletteSlot: 0,
+      },
+    ];
+
+    const colorCfg = makeColor({
+      customColors: [
+        [250, 200, 30],
+        [220, 40, 120],
+        [30, 190, 240],
+        [80, 230, 140],
+      ],
+      depth: 4,
+    });
+
+    const synced = resolveRisoDrumsFromPalette(
+      drums,
+      colorCfg,
+      [],
+      "warm_cream",
+      null,
+      true
+    );
+    expect(synced[0].screen).toBe("stipple");
+    expect(synced[0].cellSize).toBe(11.5);
+    expect(synced[1].screen).toBe("halftone_dot");
+    expect(synced[1].cellSize).toBeNull();
+    expect(synced[2].screen).toBe("stipple");
+    expect(synced[2].cellSize).toBe(7.5);
+    expect(synced[2].inkId).toBe("palette_slot_2");
+    expect(synced[3].screen).toBe("halftone_line");
+    expect(synced[3].cellSize).toBeNull();
+    expect(synced[3].inkId).toBe("palette_slot_0");
+
+    const unlinked = resolveRisoDrumsFromPalette(
+      drums,
+      colorCfg,
+      [],
+      "warm_cream",
+      null,
+      false
+    );
+    expect(unlinked[0].screen).toBe("stipple");
+    expect(unlinked[0].cellSize).toBe(11.5);
+    expect(unlinked[1].screen).toBe("halftone_dot");
+    expect(unlinked[1].cellSize).toBeNull();
+    expect(unlinked[2].screen).toBe("stipple");
+    expect(unlinked[2].cellSize).toBe(7.5);
+    expect(unlinked[3].screen).toBe("halftone_line");
+    expect(unlinked[3].cellSize).toBeNull();
+  });
+
   it("resolves Plotter paper, contrasting pens, mono pin, and unlink overrides identically to Rust", () => {
     const ramp: [number, number, number][] = [
       [12, 16, 28],

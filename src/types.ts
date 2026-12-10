@@ -963,7 +963,7 @@ export type RisoPaperStock =
   | "obsidian"
   | "custom";
 
-export type RisoScreenMode = "stochastic_grain" | "halftone_dot" | "halftone_line";
+export type RisoScreenMode = "stochastic_grain" | "halftone_dot" | "halftone_line" | "stipple";
 
 export type RisoSeparationMode = "auto_spot" | "luminance_bands" | "channel_rgb";
 
@@ -978,6 +978,7 @@ export interface RisoDrum {
   offsetX: number;
   offsetY: number;
   screen: RisoScreenMode;
+  cellSize?: number | null;
   paletteSlot?: number | null;
 }
 

@@ -79,6 +79,19 @@ fn hash_u32(mut x: u32) -> f32 {
 }
 
 #[inline]
+fn hash_cell_u32(ix: i32, iy: i32, seed: u32) -> (f32, f32, f32, f32) {
+    let base = (ix as u32)
+        .wrapping_mul(374_761_393)
+        .wrapping_add((iy as u32).wrapping_mul(668_265_263))
+        .wrapping_add(seed.wrapping_mul(1_442_695_041));
+    let jx = hash_u32(base ^ 0x9E37_79B9);
+    let jy = hash_u32(base.wrapping_add(0x85EB_CA6B));
+    let j_act = hash_u32(base.wrapping_add(0xC2B2_AE35));
+    let j_rad = hash_u32(base.wrapping_add(0x27D4_EB2F));
+    (jx, jy, j_act, j_rad)
+}
+
+#[inline]
 fn ign_noise(x: f32, y: f32, seed: u32) -> f32 {
     let sx = x + (seed as f32 * 17.31);
     let sy = y + (seed as f32 * 29.73);
@@ -238,7 +251,8 @@ fn screen_ink_deposit(
         return 0.0;
     }
     let s = spatial_scale.max(0.05);
-    let cs = (cell_size.clamp(2.0, 24.0) * s).clamp(1.0, 256.0);
+    let effective_cs = drum.cell_size.unwrap_or(cell_size).clamp(2.0, 24.0);
+    let cs = (effective_cs * s).clamp(1.0, 256.0);
     let nx = x / s;
     let ny = y / s;
     let rad = drum.angle.to_radians();
@@ -251,7 +265,7 @@ fn screen_ink_deposit(
         RisoScreenMode::StochasticGrain => {
             // Blue-noise + subtle coarse soy-ink clumping in canonical resolution space
             let fine = ign_noise(nx.floor(), ny.floor(), seed);
-            let coarse_cs = cell_size.clamp(2.0, 24.0) * 0.38;
+            let coarse_cs = effective_cs * 0.38;
             let coarse_x = (nx / coarse_cs).floor() as u32;
             let coarse_y = (ny / coarse_cs).floor() as u32;
             let clump = hash_u32(
@@ -294,6 +308,37 @@ fn screen_ink_deposit(
             } else {
                 0.0
             }
+        }
+        RisoScreenMode::Stipple => {
+            let gx = rx / cs;
+            let gy = ry / cs;
+            let ix = gx.floor() as i32;
+            let iy = gy.floor() as i32;
+            let fx = gx - ix as f32;
+            let fy = gy - iy as f32;
+            let rim_noise = (ign_noise(nx, ny, seed) - 0.5) * 0.05;
+            let transfer = 0.87 + 0.13 * ign_noise(rx / s, ry / s, seed + 97);
+
+            let mut best_deposit = 0.0f32;
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let (jx, jy, j_act, j_rad) = hash_cell_u32(ix + dx, iy + dy, seed);
+                    let eff_cov =
+                        (cov * 1.08 + (j_act - 0.5) * 0.24 * (1.0 - cov)).clamp(0.0, 1.0);
+                    if eff_cov <= 0.015 {
+                        continue;
+                    }
+                    let px = dx as f32 + 0.18 + jx * 0.64;
+                    let py = dy as f32 + 0.18 + jy * 0.64;
+                    let dist = ((fx - px).powi(2) + (fy - py).powi(2)).sqrt();
+                    let radius = eff_cov.sqrt() * (0.60 + 0.14 * j_rad) + rim_noise;
+                    if dist <= radius {
+                        let edge = ((radius - dist) * cs * 0.72).clamp(0.25, 1.0);
+                        best_deposit = best_deposit.max(edge * transfer);
+                    }
+                }
+            }
+            best_deposit
         }
     }
 }

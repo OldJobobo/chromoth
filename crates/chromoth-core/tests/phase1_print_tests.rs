@@ -1,9 +1,9 @@
 use chromoth_core::{
     apply_config_patch, build_effect_layer, builtin_presets, engine_schema_json,
     export_riso_plates_to_svg, generate_sample_image, load_project_bytes, render_frame,
-    render_frame_at_time, riso_ink_catalog, save_project_bytes, CompositorBlend, CompositorConfig,
-    CompositorMask, EffectLayer, EffectParams, PipelineConfig, RenderMode, RisoPaperStock,
-    RisoScreenMode, RisoSeparationMode,
+    render_frame_at_time, riso_ink_catalog, save_project_bytes, validate_pipeline_config,
+    CompositorBlend, CompositorConfig, CompositorMask, EffectLayer, EffectParams, PipelineConfig,
+    RenderMode, RisoDrum, RisoPaperStock, RisoScreenMode, RisoSeparationMode,
 };
 use serde_json::json;
 
@@ -21,19 +21,49 @@ fn risograph_engine_renders_all_separation_and_screen_modes() {
         RisoScreenMode::StochasticGrain,
         RisoScreenMode::HalftoneDot,
         RisoScreenMode::HalftoneLine,
+        RisoScreenMode::Stipple,
     ];
 
-    for (sep, scr) in separations.into_iter().zip(screens.into_iter()) {
-        let mut cfg = PipelineConfig::default();
-        cfg.mode = RenderMode::Risograph;
-        cfg.riso.separation = sep;
-        for d in &mut cfg.riso.drums {
-            d.screen = scr;
+    for sep in separations {
+        for scr in screens {
+            let mut cfg = PipelineConfig::default();
+            cfg.mode = RenderMode::Risograph;
+            cfg.riso.separation = sep;
+            for d in &mut cfg.riso.drums {
+                d.screen = scr;
+            }
+            let out = render_frame(&sample, &cfg, None).expect("risograph render");
+            assert_eq!(out.frame.width, 128);
+            assert_eq!(out.frame.height, 96);
+            assert_eq!(out.frame.rgba.len(), 128 * 96 * 4);
         }
-        let out = render_frame(&sample, &cfg, None).expect("risograph render");
-        assert_eq!(out.frame.width, 128);
-        assert_eq!(out.frame.height, 96);
-        assert_eq!(out.frame.rgba.len(), 128 * 96 * 4);
+    }
+
+    // Stipple screen produces output visually distinct from StochasticGrain, HalftoneDot, and HalftoneLine
+    let screen_renders: Vec<(RisoScreenMode, Vec<u8>)> = screens
+        .into_iter()
+        .map(|scr| {
+            let mut cfg = PipelineConfig::default();
+            cfg.mode = RenderMode::Risograph;
+            cfg.riso.separation = RisoSeparationMode::AutoSpot;
+            for d in &mut cfg.riso.drums {
+                d.screen = scr;
+            }
+            (scr, render_frame(&sample, &cfg, None).unwrap().frame.rgba)
+        })
+        .collect();
+    let stipple_rgba = &screen_renders
+        .iter()
+        .find(|(scr, _)| *scr == RisoScreenMode::Stipple)
+        .unwrap()
+        .1;
+    for (scr, rgba) in &screen_renders {
+        if *scr != RisoScreenMode::Stipple {
+            assert_ne!(
+                stipple_rgba, rgba,
+                "Stipple screen should be visually distinct from {scr:?}"
+            );
+        }
     }
 
     // Obsidian dark paper stock switches cleanly to light-over-dark overprint
@@ -491,4 +521,160 @@ fn print_boil_and_riso_drum_drift_animate_and_loop_over_48_frames() {
     assert_eq!(f0.frame.rgba, f1.frame.rgba);
     assert_ne!(f0.frame.rgba, f2.frame.rgba);
     assert_eq!(f0.frame.rgba, f48.frame.rgba);
+}
+
+#[test]
+fn risograph_stipple_and_per_drum_cell_size_overrides() {
+    let sample = generate_sample_image(128, 96);
+
+    // 1. Per-drum cell_size overrides (Some(3.0) vs Some(14.0) while another drum uses None)
+    // deterministically change both render_frame and export_riso_plates_to_svg.
+    let mut cfg_small = PipelineConfig::default();
+    cfg_small.mode = RenderMode::Risograph;
+    cfg_small.riso.sync_palette = false;
+    cfg_small.riso.cell_size = 6.0;
+    cfg_small.riso.drums[0].screen = RisoScreenMode::Stipple;
+    cfg_small.riso.drums[0].cell_size = Some(3.0);
+    cfg_small.riso.drums[1].screen = RisoScreenMode::HalftoneDot;
+    cfg_small.riso.drums[1].cell_size = None;
+    cfg_small.riso.drums[2].enabled = false;
+
+    let mut cfg_large = cfg_small.clone();
+    cfg_large.riso.drums[0].cell_size = Some(14.0);
+
+    let render_small_a = render_frame(&sample, &cfg_small, None).unwrap();
+    let render_small_b = render_frame(&sample, &cfg_small, None).unwrap();
+    assert_eq!(render_small_a.frame.rgba, render_small_b.frame.rgba);
+
+    let render_large = render_frame(&sample, &cfg_large, None).unwrap();
+    assert_ne!(render_small_a.frame.rgba, render_large.frame.rgba);
+
+    let svg_small_a = export_riso_plates_to_svg(&sample, &cfg_small, false, 1).unwrap();
+    let svg_small_b = export_riso_plates_to_svg(&sample, &cfg_small, false, 1).unwrap();
+    assert_eq!(svg_small_a.svg, svg_small_b.svg);
+
+    let svg_large = export_riso_plates_to_svg(&sample, &cfg_large, false, 1).unwrap();
+    assert_ne!(svg_small_a.svg, svg_large.svg);
+
+    // 2. Global riso.cell_size changes render when active drums have cell_size: None,
+    // and does NOT change output when all active drums have explicit Some(...) overrides.
+    let mut global_a = PipelineConfig::default();
+    global_a.mode = RenderMode::Risograph;
+    global_a.riso.sync_palette = false;
+    global_a.riso.cell_size = 4.0;
+    for d in &mut global_a.riso.drums {
+        d.screen = RisoScreenMode::Stipple;
+        d.cell_size = None;
+    }
+    let mut global_b = global_a.clone();
+    global_b.riso.cell_size = 12.0;
+
+    let out_global_a = render_frame(&sample, &global_a, None).unwrap();
+    let out_global_b = render_frame(&sample, &global_b, None).unwrap();
+    assert_ne!(out_global_a.frame.rgba, out_global_b.frame.rgba);
+
+    let mut overridden_a = global_a.clone();
+    overridden_a.riso.drums[0].cell_size = Some(5.0);
+    overridden_a.riso.drums[1].cell_size = Some(8.0);
+    overridden_a.riso.drums[2].cell_size = Some(10.0);
+    let mut overridden_b = overridden_a.clone();
+    overridden_b.riso.cell_size = 12.0;
+
+    let out_overridden_a = render_frame(&sample, &overridden_a, None).unwrap();
+    let out_overridden_b = render_frame(&sample, &overridden_b, None).unwrap();
+    assert_eq!(out_overridden_a.frame.rgba, out_overridden_b.frame.rgba);
+
+    // 3. Mixed drum screens render cleanly and export valid multi-layer svg-riso
+    let mut mixed_cfg = PipelineConfig::default();
+    mixed_cfg.mode = RenderMode::Risograph;
+    mixed_cfg.riso.sync_palette = false;
+    mixed_cfg.riso.cell_size = 6.0;
+    mixed_cfg.riso.drums[0].screen = RisoScreenMode::Stipple;
+    mixed_cfg.riso.drums[0].cell_size = Some(4.0);
+    mixed_cfg.riso.drums[1].screen = RisoScreenMode::HalftoneDot;
+    mixed_cfg.riso.drums[1].cell_size = Some(12.0);
+    mixed_cfg.riso.drums[2].screen = RisoScreenMode::StochasticGrain;
+    mixed_cfg.riso.drums[2].cell_size = None;
+
+    let mixed_out = render_frame(&sample, &mixed_cfg, None).expect("mixed screen render");
+    assert_eq!(mixed_out.frame.rgba.len(), 128 * 96 * 4);
+    let mixed_svg = export_riso_plates_to_svg(&sample, &mixed_cfg, true, 1).expect("mixed riso svg");
+    assert!(mixed_svg.layer_count >= 2);
+    assert!(mixed_svg.svg.contains(r#"<g id="drum_"#));
+
+    // 4. engine_schema_json()["risoScreenModes"] contains "stipple"
+    let schema = engine_schema_json();
+    assert!(schema["risoScreenModes"]
+        .as_array()
+        .expect("risoScreenModes array")
+        .iter()
+        .any(|m| m == "stipple"));
+
+    // 5. apply_config_patch sets screen: "stipple" and cellSize: 10.5, resets with cellSize: null,
+    // and legacy drum JSON omitting cellSize deserializes cleanly to cell_size: None.
+    let mut drums_json = serde_json::to_value(&mixed_cfg.riso.drums).unwrap();
+    drums_json[0]["screen"] = json!("stipple");
+    drums_json[0]["cellSize"] = json!(10.5);
+    let patched = apply_config_patch(
+        &mixed_cfg,
+        &json!({
+            "riso": {
+                "drums": drums_json
+            }
+        }),
+    )
+    .expect("patch stipple and cellSize");
+    assert_eq!(patched.riso.drums[0].screen, RisoScreenMode::Stipple);
+    assert_eq!(patched.riso.drums[0].cell_size, Some(10.5));
+
+    let mut reset_drums_json = serde_json::to_value(&patched.riso.drums).unwrap();
+    reset_drums_json[0]["cellSize"] = json!(null);
+    let reset_patched = apply_config_patch(
+        &patched,
+        &json!({
+            "riso": {
+                "drums": reset_drums_json
+            }
+        }),
+    )
+    .expect("reset cellSize to null");
+    assert_eq!(reset_patched.riso.drums[0].cell_size, None);
+
+    let legacy_drum: RisoDrum = serde_json::from_value(json!({
+        "id": "drum_legacy",
+        "inkId": "black",
+        "name": "Black",
+        "color": [10, 11, 14],
+        "enabled": true,
+        "density": 1.0,
+        "angle": 15.0,
+        "offsetX": 0.0,
+        "offsetY": 0.0,
+        "screen": "halftone_dot"
+    }))
+    .expect("legacy drum deserialize");
+    assert_eq!(legacy_drum.cell_size, None);
+
+    // 6. validate_pipeline_config rejects non-finite drum.cell_size
+    for bad in [f32::NAN, f32::INFINITY] {
+        let mut bad_cfg = patched.clone();
+        bad_cfg.riso.drums[0].cell_size = Some(bad);
+        assert!(
+            validate_pipeline_config(&bad_cfg).is_err(),
+            "non-finite cell_size {bad:?} must be rejected"
+        );
+    }
+
+    // 7. .chromoth project save_project_bytes / load_project_bytes round-trip preserves
+    // RisoScreenMode::Stipple and per-drum cell_size: Some(10.5) / None.
+    let mut rt_cfg = patched.clone();
+    rt_cfg.riso.drums[0].screen = RisoScreenMode::Stipple;
+    rt_cfg.riso.drums[0].cell_size = Some(10.5);
+    rt_cfg.riso.drums[2].cell_size = None;
+
+    let saved = save_project_bytes(&sample, "stipple_test.png", &rt_cfg, None).unwrap();
+    let loaded = load_project_bytes(&saved).unwrap();
+    assert_eq!(loaded.config.riso.drums[0].screen, RisoScreenMode::Stipple);
+    assert_eq!(loaded.config.riso.drums[0].cell_size, Some(10.5));
+    assert_eq!(loaded.config.riso.drums[2].cell_size, None);
 }

@@ -2423,22 +2423,37 @@ select option {
 
 /* --- Phase 1: Risograph Drums & Output Mix --- */
 .rk-riso-popover {
-  width: 376px;
-  max-height: 460px;
+  width: 452px;
+  max-width: calc(100vw - 32px);
+  max-height: min(760px, calc(100vh - 268px));
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
+.rack-dock-shell.is-side .rk-riso-popover {
+  max-height: calc(100vh - 72px);
+}
+
+.rk-riso-popover > .pb-pop-title {
+  position: sticky;
+  top: -8px;
+  margin: -8px -8px 0;
+  padding: 8px 8px 6px;
+  background: #13161c;
+  z-index: 4;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
 .rk-drum-card {
   border: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(0, 0, 0, 0.28);
   border-radius: 6px;
-  padding: 6px 8px;
+  padding: 5px 8px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   transition: opacity 140ms ease;
 }
 
@@ -2519,8 +2534,16 @@ select option {
 
 .rk-drum-sliders {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px 10px;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px 8px;
+}
+
+.rk-drum-sliders .rk-drum-s2 {
+  grid-column: span 2;
+}
+
+.rk-drum-sliders .rk-drum-s3 {
+  grid-column: span 3;
 }
 
 .rk-drum-sliders label {
@@ -2534,7 +2557,52 @@ select option {
 
 .rk-drum-sliders input[type="range"] {
   width: 100%;
+  height: 14px;
+  margin: 0;
   accent-color: #c8ff3d;
+}
+
+.rk-drum-slider-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.68);
+}
+
+.rk-drum-slider-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.rk-drum-custom-val {
+  color: #c8ff3d;
+}
+
+.rk-drum-global-tag {
+  font-size: 8px;
+  color: rgba(255, 255, 255, 0.42);
+  letter-spacing: 0.06em;
+}
+
+.rk-drum-reset-btn {
+  font-size: 8px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid rgba(200, 255, 61, 0.35);
+  background: rgba(200, 255, 61, 0.12);
+  color: #c8ff3d;
+  cursor: pointer;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.rk-drum-reset-btn:hover {
+  background: rgba(200, 255, 61, 0.22);
+  border-color: rgba(200, 255, 61, 0.55);
 }
 
 /* --- Phase 5: Modulators Patch Strip & Audio Waveform --- */
